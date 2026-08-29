@@ -481,33 +481,31 @@ struct WarzoneResurgenceMetaView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            ZStack {
-                // Background
-                Color(red: 0.06, green: 0.06, blue: 0.08)
-                    .ignoresSafeArea()
-                
-                VStack(spacing: 0) {
-                    if isLoading {
-                        LoadingView()
-                            .onAppear {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                    withAnimation(.easeInOut(duration: 0.5)) {
-                                        isLoading = false
-                                    }
+        ZStack {
+            // Background
+            Color(red: 0.06, green: 0.06, blue: 0.08)
+                .ignoresSafeArea()
+            
+            VStack(spacing: 0) {
+                if isLoading {
+                    LoadingView()
+                        .onAppear {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                withAnimation(.easeInOut(duration: 0.5)) {
+                                    isLoading = false
                                 }
                             }
-                    } else {
-                        headerView
-                        categoryScrollView
-                        sortBar
-                        weaponListView
-                    }
+                        }
+                } else {
+                    headerView
+                    categoryScrollView
+                    sortBar
+                    weaponListView
                 }
             }
-            .navigationDestination(item: $selectedWeapon) { weapon in
-                WeaponDetailView(weapon: weapon, bottomInset: bottomInset)
-            }
+        }
+        .navigationDestination(item: $selectedWeapon) { weapon in
+            WeaponDetailView(weapon: weapon, bottomInset: bottomInset)
         }
         .searchable(text: $searchText, prompt: "Search weapons...")
         .tint(.orange)

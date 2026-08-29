@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		53177CF93042BF220063289D /* MultipartDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53177CF73042BF220063289D /* MultipartDownload.swift */; };
+		53177CFA3042BF220063289D /* DownloadManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53177CF63042BF220063289D /* DownloadManagerView.swift */; };
+		53177CFB3042BF220063289D /* BrowserViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53177CF43042BF220063289D /* BrowserViewModel.swift */; };
+		53177CFC3042BF220063289D /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53177CF33042BF220063289D /* BrowserTab.swift */; };
+		53177CFD3042BF220063289D /* DownloadHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53177CF53042BF220063289D /* DownloadHistory.swift */; };
 		531ED8C4301994150072987F /* FocusTimerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 531ED8C3301994150072987F /* FocusTimerView.swift */; };
 		531EDAB3301AF9520072987F /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 531EDAB2301AF9520072987F /* ZIPFoundation */; };
 		5323A59F30417A9600AB77A8 /* AppHeaderTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5323A59E30417A9600AB77A8 /* AppHeaderTheme.swift */; };
@@ -21,6 +26,11 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		53177CF33042BF220063289D /* BrowserTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTab.swift; sourceTree = "<group>"; };
+		53177CF43042BF220063289D /* BrowserViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserViewModel.swift; sourceTree = "<group>"; };
+		53177CF53042BF220063289D /* DownloadHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadHistory.swift; sourceTree = "<group>"; };
+		53177CF63042BF220063289D /* DownloadManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManagerView.swift; sourceTree = "<group>"; };
+		53177CF73042BF220063289D /* MultipartDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultipartDownload.swift; sourceTree = "<group>"; };
 		531ED8C3301994150072987F /* FocusTimerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusTimerView.swift; sourceTree = "<group>"; };
 		5323A59E30417A9600AB77A8 /* AppHeaderTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppHeaderTheme.swift; sourceTree = "<group>"; };
 		534D851C300DCA3B00FE8F5E /* Wz.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Wz.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -36,11 +46,6 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		531EDAAE3019F9C40072987F /* ADM  */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = "ADM ";
-			sourceTree = "<group>";
-		};
 		531EDAB4301AF9740072987F /* Photo Exporter */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "Photo Exporter";
@@ -54,11 +59,6 @@
 		534D851E300DCA3B00FE8F5E /* Wz  */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "Wz ";
-			sourceTree = "<group>";
-		};
-		535FC0583014323B00681DB7 /* Perks */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Perks;
 			sourceTree = "<group>";
 		};
 		535FC0653014393C00681DB7 /* LyricsManager */ = {
@@ -90,6 +90,18 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		53177CF83042BF220063289D /* ADM  */ = {
+			isa = PBXGroup;
+			children = (
+				53177CF33042BF220063289D /* BrowserTab.swift */,
+				53177CF43042BF220063289D /* BrowserViewModel.swift */,
+				53177CF53042BF220063289D /* DownloadHistory.swift */,
+				53177CF63042BF220063289D /* DownloadManagerView.swift */,
+				53177CF73042BF220063289D /* MultipartDownload.swift */,
+			);
+			path = "ADM ";
+			sourceTree = "<group>";
+		};
 		534D8513300DCA3B00FE8F5E = {
 			isa = PBXGroup;
 			children = (
@@ -99,18 +111,15 @@
 				535FC061301436ED00681DB7 /* Wz-Info.plist */,
 				534D851E300DCA3B00FE8F5E /* Wz  */,
 				534D851D300DCA3B00FE8F5E /* Products */,
-				535FC0583014323B00681DB7 /* Perks */,
-				535FC0653014393C00681DB7 /* LyricsManager */,
-				535FC0453014089000681DB7 /* MainTab.swift */,
 				535FC0653014393C00681DB7 /* LyricsManager */,
 				531ED8C3301994150072987F /* FocusTimerView.swift */,
-				531EDAAE3019F9C40072987F /* ADM  */,
 				535FC0A13015D9B800681DB7 /* ReverseImageSearchConfig.swift */,
 				531EDAB4301AF9740072987F /* Photo Exporter */,
 				53A8D441303DAB79009C7650 /* x */,
 				53DDD8BD3040230D000ED88E /* Videos Cleaner */,
 				5323A59E30417A9600AB77A8 /* AppHeaderTheme.swift */,
 				535FC0453014089000681DB7 /* MainTab.swift */,
+				53177CF83042BF220063289D /* ADM  */,
 			);
 			sourceTree = "<group>";
 		};
@@ -150,11 +159,9 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				531EDAAE3019F9C40072987F /* ADM  */,
 				531EDAB4301AF9740072987F /* Photo Exporter */,
 				5323A5933041743E00AB77A8 /* Settings */,
 				534D851E300DCA3B00FE8F5E /* Wz  */,
-				535FC0583014323B00681DB7 /* Perks */,
 				535FC0653014393C00681DB7 /* LyricsManager */,
 				535FC0723015967C00681DB7 /* Index */,
 				53DDD8BD3040230D000ED88E /* Videos Cleaner */,
@@ -222,6 +229,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				535FC0463014089000681DB7 /* MainTab.swift in Sources */,
+				53177CF93042BF220063289D /* MultipartDownload.swift in Sources */,
+				53177CFA3042BF220063289D /* DownloadManagerView.swift in Sources */,
+				53177CFB3042BF220063289D /* BrowserViewModel.swift in Sources */,
+				53177CFC3042BF220063289D /* BrowserTab.swift in Sources */,
+				53177CFD3042BF220063289D /* DownloadHistory.swift in Sources */,
 				53A8D448303DB62D009C7650 /* UserProfileView.swift in Sources */,
 				53A8D442303DAB79009C7650 /* ApiView.swift in Sources */,
 				53A8D443303DAB79009C7650 /* TwitterViewController.swift in Sources */,

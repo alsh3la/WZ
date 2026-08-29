@@ -145,49 +145,47 @@ struct PerksTierListView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                theme.bgPrimary.ignoresSafeArea()
+        ZStack {
+            theme.bgPrimary.ignoresSafeArea()
 
-                ScrollView {
-                    VStack(spacing: 0) {
-                        headerSection
-                        slotFilterBar
-                        tierListContent
-                            .padding(.bottom, 100)
-                    }
+            ScrollView {
+                VStack(spacing: 0) {
+                    headerSection
+                    slotFilterBar
+                    tierListContent
+                        .padding(.bottom, 100)
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text("PERKS")
-                        .font(.system(size: 13, weight: .black, design: .rounded))
-                        .tracking(2)
-                        .foregroundColor(theme.accent)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("PERKS")
+                    .font(.system(size: 13, weight: .black, design: .rounded))
+                    .tracking(2)
+                    .foregroundColor(theme.accent)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showInfo = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(.white.opacity(0.6))
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showInfo = true
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(.white.opacity(0.6))
-                    }
-                }
             }
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .tint(theme.accent)
-            .sheet(item: $selectedPerk) { perk in
-                PerkDetailSheet(perk: perk)
-                    .presentationDetents([.fraction(0.42)])
-                    .presentationDragIndicator(.visible)
-            }
-            .sheet(isPresented: $showInfo) {
-                PerksInfoSheet()
-                    .presentationDetents([.medium])
-                    .presentationDragIndicator(.visible)
-            }
+        }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .tint(theme.accent)
+        .sheet(item: $selectedPerk) { perk in
+            PerkDetailSheet(perk: perk)
+                .presentationDetents([.fraction(0.42)])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showInfo) {
+            PerksInfoSheet()
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
     }
 

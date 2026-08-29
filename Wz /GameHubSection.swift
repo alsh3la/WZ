@@ -15,7 +15,7 @@ import UIKit
 
 // MARK: - Section
 
-enum GameHubSection: String, CaseIterable, Identifiable, Hashable {
+enum GameHubSection: String, CaseIterable, Identifiable, Hashable, Codable {
     case perks
     case warzone
 
