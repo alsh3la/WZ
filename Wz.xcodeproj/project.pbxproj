@@ -56,11 +56,14 @@
 			path = "Wz ";
 			sourceTree = "<group>";
 		};
+<<<<<<< HEAD
 		535FC0583014323B00681DB7 /* Perks */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Perks;
 			sourceTree = "<group>";
 		};
+=======
+>>>>>>> 33d4585 (2.0)
 		535FC0653014393C00681DB7 /* LyricsManager */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = LyricsManager;
@@ -99,9 +102,13 @@
 				535FC061301436ED00681DB7 /* Wz-Info.plist */,
 				534D851E300DCA3B00FE8F5E /* Wz  */,
 				534D851D300DCA3B00FE8F5E /* Products */,
+<<<<<<< HEAD
 				535FC0583014323B00681DB7 /* Perks */,
 				535FC0653014393C00681DB7 /* LyricsManager */,
 				535FC0453014089000681DB7 /* MainTab.swift */,
+=======
+				535FC0653014393C00681DB7 /* LyricsManager */,
+>>>>>>> 33d4585 (2.0)
 				531ED8C3301994150072987F /* FocusTimerView.swift */,
 				531EDAAE3019F9C40072987F /* ADM  */,
 				535FC0A13015D9B800681DB7 /* ReverseImageSearchConfig.swift */,
@@ -109,6 +116,10 @@
 				53A8D441303DAB79009C7650 /* x */,
 				53DDD8BD3040230D000ED88E /* Videos Cleaner */,
 				5323A59E30417A9600AB77A8 /* AppHeaderTheme.swift */,
+<<<<<<< HEAD
+=======
+				535FC0453014089000681DB7 /* MainTab.swift */,
+>>>>>>> 33d4585 (2.0)
 			);
 			sourceTree = "<group>";
 		};
@@ -152,7 +163,10 @@
 				531EDAB4301AF9740072987F /* Photo Exporter */,
 				5323A5933041743E00AB77A8 /* Settings */,
 				534D851E300DCA3B00FE8F5E /* Wz  */,
+<<<<<<< HEAD
 				535FC0583014323B00681DB7 /* Perks */,
+=======
+>>>>>>> 33d4585 (2.0)
 				535FC0653014393C00681DB7 /* LyricsManager */,
 				535FC0723015967C00681DB7 /* Index */,
 				53DDD8BD3040230D000ED88E /* Videos Cleaner */,

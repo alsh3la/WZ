@@ -67,6 +67,10 @@ struct MainAppView: View {
     @State private var tabBarHeight: CGFloat = 100 // sensible fallback until measured
     @State private var addPulse: Bool = false
     @State private var menuPath = NavigationPath() // lets re-tapping the Menu icon pop back to MenuView's root
+<<<<<<< HEAD
+=======
+    @State private var perksPath = NavigationPath() // lets re-tapping the Perks icon pop back to GameHubView's choice screen
+>>>>>>> 33d4585 (2.0)
     @Namespace private var tabHighlight // drives the sliding selection pill between icons
 
     var body: some View {
@@ -80,6 +84,7 @@ struct MainAppView: View {
                         // Central index: exported LRC files, internal notifications, updates
                         InboxView()
 
+<<<<<<< HEAD
                     case .folder:
                         // Weapon meta library (from WeaponCategory.swift)
                         WarzoneResurgenceMetaView(bottomInset: tabBarHeight)
@@ -88,6 +93,12 @@ struct MainAppView: View {
                         // Perks tier list (from PerkPackage.swift)
                         PerksTierListView()
                             .environmentObject(ThemeManager())
+=======
+                    case .perks:
+                        // Choice screen between Perks tier list and Warzone meta
+                        // (from PerkPackage.swift / WeaponCategory.swift)
+                        GameHubView(path: $perksPath, bottomInset: tabBarHeight)
+>>>>>>> 33d4585 (2.0)
 
                     case .menu:
                         // Menu: list of tools, e.g. Lyrics Timestamp Corrector (Upload + Player flow)
@@ -175,10 +186,27 @@ struct MainAppView: View {
             let generator = UIImpactFeedbackGenerator(style: .light)
             generator.impactOccurred()
 
+<<<<<<< HEAD
             if tab == .menu && isSelected {
                 // Already on Menu: pop any pushed tool back to the Menu root.
                 if !menuPath.isEmpty {
                     menuPath.removeLast(menuPath.count)
+=======
+            if isSelected {
+                switch tab {
+                case .menu:
+                    // Already on Menu: pop any pushed tool back to the Menu root.
+                    if !menuPath.isEmpty {
+                        menuPath.removeLast(menuPath.count)
+                    }
+                case .perks:
+                    // Already on Perks: pop back to the Perks/Warzone choice screen.
+                    if !perksPath.isEmpty {
+                        perksPath.removeLast(perksPath.count)
+                    }
+                default:
+                    break
+>>>>>>> 33d4585 (2.0)
                 }
             } else {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) {

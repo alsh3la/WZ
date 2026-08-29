@@ -1,0 +1,6 @@
+# Xcode
+build/
+DerivedData/
+
+# CocoaPods (1GB+)
+Pods/
