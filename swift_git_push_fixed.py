@@ -72,8 +72,35 @@ def get_git_status():
     return output if success else ""
 
 def get_current_branch():
+    """Returns the current branch name, or "" if in a detached HEAD state
+    (git branch --show-current succeeds but prints nothing there — the
+    previous `output if success else "main"` fallback never caught that,
+    so a push was attempted with an empty branch name)."""
     success, output, _ = run_command("git branch --show-current")
-    return output if success else "main"
+    return output if success and output else ""
+
+def resolve_detached_head():
+    """Not on any branch (e.g. after checking out a commit/tag directly).
+    There's nothing safe to auto-guess here, so create a branch to hold
+    the current commit."""
+    print_warning("You're in a 'detached HEAD' state — not currently on any branch.")
+    print_info("(This usually happens after checking out a specific commit or tag.)")
+    branch = input("Name for a new branch to hold this work [main]: ").strip() or "main"
+
+    success, _, error = run_command(f"git checkout -b {branch}")
+    if success:
+        print_success(f"Created and switched to branch '{branch}'")
+        return branch
+
+    if "already exists" in error.lower():
+        # Branch exists but isn't checked out — just switch to it.
+        success, _, error = run_command(f"git checkout {branch}")
+        if success:
+            print_success(f"Switched to existing branch '{branch}'")
+            return branch
+
+    print_error(f"Couldn't create/switch to branch '{branch}': {error}")
+    return ""
 
 def get_remote_url():
     success, output, _ = run_command("git remote get-url origin")
@@ -414,7 +441,14 @@ def main():
     # Step 7: Push
     print_header("Step 7: Pushing to GitHub")
     branch = get_current_branch()
-    
+
+    if not branch:
+        branch = resolve_detached_head()
+        if not branch:
+            print_error("Can't push without a branch. Aborting.")
+            print_header("Done! 🎉")
+            return
+
     success, error, username, repo_name = smart_push(branch, username, repo_name)
     
     if success:
