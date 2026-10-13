@@ -46,7 +46,7 @@ enum LibraryPaths {
 
 // MARK: - Library kind (what the user is adding)
 
-enum LibraryKind: String, CaseIterable, Identifiable {
+enum MediaKind: String, CaseIterable, Identifiable {
     case movie, tvShow
     var id: String { rawValue }
     var title: String { self == .movie ? "Movies" : "TV Shows" }
@@ -287,7 +287,7 @@ private struct LibraryFolderLevelView: View {
 // MARK: - Library location chooser (single folder, e.g. Documents/TV Show)
 
 struct LibraryRootPickerView: View {
-    let kind: LibraryKind
+    let kind: MediaKind
     let onSelect: (URL) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -310,7 +310,7 @@ struct LibraryRootPickerView: View {
 private struct LibraryRootLevelView: View {
     let folder: URL
     let isRoot: Bool
-    let kind: LibraryKind
+    let kind: MediaKind
     let onPick: (URL) -> Void
     let onCancel: () -> Void
 
@@ -349,7 +349,9 @@ private struct LibraryRootLevelView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onCancel() } }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Use This Folder") { onPick(folder) }.fontWeight(.semibold)
+                Button("Use This Folder") { onPick(folder) }
+                    .fontWeight(.semibold)
+                    .disabled(isRoot)   // Documents itself isn't a valid library folder
             }
         }
         .task {

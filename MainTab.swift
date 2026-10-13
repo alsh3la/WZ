@@ -47,7 +47,7 @@ enum MainTab: Int, CaseIterable {
         case .folder:   return "folder.fill"
         case .menu:     return "line.horizontal.3"
         case .browser:  return "safari.fill"
-        case .tvShows:  return "tv.fill"
+        case .tvShows:  return "play.rectangle.fill"
         case .music:    return "music.note"
         case .more:     return "square.dashed"
         }
@@ -60,7 +60,7 @@ enum MainTab: Int, CaseIterable {
         case .folder:   return "Library"
         case .menu:     return "Menu"
         case .browser:  return "Browser"
-        case .tvShows:  return "TV Shows"
+        case .tvShows:  return "Watch"
         case .music:    return "Music"
         case .more:     return "More"
         }
@@ -171,7 +171,8 @@ struct MainAppView: View {
 
                     case .tvShows:
                         // TV library: pick a Documents folder, list MP4s by folder/episode name (TVShowsView.swift)
-                        TVShowsView() // step 3: onPlay -> VLC player
+                        // Movies | TV Shows switcher + the Add Folder flow (Movie / TV Show choice)
+                        MediaLibraryView()
 
                     case .music:
                         // Library of audio files in Documents + player (MusicPlayer.swift)

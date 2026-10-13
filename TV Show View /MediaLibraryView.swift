@@ -1,25 +1,33 @@
 //
-//  LibraryView.swift
+//  MediaLibraryView.swift
+//  Wz
+//
+//  Created by rs on 13/10/2026.
+//
+
+
+//
+//  MediaLibraryView.swift
 //  Wz
 //
 //  One "Library" tab with a Movies | TV Shows switcher.
 //  Adding a folder first asks: Movie or TV Show? Then opens the folder picker for that kind.
-//  Use `LibraryView()` wherever you used `MoviesView()` / `TVShowsView()` as a tab.
+//  Use `MediaLibraryView()` wherever you used `MoviesView()` / `TVShowsView()` as a tab.
 //
 
 import SwiftUI
 
-struct LibraryView: View {
-    @AppStorage("library.selectedKind") private var kindRaw = LibraryKind.movie.rawValue
+struct MediaLibraryView: View {
+    @AppStorage("library.selectedKind") private var kindRaw = MediaKind.movie.rawValue
 
     @ObservedObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var movieStore = MovieLibraryStore.shared
     @ObservedObject private var tvStore = TVLibraryStore.shared
 
     @State private var showKindChoice = false
-    @State private var pickerKind: LibraryKind?
+    @State private var pickerKind: MediaKind?
 
-    private var kind: LibraryKind { LibraryKind(rawValue: kindRaw) ?? .movie }
+    private var kind: MediaKind { MediaKind(rawValue: kindRaw) ?? .movie }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,17 +63,21 @@ struct LibraryView: View {
         }
     }
 
-    private func startPicker(_ k: LibraryKind) {
+    private func startPicker(_ k: MediaKind) {
         // Show the library the folder is going into.
         kindRaw = k.rawValue
-        pickerKind = k
+        // Presenting a sheet in the same instant the dialog dismisses makes SwiftUI drop it.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            pickerKind = k
+        }
     }
 
     // MARK: Switcher
 
     private var switcher: some View {
         HStack(spacing: 4) {
-            ForEach(LibraryKind.allCases) { k in
+            ForEach(MediaKind.allCases) { k in
                 let selected = k == kind
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) { kindRaw = k.rawValue }
@@ -92,13 +104,13 @@ struct LibraryView: View {
 // MARK: - Add flow: location (e.g. Documents/TV Show) -> list its folders -> pick
 
 private struct LibraryAddFlow: View {
-    let kind: LibraryKind
+    let kind: MediaKind
     let existing: Set<String>
     let onAdd: ([URL]) -> Void
 
     @State private var root: String?
 
-    init(kind: LibraryKind, existing: Set<String>, onAdd: @escaping ([URL]) -> Void) {
+    init(kind: MediaKind, existing: Set<String>, onAdd: @escaping ([URL]) -> Void) {
         self.kind = kind
         self.existing = existing
         self.onAdd = onAdd
