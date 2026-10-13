@@ -1,0 +1,590 @@
+//
+//  GoogleDriveSync.swift
+//  Drive sync for Bookmarks, History, Profile image, Background image, User name.
+//  Layout on Drive:  /root/Sync/<Target Folder>/<file>
+//
+
+import SwiftUI
+
+// MARK: - Targets
+
+enum DriveSyncTarget: String, CaseIterable, Identifiable {
+    case bookmarks, history, profileImage, backgroundImage, userName
+    var id: String { rawValue }
+
+    var folder: String {
+        switch self {
+        case .bookmarks: return "Bookmarks"
+        case .history: return "History"
+        case .profileImage: return "Profile Image"
+        case .backgroundImage: return "Background Image"
+        case .userName: return "User Name"
+        }
+    }
+    var fileName: String {
+        switch self {
+        case .bookmarks: return "bookmarks.json"
+        case .history: return "history.json"
+        case .profileImage: return "profile.jpg"
+        case .backgroundImage: return "background.jpg"
+        case .userName: return "username.txt"
+        }
+    }
+    var mime: String {
+        switch self {
+        case .bookmarks, .history: return "application/json"
+        case .profileImage, .backgroundImage: return "image/jpeg"
+        case .userName: return "text/plain"
+        }
+    }
+    var title: String {
+        switch self {
+        case .bookmarks: return "Bookmarks"
+        case .history: return "History"
+        case .profileImage: return "Profile Image"
+        case .backgroundImage: return "Background Image"
+        case .userName: return "User Name"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .bookmarks: return "bookmark"
+        case .history: return "clock.arrow.circlepath"
+        case .profileImage: return "person.crop.circle"
+        case .backgroundImage: return "photo"
+        case .userName: return "textformat"
+        }
+    }
+    var drivePath: String { "/root/Sync/\(folder)" }
+}
+
+// MARK: - Hooks for stores outside AppSettingsStore
+//
+// Bookmarks/History are wired to BrowserSettingsStore.shared automatically
+// (see DriveSyncEngine.installDefaultHooks). Override here if needed.
+
+enum DriveSyncHooks {
+    @MainActor static var exportBookmarks: (() async throws -> Data)?
+    @MainActor static var importBookmarks: ((Data) async throws -> Void)?
+    @MainActor static var exportHistory: (() async throws -> Data)?
+    @MainActor static var importHistory: ((Data) async throws -> Void)?
+}
+
+enum DriveSyncError: LocalizedError {
+    case nothingToUpload(String)
+    case nothingOnDrive(String)
+    case notWired(String)
+    var errorDescription: String? {
+        switch self {
+        case .nothingToUpload(let t): return "\(t): nothing to upload."
+        case .nothingOnDrive(let t): return "\(t): nothing on Drive yet."
+        case .notWired(let t): return "\(t): sync hooks not connected (see DriveSyncHooks)."
+        }
+    }
+}
+
+// MARK: - Drive helpers (upsert + path)
+
+extension GoogleDriveAPI {
+    private static let v3 = "https://www.googleapis.com/drive/v3"
+
+    private static func authed(_ url: URL) async throws -> URLRequest {
+        var r = URLRequest(url: url)
+        r.setValue("Bearer \(try await GoogleAuth.shared.validToken())", forHTTPHeaderField: "Authorization")
+        return r
+    }
+
+    private static func ok(_ resp: URLResponse, _ data: Data) throws {
+        guard let http = resp as? HTTPURLResponse else { throw GoogleAuthError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            var msg = "Drive error (HTTP \(http.statusCode))"
+            if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let e = o["error"] as? [String: Any], let m = e["message"] as? String { msg = m }
+            throw GoogleAuthError.server(msg)
+        }
+    }
+
+    private static func esc(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+    }
+
+    static func findChild(name: String, parent: String, folder: Bool) async throws -> String? {
+        struct Page: Decodable { struct F: Decodable { let id: String }; let files: [F] }
+        var q = "name = '\(esc(name))' and '\(parent)' in parents and trashed = false"
+        q += folder ? " and mimeType = 'application/vnd.google-apps.folder'"
+                    : " and mimeType != 'application/vnd.google-apps.folder'"
+        var c = URLComponents(string: v3 + "/files")!
+        c.queryItems = [
+            .init(name: "q", value: q),
+            .init(name: "fields", value: "files(id)"),
+            .init(name: "pageSize", value: "1"),
+            .init(name: "supportsAllDrives", value: "true"),
+            .init(name: "includeItemsFromAllDrives", value: "true")
+        ]
+        let (data, resp) = try await URLSession.shared.data(for: try await authed(c.url!))
+        try ok(resp, data)
+        return try JSONDecoder().decode(Page.self, from: data).files.first?.id
+    }
+
+    static func ensureFolder(name: String, parent: String) async throws -> String {
+        if let id = try await findChild(name: name, parent: parent, folder: true) { return id }
+        return try await createFolder(name: name, parent: parent)
+    }
+
+    /// Creates or overwrites `name` in `parent` (no duplicates).
+    static func putFile(name: String, data: Data, mime: String, parent: String) async throws {
+        if let id = try await findChild(name: name, parent: parent, folder: false) {
+            let url = URL(string: "https://www.googleapis.com/upload/drive/v3/files/\(id)?uploadType=media&supportsAllDrives=true")!
+            var r = try await authed(url)
+            r.httpMethod = "PATCH"
+            r.setValue(mime, forHTTPHeaderField: "Content-Type")
+            let (d, resp) = try await URLSession.shared.upload(for: r, from: data)
+            try ok(resp, d)
+            return
+        }
+        let boundary = "sync-\(UUID().uuidString)"
+        let meta = try JSONSerialization.data(withJSONObject: ["name": name, "parents": [parent]])
+        var body = Data()
+        body.append(Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
+        body.append(meta)
+        body.append(Data("\r\n--\(boundary)\r\nContent-Type: \(mime)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--".utf8))
+        let url = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true")!
+        var r = try await authed(url)
+        r.httpMethod = "POST"
+        r.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let (d, resp) = try await URLSession.shared.upload(for: r, from: body)
+        try ok(resp, d)
+    }
+
+    static func getFile(name: String, parent: String) async throws -> Data? {
+        guard let id = try await findChild(name: name, parent: parent, folder: false) else { return nil }
+        var c = URLComponents(string: v3 + "/files/\(id)")!
+        c.queryItems = [.init(name: "alt", value: "media"), .init(name: "supportsAllDrives", value: "true")]
+        let (data, resp) = try await URLSession.shared.data(for: try await authed(c.url!))
+        try ok(resp, data)
+        return data
+    }
+}
+
+// MARK: - Merge helpers
+
+extension Array where Element == BookmarkNode {
+    /// Union with `remote`. Folders match by title (case-insensitive) and merge
+    /// recursively; bookmarks match by URL within the same folder. Local wins on conflict.
+    func merged(with remote: [BookmarkNode]) -> [BookmarkNode] {
+        var result = self
+        for r in remote {
+            if r.isFolder {
+                if let i = result.firstIndex(where: {
+                    $0.isFolder && $0.title.caseInsensitiveCompare(r.title) == .orderedSame
+                }) {
+                    result[i].children = result[i].children.merged(with: r.children)
+                } else {
+                    result.append(r)
+                }
+            } else if let url = r.url, !result.contains(where: { $0.url == url }) {
+                result.append(r)
+            }
+        }
+        return result
+    }
+}
+
+extension BrowserSettingsStore {
+    /// Union by id and by (url, visit second), newest first, capped at 500.
+    func mergeHistory(_ remote: [BrowserHistoryEntry]) {
+        func key(_ e: BrowserHistoryEntry) -> String { "\(e.url.absoluteString)|\(Int(e.visitedAt.timeIntervalSince1970))" }
+        var ids = Set(history.map(\.id))
+        var keys = Set(history.map(key))
+        var all = history
+        for e in remote where !ids.contains(e.id) && !keys.contains(key(e)) {
+            all.append(e)
+            ids.insert(e.id)
+            keys.insert(key(e))
+        }
+        all.sort { $0.visitedAt > $1.visitedAt }
+        history = Array(all.prefix(500))
+    }
+}
+
+// MARK: - Engine
+
+@MainActor
+final class DriveSyncEngine: ObservableObject {
+    static let shared = DriveSyncEngine()
+
+    @Published private(set) var enabled: Set<DriveSyncTarget>
+    @Published private(set) var status: [DriveSyncTarget: String] = [:]
+    @Published private(set) var busy = false
+    @Published private(set) var autoSyncEnabled: Bool
+    @Published private(set) var lastSync: Date?
+    @Published private(set) var autoStatus: String?
+
+    private let store = AppSettingsStore.shared
+    private let defaultsKey = "DriveSync.enabledTargets"
+    private let autoKey = "DriveSync.autoSync24h"
+    private let lastSyncKey = "DriveSync.lastSync"
+    private let interval: TimeInterval = 24 * 60 * 60
+    private var syncFolderID: String?
+
+    private init() {
+        Self.installDefaultHooks()
+        autoSyncEnabled = UserDefaults.standard.bool(forKey: autoKey)
+        lastSync = UserDefaults.standard.object(forKey: lastSyncKey) as? Date
+        if let raw = UserDefaults.standard.stringArray(forKey: defaultsKey) {
+            enabled = Set(raw.compactMap(DriveSyncTarget.init(rawValue:)))
+        } else {
+            enabled = Set(DriveSyncTarget.allCases)
+        }
+    }
+
+    /// Bookmarks (full folder tree) and history <-> BrowserSettingsStore.
+    /// Download MERGES the Drive copy into local data (nothing local is lost).
+    private static func installDefaultHooks() {
+        DriveSyncHooks.exportBookmarks = { try JSONEncoder().encode(BrowserSettingsStore.shared.bookmarks) }
+        DriveSyncHooks.importBookmarks = { data in
+            let remote = try JSONDecoder().decode([BookmarkNode].self, from: data)
+            let store = BrowserSettingsStore.shared
+            store.bookmarks = store.bookmarks.merged(with: remote)
+        }
+        DriveSyncHooks.exportHistory = { try JSONEncoder().encode(BrowserSettingsStore.shared.history) }
+        DriveSyncHooks.importHistory = { data in
+            let remote = try JSONDecoder().decode([BrowserHistoryEntry].self, from: data)
+            BrowserSettingsStore.shared.mergeHistory(remote)
+        }
+    }
+
+    func setEnabled(_ t: DriveSyncTarget, _ on: Bool) {
+        if on { enabled.insert(t) } else { enabled.remove(t) }
+        UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+    }
+
+    // MARK: Auto sync (every 24 h)
+
+    func setAutoSync(_ on: Bool) {
+        autoSyncEnabled = on
+        UserDefaults.standard.set(on, forKey: autoKey)
+        if on { Task { await autoSyncIfDue(force: true) } }
+    }
+
+    /// Call on launch / foreground. Runs only if enabled, signed in, and 24 h have passed.
+    func autoSyncIfDue(force: Bool = false) async {
+        guard autoSyncEnabled, !busy, GoogleAuth.shared.isSignedIn else { return }
+        if !force, let last = lastSync, Date().timeIntervalSince(last) < interval { return }
+        busy = true
+        defer { busy = false }
+        autoStatus = "Syncing…"
+        var failed: [String] = []
+        for t in DriveSyncTarget.allCases where enabled.contains(t) {
+            do { try await autoSyncTarget(t) } catch { failed.append(t.title) }
+        }
+        if failed.isEmpty {
+            let now = Date()
+            lastSync = now
+            UserDefaults.standard.set(now, forKey: lastSyncKey)
+            autoStatus = nil
+        } else {
+            autoStatus = "Failed: " + failed.joined(separator: ", ")
+        }
+    }
+
+    /// One-line status for the Profile box.
+    var autoSummary: String {
+        if !GoogleAuth.shared.isSignedIn { return "Sign in under Google Drive Sync" }
+        if busy { return autoStatus ?? "Syncing…" }
+        if let autoStatus { return autoStatus }
+        if let lastSync { return "Last synced " + lastSync.formatted(date: .abbreviated, time: .shortened) }
+        return autoSyncEnabled ? "Not synced yet" : "Off"
+    }
+
+    var autoFailed: Bool { autoStatus?.hasPrefix("Failed") == true }
+
+    /// Merge targets: pull (merge) then push. Single-value targets: push if local has
+    /// a value, otherwise pull. Never overwrites local data with an older Drive copy.
+    private func autoSyncTarget(_ t: DriveSyncTarget) async throws {
+        func tolerantPull() async throws {
+            do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
+        }
+        switch t {
+        case .bookmarks, .history:
+            try await tolerantPull()
+            try await push(t)
+        case .userName:
+            if store.userName.isEmpty { try await tolerantPull() } else { try await push(t) }
+        case .profileImage:
+            if store.profileImage == nil { try await tolerantPull() } else { try await push(t) }
+        case .backgroundImage:
+            if store.backgroundImage == nil { try await tolerantPull() } else { try await push(t) }
+        }
+    }
+
+    // MARK: Public
+
+    func syncAll(upload: Bool) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        for t in DriveSyncTarget.allCases where enabled.contains(t) { await run(t, upload: upload) }
+    }
+
+    func sync(_ t: DriveSyncTarget, upload: Bool) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        await run(t, upload: upload)
+    }
+
+    // MARK: Internals
+
+    private func run(_ t: DriveSyncTarget, upload: Bool) async {
+        status[t] = upload ? "Uploading…" : "Downloading…"
+        do {
+            if upload { try await push(t) } else { try await pull(t) }
+            let time = Date().formatted(date: .omitted, time: .shortened)
+            status[t] = (upload ? "Uploaded " : "Downloaded ") + time
+        } catch {
+            status[t] = error.localizedDescription
+        }
+    }
+
+    private func targetFolder(_ t: DriveSyncTarget) async throws -> String {
+        if syncFolderID == nil {
+            syncFolderID = try await GoogleDriveAPI.ensureFolder(name: "Sync", parent: "root")
+        }
+        return try await GoogleDriveAPI.ensureFolder(name: t.folder, parent: syncFolderID!)
+    }
+
+    private func payload(_ t: DriveSyncTarget) async throws -> Data {
+        switch t {
+        case .userName:
+            let n = store.userName
+            guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
+            return Data(n.utf8)
+        case .profileImage:
+            guard let d = store.profileImage?.jpegData(compressionQuality: 0.9) else { throw DriveSyncError.nothingToUpload(t.title) }
+            return d
+        case .backgroundImage:
+            guard let d = store.backgroundImage?.jpegData(compressionQuality: 0.9) else { throw DriveSyncError.nothingToUpload(t.title) }
+            return d
+        case .bookmarks:
+            guard let hook = DriveSyncHooks.exportBookmarks else { throw DriveSyncError.notWired(t.title) }
+            return try await hook()
+        case .history:
+            guard let hook = DriveSyncHooks.exportHistory else { throw DriveSyncError.notWired(t.title) }
+            return try await hook()
+        }
+    }
+
+    private func push(_ t: DriveSyncTarget) async throws {
+        let data = try await payload(t)
+        let folder = try await targetFolder(t)
+        try await GoogleDriveAPI.putFile(name: t.fileName, data: data, mime: t.mime, parent: folder)
+    }
+
+    private func pull(_ t: DriveSyncTarget) async throws {
+        let folder = try await targetFolder(t)
+        guard let data = try await GoogleDriveAPI.getFile(name: t.fileName, parent: folder) else {
+            throw DriveSyncError.nothingOnDrive(t.title)
+        }
+        switch t {
+        case .userName:
+            store.setUserName(String(decoding: data, as: UTF8.self))
+        case .profileImage:
+            guard let img = UIImage(data: data) else { throw SettingsImportError.invalidImageData }
+            store.setProfileImage(img)
+        case .backgroundImage:
+            guard let img = UIImage(data: data) else { throw SettingsImportError.invalidImageData }
+            store.setBackgroundImage(img)
+        case .bookmarks:
+            guard let hook = DriveSyncHooks.importBookmarks else { throw DriveSyncError.notWired(t.title) }
+            try await hook(data)
+        case .history:
+            guard let hook = DriveSyncHooks.importHistory else { throw DriveSyncError.notWired(t.title) }
+            try await hook(data)
+        }
+    }
+}
+
+// MARK: - View
+
+struct DriveSyncView: View {
+    @ObservedObject var settingsStore: AppSettingsStore
+    var onChanged: () -> Void = {}
+
+    @ObservedObject private var engine = DriveSyncEngine.shared
+    @ObservedObject private var auth = GoogleAuth.shared
+    @Environment(\.menuTokens) private var tokens
+
+    @State private var signingIn = false
+    @State private var errorText: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
+                header
+                accountSection
+                if auth.isSignedIn {
+                    targetsSection
+                    actionsSection
+                }
+            }
+            .padding(.horizontal, tokens.spacing.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
+        .menuScreenBackground(image: nil)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Error", isPresented: Binding(get: { errorText != nil },
+                                             set: { if !$0 { errorText = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("CLOUD · GOOGLE DRIVE")
+                .font(tokens.typography.eyebrow)
+                .tracking(tokens.typography.eyebrowTracking)
+                .foregroundStyle(LinearGradient(colors: tokens.colors.eyebrowGradient,
+                                                startPoint: .leading, endPoint: .trailing))
+            Text("Drive Sync")
+                .font(tokens.typography.largeTitle)
+                .foregroundColor(tokens.colors.textPrimary)
+        }
+        .padding(.top, 4)
+    }
+
+    private var accountSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Account").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                if auth.isSignedIn {
+                    HStack {
+                        Text(auth.email ?? "Signed in")
+                            .font(tokens.typography.title)
+                            .foregroundColor(tokens.colors.textPrimary)
+                        Spacer()
+                        Button("Sign Out", role: .destructive) { auth.signOut() }
+                            .font(tokens.typography.subtitle)
+                            .foregroundColor(tokens.colors.destructive)
+                    }
+                    .padding(.vertical, tokens.spacing.rowVerticalPadding)
+                    .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+                } else {
+                    Button {
+                        signingIn = true
+                        Task {
+                            defer { signingIn = false }
+                            do { try await auth.signIn() }
+                            catch GoogleAuthError.cancelled {}
+                            catch let e as NSError where e.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && e.code == 1 {}
+                            catch { errorText = error.localizedDescription }
+                        }
+                    } label: {
+                        HStack {
+                            if signingIn { ProgressView() }
+                            Text("Sign in with Google")
+                                .font(tokens.typography.title)
+                                .foregroundColor(tokens.colors.accent)
+                            Spacer()
+                        }
+                        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+                        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+                    }
+                    .buttonStyle(PressableRowStyle())
+                    .disabled(signingIn)
+                }
+            }
+        }
+    }
+
+    private var targetsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sync List").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                ForEach(Array(DriveSyncTarget.allCases.enumerated()), id: \.element.id) { i, t in
+                    targetRow(t)
+                    if i < DriveSyncTarget.allCases.count - 1 { MenuRowDivider() }
+                }
+            }
+        }
+    }
+
+    private func targetRow(_ t: DriveSyncTarget) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous)
+                    .fill(tokens.colors.accents.blue.background)
+                    .frame(width: 32, height: 32)
+                Image(systemName: t.icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(tokens.colors.accents.blue.foreground)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(t.title)
+                    .font(tokens.typography.title)
+                    .foregroundColor(tokens.colors.textPrimary)
+                Text(engine.status[t] ?? t.drivePath)
+                    .font(tokens.typography.subtitle)
+                    .foregroundColor(tokens.colors.textSecondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                Button { run(t, upload: true) } label: { Label("Upload to Drive", systemImage: "arrow.up.circle") }
+                Button { run(t, upload: false) } label: { Label("Download from Drive", systemImage: "arrow.down.circle") }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 18))
+                    .foregroundColor(tokens.colors.accent)
+            }
+            .disabled(engine.busy)
+            Toggle("", isOn: Binding(get: { engine.enabled.contains(t) },
+                                     set: { engine.setEnabled(t, $0) }))
+                .labelsHidden()
+                .tint(tokens.colors.accent)
+        }
+        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+    }
+
+    private var actionsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sync Enabled").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                Button { runAll(upload: true) } label: {
+                    SettingsRow(icon: "arrow.up.circle", title: "Upload All",
+                                subtitle: "Overwrite Drive with this device")
+                }
+                .buttonStyle(PressableRowStyle())
+                MenuRowDivider()
+                Button { runAll(upload: false) } label: {
+                    SettingsRow(icon: "arrow.down.circle", title: "Download All",
+                                subtitle: "Merge bookmarks & history, replace the rest")
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+            .disabled(engine.busy)
+
+            if engine.busy {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Working…").font(tokens.typography.subtitle)
+                        .foregroundColor(tokens.colors.textSecondary)
+                }
+                .padding(.top, 6)
+            }
+        }
+    }
+
+    private func run(_ t: DriveSyncTarget, upload: Bool) {
+        Task { await engine.sync(t, upload: upload); onChanged() }
+    }
+
+    private func runAll(upload: Bool) {
+        Task { await engine.syncAll(upload: upload); onChanged() }
+    }
+}
