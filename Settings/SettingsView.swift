@@ -189,9 +189,13 @@ struct SettingsView: View {
 
         return Group {
             if let image = settingsStore.profileImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
+                Color.clear
+                    .overlay {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .allowsHitTesting(false)
+                    }
             } else {
                 ZStack {
                     Circle().fill(tokens.colors.accents.neutral.background)
@@ -203,6 +207,7 @@ struct SettingsView: View {
         }
         .frame(width: 92, height: 92)
         .clipShape(Circle())
+        .contentShape(Circle())
         .padding(4)
         .background(
             Circle().strokeBorder(AngularGradient(colors: ringColors, center: .center), lineWidth: 2.5)
@@ -259,9 +264,16 @@ struct SettingsView: View {
     private var backgroundPreview: some View {
         Group {
             if let backgroundImage = settingsStore.backgroundImage {
-                Image(uiImage: backgroundImage)
-                    .resizable()
-                    .scaledToFill()
+                // Photo as a non-interactive overlay: a scaledToFill image is far
+                // bigger than its 140pt frame, and the overflow stays tappable
+                // after clipping — it was sitting on top of the Profile section.
+                Color.clear
+                    .overlay {
+                        Image(uiImage: backgroundImage)
+                            .resizable()
+                            .scaledToFill()
+                            .allowsHitTesting(false)
+                    }
             } else {
                 ZStack {
                     tokens.colors.background
@@ -274,6 +286,7 @@ struct SettingsView: View {
         .frame(height: 140)
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous))
     }
 
     // MARK: Import & Export Section
@@ -337,20 +350,41 @@ struct SettingsView: View {
 // reasonable time"). Splitting it into named ViewModifiers/functions with
 // explicit types gives the compiler far smaller problems to solve.
 
-/// Wires the two PhotosPicker selections to their store setters.
+private struct ProfileCropRequest: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
+/// Wires the two PhotosPicker selections to their store setters. A new profile
+/// photo goes through the crop screen first; the background is applied as-is.
 private struct PickerChangeHandlers: ViewModifier {
     @Binding var profilePickerItem: PhotosPickerItem?
     @Binding var backgroundPickerItem: PhotosPickerItem?
     let settingsStore: AppSettingsStore
     let loadImage: (PhotosPickerItem?, @escaping (UIImage) -> Void) -> Void
 
+    @State private var cropRequest: ProfileCropRequest?
+
     func body(content: Content) -> some View {
         content
             .onChange(of: profilePickerItem) { _, newItem in
-                loadImage(newItem) { settingsStore.setProfileImage($0) }
+                guard newItem != nil else { return }
+                loadImage(newItem) { cropRequest = ProfileCropRequest(image: $0) }
+                // Reset so picking the same photo again still triggers a change.
+                profilePickerItem = nil
             }
             .onChange(of: backgroundPickerItem) { _, newItem in
                 loadImage(newItem) { settingsStore.setBackgroundImage($0) }
+            }
+            .fullScreenCover(item: $cropRequest) { request in
+                ProfileImageCropView(
+                    image: request.image,
+                    onCancel: { cropRequest = nil },
+                    onDone: { cropped in
+                        settingsStore.setProfileImage(cropped)
+                        cropRequest = nil
+                    }
+                )
             }
     }
 }

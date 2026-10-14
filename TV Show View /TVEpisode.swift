@@ -237,6 +237,8 @@ struct TVShowsView: View {
     /// Called when the user taps "add folder" (the parent asks Movie vs TV Show first).
     var requestAdd: () -> Void = {}
     var topPadding: CGFloat = 60
+    /// Floating tab bar height — reserved at the bottom of the pushed show/episode screen.
+    var bottomInset: CGFloat = 0
 
     @ObservedObject private var store = TVLibraryStore.shared
     @ObservedObject private var settingsStore = AppSettingsStore.shared
@@ -255,7 +257,7 @@ struct TVShowsView: View {
             .background { AppHeaderTheme.backgroundView(image: settingsStore.backgroundImage) }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: TVShow.self) { show in
-                TVShowDetailView(show: show, onPlay: onPlay)
+                TVShowDetailView(show: show, onPlay: onPlay, bottomInset: bottomInset)
             }
         }
         .tint(.white)
@@ -407,10 +409,39 @@ struct TVShowsView: View {
 struct TVShowDetailView: View {
     let show: TVShow
     let onPlay: ((TVEpisode, [TVEpisode]) -> Void)?
+    /// Floating tab bar height, so the last episodes scroll clear of it.
+    var bottomInset: CGFloat = 0
 
     @ObservedObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var omdb = OMDBStore.shared
     @State private var showKey = false
+    @State private var showSource = false
+    @State private var selectedSeason: Int?
+
+    // MARK: Season selection
+
+    private var seasonKey: String { "tv.lastSeason.\(show.id)" }
+
+    /// The season being listed: the user's pick, else the one they last opened
+    /// for this show, else the first available. Always one that exists.
+    private var activeSeason: Int? {
+        if let s = selectedSeason, show.seasons.contains(s) { return s }
+        if let saved = UserDefaults.standard.object(forKey: seasonKey) as? Int, show.seasons.contains(saved) { return saved }
+        return show.seasons.first
+    }
+
+    private func seasonName(_ s: Int) -> String { s == 0 ? "Specials" : "Season \(s)" }
+
+    private func episodeCountText(_ s: Int) -> String {
+        let n = show.episodes(in: s).count
+        return "\(n) episode\(n == 1 ? "" : "s")"
+    }
+
+    private func select(_ s: Int) {
+        selectedSeason = s
+        UserDefaults.standard.set(s, forKey: seasonKey)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
 
     var body: some View {
         ScrollView {
@@ -426,32 +457,87 @@ struct TVShowDetailView: View {
                              info: omdb.info(for: show.omdbKey),
                              symbol: "tv.fill",
                              isMissing: omdb.missing.contains(show.omdbKey),
-                             onSetupKey: { showKey = true })
+                             onSetupKey: { showKey = true },
+                             onEditSource: { showSource = true })
                     .padding(.bottom, 8)
 
-                ForEach(show.seasons, id: \.self) { season in
-                    Text("SEASON \(season)")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .tracking(2)
-                        .foregroundColor(.white.opacity(0.45))
-                        .padding(.top, 12)
+                if let active = activeSeason {
+                    seasonPicker(active: active)
+                        .padding(.top, 4)
+                        .padding(.bottom, 2)
 
-                    ForEach(show.episodes(in: season)) { ep in
+                    ForEach(show.episodes(in: active)) { ep in
                         episodeRow(ep)
                     }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.bottom, 24 + bottomInset)
         }
         .background { AppHeaderTheme.backgroundView(image: settingsStore.backgroundImage) }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(isPresented: $showKey) { OMDBKeySheet() }
+        .sheet(isPresented: $showSource) {
+            OMDBSourceSheet(key: show.omdbKey, initialQuery: show.title, isSeries: true)
+        }
         .task(id: omdb.generation) {
             await omdb.load(key: show.omdbKey, title: show.title, year: nil, isSeries: true)
         }
+    }
+
+    /// Menu of every available season (scales to 20+ season series) with
+    /// previous / next steppers; only the chosen season's episodes are listed.
+    private func seasonPicker(active: Int) -> some View {
+        let seasons = show.seasons
+        let index = seasons.firstIndex(of: active) ?? 0
+
+        return HStack(spacing: 10) {
+            Menu {
+                ForEach(seasons, id: \.self) { s in
+                    Button { select(s) } label: {
+                        if s == active {
+                            Label("\(seasonName(s)) · \(episodeCountText(s))", systemImage: "checkmark")
+                        } else {
+                            Text("\(seasonName(s)) · \(episodeCountText(s))")
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(seasonName(active))
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                    Text(episodeCountText(active))
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.5))
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .frame(height: 42)
+                .background(Capsule().fill(Color.white.opacity(0.1)))
+                .contentShape(Capsule())
+            }
+
+            seasonStepButton("chevron.left", enabled: index > 0) { select(seasons[index - 1]) }
+            seasonStepButton("chevron.right", enabled: index < seasons.count - 1) { select(seasons[index + 1]) }
+        }
+    }
+
+    private func seasonStepButton(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white.opacity(enabled ? 0.9 : 0.25))
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(Color.white.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private func episodeRow(_ ep: TVEpisode) -> some View {

@@ -76,6 +76,7 @@ struct OMDBInfo: Codable, Hashable {
     var awardsText: String?  { Self.v(awards) }
     var votesText: String?   { Self.v(imdbVotes) }
     var seasonsText: String? { Self.v(totalSeasons) }
+    var imdbIDText: String?  { Self.v(imdbID) }
     var imdbURL: URL? {
         guard let id = Self.v(imdbID) else { return nil }
         return URL(string: "https://www.imdb.com/title/\(id)/")
@@ -115,6 +116,89 @@ final class OMDBStore: ObservableObject {
 
     func info(for key: String) -> OMDBInfo? { items[key] }
 
+    // MARK: Manual source (IMDb ID override)
+
+    private let overridesDefaults = "omdb.imdbOverrides"
+
+    /// library key -> IMDb ID chosen by the user (fixes wrong / missing matches).
+    @Published private(set) var overrides: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: "omdb.imdbOverrides") as? [String: String]) ?? [:]
+
+    func hasOverride(_ key: String) -> Bool { overrides[key] != nil }
+
+    /// Extracts "tt1234567" from a bare ID or any IMDb URL.
+    static func parseIMDbID(_ text: String) -> String? {
+        guard let r = text.range(of: #"tt\d{6,10}"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return text[r].lowercased()
+    }
+
+    func setOverride(key: String, imdbID: String) {
+        overrides[key] = imdbID
+        resetEntry(key)
+    }
+
+    func clearOverride(key: String) {
+        overrides[key] = nil
+        resetEntry(key)
+    }
+
+    private func resetEntry(_ key: String) {
+        UserDefaults.standard.set(overrides, forKey: overridesDefaults)
+        items[key] = nil
+        missing.remove(key)
+        lastError = nil
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: Self.file(key)) }
+        generation += 1
+    }
+
+    struct SearchHit: Identifiable, Hashable, Decodable {
+        let title: String
+        let year: String?
+        let imdbID: String
+        let type: String?
+        let poster: String?
+        var id: String { imdbID }
+        var posterURL: String? { (poster == nil || poster == "N/A") ? nil : poster }
+
+        enum CodingKeys: String, CodingKey {
+            case title = "Title", year = "Year", imdbID, type = "Type", poster = "Poster"
+        }
+    }
+
+    private struct SearchResponse: Decodable {
+        let search: [SearchHit]?
+        let response: String?
+        let error: String?
+        enum CodingKeys: String, CodingKey { case search = "Search", response = "Response", error = "Error" }
+    }
+
+    /// Free-text search on OMDB. Returns hits, or an error message ("" means no results).
+    func search(_ query: String, series: Bool) async -> (hits: [SearchHit], error: String?) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return ([], nil) }
+        guard hasKey else { return ([], "Add an OMDB API key first.") }
+        let apiKey = self.apiKey
+        return await Task.detached(priority: .userInitiated) {
+            var c = URLComponents(string: "https://www.omdbapi.com/")!
+            c.queryItems = [
+                .init(name: "apikey", value: apiKey),
+                .init(name: "s", value: q),
+                .init(name: "type", value: series ? "series" : "movie")
+            ]
+            guard let url = c.url else { return ([], "Bad URL") }
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                let r = try JSONDecoder().decode(SearchResponse.self, from: data)
+                if r.response == "True" { return (r.search ?? [], nil) }
+                let err = r.error ?? "Unknown error"
+                if err.localizedCaseInsensitiveContains("not found") { return ([], nil) }
+                return ([], err)
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }.value
+    }
+
     /// Looks up `title` (and optional `year`), using memory → disk → network.
     func load(key: String, title: String, year: Int?, isSeries: Bool) async {
         if items[key] != nil || missing.contains(key) || inflight.contains(key) { return }
@@ -129,9 +213,12 @@ final class OMDBStore: ObservableObject {
         defer { inflight.remove(key) }
 
         let apiKey = self.apiKey
+        let forcedID = overrides[key]
         let outcome = await Task.detached(priority: .userInitiated) {
-            await Self.fetch(apiKey: apiKey, title: title, year: year, isSeries: isSeries)
+            await Self.fetch(apiKey: apiKey, title: title, year: year, isSeries: isSeries, imdbID: forcedID)
         }.value
+        // The source may have been changed while this request was in flight.
+        guard overrides[key] == forcedID else { return }
 
         switch outcome {
         case .found(let info):
@@ -150,15 +237,21 @@ final class OMDBStore: ObservableObject {
 
     private enum Outcome { case found(OMDBInfo), notFound, failure(String) }
 
-    private nonisolated static func fetch(apiKey: String, title: String, year: Int?, isSeries: Bool) async -> Outcome {
+    private nonisolated static func fetch(apiKey: String, title: String, year: Int?, isSeries: Bool,
+                                          imdbID: String? = nil) async -> Outcome {
         var c = URLComponents(string: "https://www.omdbapi.com/")!
         var q: [URLQueryItem] = [
             .init(name: "apikey", value: apiKey),
-            .init(name: "t", value: title),
-            .init(name: "type", value: isSeries ? "series" : "movie"),
             .init(name: "plot", value: "full")
         ]
-        if let year, !isSeries { q.append(.init(name: "y", value: String(year))) }
+        if let imdbID {
+            // Manual source: exact lookup by IMDb ID (ignores title / year / type).
+            q.append(.init(name: "i", value: imdbID))
+        } else {
+            q.append(.init(name: "t", value: title))
+            q.append(.init(name: "type", value: isSeries ? "series" : "movie"))
+            if let year, !isSeries { q.append(.init(name: "y", value: String(year))) }
+        }
         c.queryItems = q
         guard let url = c.url else { return .failure("Bad URL") }
 

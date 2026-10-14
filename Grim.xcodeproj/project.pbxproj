@@ -25,6 +25,7 @@
 		3F777CE141AAE453026B3CE8 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 1157B0766FFD325917693320 /* Yams */; };
 		4295A94D31A0CB78B7668B80 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDD33DF9A8AE59D4E28766A6 /* Theme.swift */; };
 		443F758B73003CC147CF1009 /* ScraperError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1358D0528491FBF7B71BCED5 /* ScraperError.swift */; };
+		532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */; };
 		537DBD1C307E62140024134B /* VideoGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD19307E62140024134B /* VideoGridView.swift */; };
 		537DBD1D307E62140024134B /* VideoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD1A307E62140024134B /* VideoViewController.swift */; };
 		537DBD1E307E62140024134B /* VideoActionPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD18307E62140024134B /* VideoActionPopup.swift */; };
@@ -142,6 +143,7 @@
 		51F8FF12B5F61EDCB5D43490 /* DownloadHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadHistory.swift; sourceTree = "<group>"; };
 		528AFBF45826D328251B4374 /* DriveItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveItem.swift; sourceTree = "<group>"; };
 		52CCC56ED6BD01E89B489DAE /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
+		532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileImageCropView.swift; sourceTree = "<group>"; };
 		537DBD18307E62140024134B /* VideoActionPopup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoActionPopup.swift; sourceTree = "<group>"; };
 		537DBD19307E62140024134B /* VideoGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoGridView.swift; sourceTree = "<group>"; };
 		537DBD1A307E62140024134B /* VideoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoViewController.swift; sourceTree = "<group>"; };
@@ -383,6 +385,7 @@
 				31BC7F5685360434B20D1609 /* MenuView.swift */,
 				FAF1082FEA86205DE5B3D705 /* SettingsArchive.swift */,
 				3460AA1AD3F97C3BC7DD12A0 /* SettingsView.swift */,
+				532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */,
 				0B94065FFEE6CE729298DED8 /* Github */,
 			);
 			path = Settings;
@@ -650,6 +653,7 @@
 				F3AD641D91E2CF4AD025035D /* CobaltView.swift in Sources */,
 				E829E436948D527FD15A84AB /* DS.swift in Sources */,
 				9916003A14E83611701725DD /* DownloadHistory.swift in Sources */,
+				532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */,
 				B6586969108BDEAF8D0F39A8 /* DownloadManagerView.swift in Sources */,
 				613B7CC1EBE0EAEC292E23B1 /* DriveItem.swift in Sources */,
 				C81A47FA156254C59EDAAD83 /* DriveSyncTarget.swift in Sources */,
@@ -744,7 +748,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0;
+				MARKETING_VERSION = 3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.rs.Grim;
 				PRODUCT_NAME = Grim;
 				SDKROOT = iphoneos;
@@ -770,7 +774,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0;
+				MARKETING_VERSION = 3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.rs.Grim;
 				PRODUCT_NAME = Grim;
 				SDKROOT = iphoneos;

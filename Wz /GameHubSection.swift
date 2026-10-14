@@ -139,41 +139,51 @@ private struct GameHubChoiceView: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .top) {
-                AppHeaderTheme.backgroundView(image: backgroundImage)
+            VStack(spacing: 0) {
+                header
+                    .padding(.top, geo.safeAreaInsets.top + 12)
 
-                // Scrim: only needed when there's a photo behind the text —
-                // the plain gradient background is already dark enough on
-                // its own and a scrim on top of it just muddies the color.
-                if backgroundImage != nil {
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.6), Color.black.opacity(0)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: geo.safeAreaInsets.top + 150)
-                    .frame(maxWidth: .infinity, alignment: .top)
-                }
+                Spacer()
 
-                VStack(spacing: 0) {
-                    header
-                        .padding(.top, geo.safeAreaInsets.top + 12)
-
-                    Spacer()
-
-                    VStack(spacing: 14) {
-                        ForEach(GameHubSection.allCases) { section in
-                            NavigationLink(value: section) {
-                                choiceCard(for: section)
-                            }
-                            .buttonStyle(HubCardPressStyle())
+                VStack(spacing: 14) {
+                    ForEach(GameHubSection.allCases) { section in
+                        NavigationLink(value: section) {
+                            choiceCard(for: section)
                         }
+                        .buttonStyle(HubCardPressStyle())
                     }
-                    .padding(.horizontal, 20)
-
-                    Spacer()
-                    Spacer()
                 }
+                .padding(.horizontal, 20)
+
+                Spacer()
+                Spacer()
+            }
+            // The content fills the screen on its own. The wallpaper goes
+            // in `.background` (like every other screen: Menu, Movies, Library) so
+            // its intrinsic size can never take part in layout — as a ZStack child,
+            // a scaledToFill photo made the ZStack as big as the image and pushed
+            // the header/cards off-screen.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(alignment: .top) {
+                ZStack(alignment: .top) {
+                    AppHeaderTheme.backgroundView(image: backgroundImage)
+
+                    // Scrim: only needed when there's a photo behind the text —
+                    // the plain gradient background is already dark enough on
+                    // its own and a scrim on top of it just muddies the color.
+                    if backgroundImage != nil {
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.6), Color.black.opacity(0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: geo.safeAreaInsets.top + 150)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                }
+                .clipped()
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
             .ignoresSafeArea(edges: .top)
         }

@@ -107,6 +107,14 @@ private struct TabBarHeightKey: PreferenceKey {
     }
 }
 
+/// Where the Watch tab icon sits, so its long-press menu can float right above it.
+private struct WatchTabAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
 // MARK: - Press Feedback
 
 /// Tactile scale-down while held, spring back on release — applied to every
@@ -128,7 +136,9 @@ struct MainAppView: View {
     @StateObject private var downloadEngine = MultipartDownloadEngine(partCount: 4) // one shared engine for the Browser tab
     @State private var browserLoaded = false  // browser is created on first visit, then kept alive
     @State private var swapPulse: Bool = false
-    @State private var suppressNextTap = false  // swallows the tap that follows a Browser long-press
+    @State private var suppressTapTab: MainTab?  // swallows the tap that follows a long-press (Browser / Watch)
+    @AppStorage("library.selectedKind") private var libraryKindRaw = MediaKind.movie.rawValue  // read by MediaLibraryView
+    @State private var showWatchMenu = false
     @State private var page: TabPage = .primary
     @State private var lastPrimary: MainTab = .inbox      // remembered tab per page
     @State private var lastSecondary: MainTab = .browser
@@ -171,8 +181,10 @@ struct MainAppView: View {
 
                     case .tvShows:
                         // TV library: pick a Documents folder, list MP4s by folder/episode name (TVShowsView.swift)
-                        // Movies | TV Shows switcher + the Add Folder flow (Movie / TV Show choice)
-                        MediaLibraryView()
+                        // Movies / TV Shows (long-press the Watch icon to switch) + the Add Folder flow
+                        // bottomInset: the pushed show/episode screen lives in a nested
+                        // NavigationStack and doesn't inherit the tab bar's safe-area inset.
+                        MediaLibraryView(bottomInset: tabBarHeight)
 
                     case .music:
                         // Library of audio files in Documents + player (MusicPlayer.swift)
@@ -194,6 +206,7 @@ struct MainAppView: View {
         .onChange(of: selectedTab) { _, new in
             if new == .browser { browserLoaded = true }
         }
+        .onChange(of: page) { _, _ in showWatchMenu = false }
         .task {
             // Resolved once, up front, so it's already answered by the
             // time a background meta-alert scan needs to know whether it
@@ -210,6 +223,9 @@ struct MainAppView: View {
         }
         .onPreferenceChange(TabBarHeightKey.self) { height in
             if height > 0 { tabBarHeight = height }
+        }
+        .overlayPreferenceValue(WatchTabAnchorKey.self) { anchor in
+            watchMenuOverlay(anchor)
         }
         .preferredColorScheme(.dark)
     }
@@ -270,7 +286,7 @@ struct MainAppView: View {
         let isSelected = selectedTab == tab
 
         return Button {
-            if tab == .browser && suppressNextTap { suppressNextTap = false; return }
+            if suppressTapTab == tab { suppressTapTab = nil; return }
             let generator = UIImpactFeedbackGenerator(style: .light)
             generator.impactOccurred()
 
@@ -317,15 +333,108 @@ struct MainAppView: View {
         }
         .buttonStyle(TabPressStyle())
         .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45).onEnded { _ in openBrowserSettings() },
-            including: tab == .browser ? .all : .none
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                if tab == .browser { openBrowserSettings() }
+                else if tab == .tvShows { openWatchMenu() }
+            },
+            including: (tab == .browser || tab == .tvShows) ? .all : .none
         )
         .frame(maxWidth: .infinity)
+        .anchorPreference(key: WatchTabAnchorKey.self, value: .bounds) { anchor in
+            tab == .tvShows ? anchor : nil
+        }
+    }
+
+    // MARK: Watch long-press menu (Movies / TV Shows)
+
+    /// Long-press on the Watch icon: two floating options above it.
+    private func openWatchMenu() {
+        suppressTapTab = .tvShows
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { showWatchMenu = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if suppressTapTab == .tvShows { suppressTapTab = nil }
+        }
+    }
+
+    private func closeWatchMenu() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { showWatchMenu = false }
+    }
+
+    @ViewBuilder
+    private func watchMenuOverlay(_ anchor: Anchor<CGRect>?) -> some View {
+        if showWatchMenu, let anchor {
+            GeometryReader { proxy in
+                let rect = proxy[anchor]
+                let width: CGFloat = 160
+                let height: CGFloat = 44 * 2 + 10
+                let x = min(max(rect.midX, width / 2 + 16), proxy.size.width - width / 2 - 16)
+
+                ZStack {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { closeWatchMenu() }
+                        .transition(.opacity)
+
+                    VStack(spacing: 10) {
+                        watchOption(.movie)
+                        watchOption(.tvShow)
+                    }
+                    .frame(width: width)
+                    .position(x: x, y: rect.minY - 16 - height / 2)
+                    .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+    }
+
+    private func watchOption(_ kind: MediaKind) -> some View {
+        let selected = libraryKindRaw == kind.rawValue
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            libraryKindRaw = kind.rawValue
+            closeWatchMenu()
+            if selectedTab != .tvShows {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: kind.symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(kind.title)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                }
+            }
+            .foregroundColor(selected ? .white : .white.opacity(0.75))
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.11, green: 0.11, blue: 0.12))
+                    .overlay(Capsule().fill(Color.white.opacity(selected ? 0.14 : 0)))
+                    .overlay(
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+            )
+        }
+        .buttonStyle(TabPressStyle())
     }
 
     /// Long-press on the Browser icon: jump to the browser and open its settings.
     private func openBrowserSettings() {
-        suppressNextTap = true
+        suppressTapTab = .browser
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
         if selectedTab != .browser {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .browser }
@@ -335,7 +444,9 @@ struct MainAppView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             NotificationCenter.default.post(name: .openBrowserSettings, object: nil)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { suppressNextTap = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if suppressTapTab == .browser { suppressTapTab = nil }
+        }
     }
 
     /// One fixed-width position in the bar. When the page changes the icon in

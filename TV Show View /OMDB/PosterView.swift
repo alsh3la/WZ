@@ -58,6 +58,8 @@ struct OMDBInfoCard: View {
     let symbol: String
     let isMissing: Bool
     var onSetupKey: () -> Void = {}
+    /// When set, shows a "Source" button (next to IMDb) to pick the match by search / IMDb ID.
+    var onEditSource: (() -> Void)? = nil
 
     @ObservedObject private var omdb = OMDBStore.shared
 
@@ -80,13 +82,24 @@ struct OMDBInfoCard: View {
                     if let g = info?.genreText {
                         Text(g).font(.subheadline).foregroundColor(.white.opacity(0.7))
                     }
-                    if let url = info?.imdbURL {
-                        Link(destination: url) {
-                            Label("IMDb", systemImage: "arrow.up.right.square")
-                                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(Capsule().fill(Color.white.opacity(0.12)))
+                    HStack(spacing: 8) {
+                        if let url = info?.imdbURL {
+                            Link(destination: url) {
+                                Label("IMDb", systemImage: "arrow.up.right.square")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                            }
+                        }
+                        if let onEditSource {
+                            Button(action: onEditSource) {
+                                Label("Source", systemImage: "pencil")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                            }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -148,7 +161,7 @@ struct OMDBInfoCard: View {
                 }.buttonStyle(.plain)
             }
         } else if isMissing {
-            Text("No OMDB match for \"\(title)\". Try renaming the folder, e.g. \"Inception (2010)\".")
+            Text("No OMDB match for \"\(title)\". Use Source to search for the right title or enter an IMDb ID.")
                 .font(.subheadline).foregroundColor(.white.opacity(0.6))
         } else if let err = omdb.lastError {
             Text(err).font(.subheadline).foregroundColor(.orange.opacity(0.9))
@@ -185,6 +198,7 @@ struct MovieDetailSheet: View {
     @ObservedObject private var omdb = OMDBStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var showKey = false
+    @State private var showSource = false
 
     var body: some View {
         ScrollView {
@@ -222,7 +236,8 @@ struct MovieDetailSheet: View {
                              info: omdb.info(for: movie.omdbKey),
                              symbol: "film.fill",
                              isMissing: omdb.missing.contains(movie.omdbKey),
-                             onSetupKey: { showKey = true })
+                             onSetupKey: { showKey = true },
+                             onEditSource: { showSource = true })
 
                 if !movie.detail.isEmpty {
                     Text("File · \(movie.detail)")
@@ -235,8 +250,134 @@ struct MovieDetailSheet: View {
         .background { AppHeaderTheme.backgroundView() }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showKey) { OMDBKeySheet() }
+        .sheet(isPresented: $showSource) {
+            OMDBSourceSheet(key: movie.omdbKey, initialQuery: movie.title, isSeries: false)
+        }
         .task(id: omdb.generation) {
             await omdb.load(key: movie.omdbKey, title: movie.title, year: movie.year, isSeries: false)
+        }
+    }
+}
+
+// MARK: - Source picker (search + IMDb ID)
+
+struct OMDBSourceSheet: View {
+    let key: String
+    let initialQuery: String
+    let isSeries: Bool
+
+    @ObservedObject private var omdb = OMDBStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var idText = ""
+    @State private var hits: [OMDBStore.SearchHit] = []
+    @State private var searching = false
+    @State private var message: String?
+    @State private var searchTask: Task<Void, Never>?
+
+    private var parsedID: String? { OMDBStore.parseIMDbID(idText) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("IMDb ID or link (tt0944947)", text: $idText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                    Button("Use This ID") {
+                        if let id = parsedID { apply(id) }
+                    }
+                    .disabled(parsedID == nil)
+                } header: {
+                    Text("IMDb ID")
+                } footer: {
+                    Text("Paste the ID or the full imdb.com link of the correct title.")
+                }
+
+                Section {
+                    HStack {
+                        TextField("Search \(isSeries ? "TV shows" : "movies")", text: $query)
+                            .autocorrectionDisabled()
+                            .submitLabel(.search)
+                            .onSubmit { runSearch() }
+                        if searching { ProgressView() }
+                        else {
+                            Button { runSearch() } label: { Image(systemName: "magnifyingglass") }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                    if let message {
+                        Text(message).font(.subheadline).foregroundColor(.orange)
+                    }
+                    ForEach(hits) { hit in
+                        Button { apply(hit.imdbID) } label: {
+                            HStack(spacing: 12) {
+                                PosterView(urlString: hit.posterURL, width: 40, height: 58,
+                                           symbol: isSeries ? "tv.fill" : "film.fill")
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(hit.title).foregroundColor(.white).lineLimit(2)
+                                    Text([hit.year, hit.imdbID].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.caption).foregroundColor(.white.opacity(0.5))
+                                }
+                                Spacer()
+                                if omdb.overrides[key] == hit.imdbID {
+                                    Image(systemName: "checkmark.circle.fill").foregroundColor(.blue)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Search")
+                }
+
+                if omdb.hasOverride(key) {
+                    Section {
+                        Button("Reset to Automatic Match", role: .destructive) {
+                            omdb.clearOverride(key: key)
+                            dismiss()
+                        }
+                    } footer: {
+                        Text("Currently set to \(omdb.overrides[key] ?? "").")
+                    }
+                }
+            }
+            .navigationTitle("Edit Source")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .onAppear {
+                if query.isEmpty { query = initialQuery }   // onChange triggers the first search
+            }
+            .onChange(of: query) { _, _ in
+                // Live search, debounced.
+                searchTask?.cancel()
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled else { return }
+                    runSearch()
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func apply(_ id: String) {
+        omdb.setOverride(key: key, imdbID: id)
+        dismiss()
+    }
+
+    private func runSearch() {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else { hits = []; message = nil; return }
+        searching = true
+        Task {
+            let r = await omdb.search(q, series: isSeries)
+            guard q == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            hits = r.hits
+            message = r.error ?? (r.hits.isEmpty ? "No results. Try fewer words." : nil)
+            searching = false
         }
     }
 }
@@ -246,7 +387,9 @@ struct MovieDetailSheet: View {
 struct OMDBKeySheet: View {
     @ObservedObject private var omdb = OMDBStore.shared
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var tmdb = TMDBStore.shared
     @State private var text = ""
+    @State private var tmdbText = ""
 
     var body: some View {
         NavigationStack {

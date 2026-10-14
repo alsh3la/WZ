@@ -280,6 +280,7 @@ struct LibraryFolderView: View {
     @State private var selecting = false
     @State private var selection: Set<URL> = []
     @State private var confirmDelete = false
+    @State private var moveItems: [URL] = []   // non-empty = move picker is showing
 
     @State private var showNewFolder = false
     @State private var newFolderName = ""
@@ -365,6 +366,13 @@ struct LibraryFolderView: View {
                 .ignoresSafeArea()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.hidden)
+        }
+        .sheet(isPresented: Binding(get: { !moveItems.isEmpty },
+                                    set: { if !$0 { moveItems = [] } })) {
+            LibraryMovePicker(items: moveItems, startAt: url) { items, dest in
+                move(items, to: dest)
+            }
+            .presentationDetents([.large])
         }
         .alert("New Folder", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
@@ -660,15 +668,19 @@ struct LibraryFolderView: View {
         }
         Button { duplicate(entry) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
         Button { beginRename(entry) } label: { Label("Rename", systemImage: "pencil") }
+        Button { moveItems = [entry.url] } label: { Label("Move…", systemImage: "folder") }
         Button(role: .destructive) { delete(entry) } label: { Label("Delete", systemImage: "trash") }
     }
 
     // MARK: Selection
 
     private var selectionBar: some View {
-        HStack(spacing: 40) {
+        HStack(spacing: 32) {
             ShareLink(items: Array(selection)) {
                 Label("Share", systemImage: "square.and.arrow.up").foregroundColor(.white)
+            }
+            Button { moveItems = Array(selection) } label: {
+                Label("Move", systemImage: "folder").foregroundColor(.white)
             }
             Button { zipSelected() } label: {
                 Label("Zip", systemImage: "doc.zipper").foregroundColor(.white)
@@ -760,6 +772,25 @@ struct LibraryFolderView: View {
         runBusy("Duplicating…") { try FileManager.default.copyItem(at: source, to: dest) }
     }
 
+    /// Moves `items` into `destDir`. Name clashes get "name 2" style suffixes
+    /// (same as Duplicate) instead of failing or overwriting.
+    private func move(_ items: [URL], to destDir: URL) {
+        let destPath = destDir.resolvingSymlinksInPath().path
+        let pairs: [(URL, URL)] = items.compactMap { src in
+            // Already there -> nothing to do.
+            guard src.deletingLastPathComponent().resolvingSymlinksInPath().path != destPath else { return nil }
+            let isDir = (try? src.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let dst = LibraryStore.uniqueURL(
+                destDir.appendingPathComponent(src.lastPathComponent, isDirectory: isDir))
+            return (src, dst)
+        }
+        if selecting { exitSelection() }
+        guard !pairs.isEmpty else { return }
+        runBusy("Moving…") {
+            for (src, dst) in pairs { try FileManager.default.moveItem(at: src, to: dst) }
+        }
+    }
+
     private func delete(_ e: LibraryEntry) {
         do { try FileManager.default.removeItem(at: e.url); reload() }
         catch { errorText = error.localizedDescription }
@@ -784,6 +815,156 @@ struct LibraryFolderView: View {
             try FileManager.default.moveItem(at: t.url,
                                              to: t.url.deletingLastPathComponent().appendingPathComponent(name))
             reload()
+        } catch { errorText = error.localizedDescription }
+    }
+}
+
+// MARK: - Move picker
+
+/// Sheet for choosing a destination folder. Browses folders only; the items
+/// being moved (and therefore their descendants) are hidden so a folder can't
+/// be moved into itself.
+struct LibraryMovePicker: View {
+    let items: [URL]
+    let onMove: ([URL], URL) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var current: URL
+    @State private var folders: [LibraryEntry] = []
+    @State private var showNewFolder = false
+    @State private var newFolderName = ""
+    @State private var errorText: String?
+
+    init(items: [URL], startAt: URL, onMove: @escaping ([URL], URL) -> Void) {
+        self.items = items
+        self.onMove = onMove
+        _current = State(initialValue: startAt)
+    }
+
+    private static func same(_ a: URL, _ b: URL) -> Bool {
+        a.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path
+    }
+
+    private var atRoot: Bool { Self.same(current, LibraryStore.documents) }
+
+    private var title: String { atRoot ? "Library" : current.lastPathComponent }
+
+    /// Disabled when every item already lives in the folder being viewed.
+    private var canMoveHere: Bool {
+        items.contains { !Self.same($0.deletingLastPathComponent(), current) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !atRoot {
+                    Button { current = current.deletingLastPathComponent() } label: {
+                        row(icon: "arrow.turn.left.up", name: "Up one level", chevron: false)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(LibraryRowBackground())
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                }
+                ForEach(folders) { f in
+                    Button { current = f.url } label: {
+                        row(icon: "folder.fill", name: f.name, chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(LibraryRowBackground())
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                }
+                if folders.isEmpty {
+                    Text("No subfolders")
+                        .font(.subheadline)
+                        .foregroundColor(LibraryTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
+            .libraryBackground()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }.foregroundColor(LibraryTheme.accent)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { newFolderName = ""; showNewFolder = true } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .foregroundColor(LibraryTheme.accent)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button {
+                    onMove(items, current)
+                    dismiss()
+                } label: {
+                    Text("Move \(items.count == 1 ? "Item" : "\(items.count) Items") Here")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(Capsule().fill(canMoveHere ? LibraryTheme.accent : LibraryTheme.bar))
+                }
+                .disabled(!canMoveHere)
+                .opacity(canMoveHere ? 1 : 0.5)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+            }
+            .alert("New Folder", isPresented: $showNewFolder) {
+                TextField("Name", text: $newFolderName)
+                Button("Create") { createFolder() }
+                Button("Cancel", role: .cancel) {}
+            }
+            .alert("Error", isPresented: Binding(get: { errorText != nil },
+                                                 set: { if !$0 { errorText = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+        }
+        .preferredColorScheme(.dark)
+        .tint(LibraryTheme.accent)
+        .onAppear(perform: loadFolders)
+        .onChange(of: current) { _, _ in loadFolders() }
+    }
+
+    private func row(icon: String, name: String, chevron: Bool) -> some View {
+        HStack(spacing: 14) {
+            LibraryIconTile(symbol: icon, side: 40)
+            Text(name)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(LibraryTheme.chevron)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func loadFolders() {
+        folders = LibraryStore.entries(in: current).filter { e in
+            e.isDirectory && !items.contains { Self.same($0, e.url) }
+        }
+    }
+
+    private func createFolder() {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/") else { return }
+        do {
+            try FileManager.default.createDirectory(at: current.appendingPathComponent(name),
+                                                    withIntermediateDirectories: false)
+            loadFolders()
         } catch { errorText = error.localizedDescription }
     }
 }

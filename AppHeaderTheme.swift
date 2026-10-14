@@ -34,10 +34,20 @@ enum AppHeaderTheme {
         ZStack {
             LinearGradient(colors: backgroundGradient, startPoint: .top, endPoint: .bottom)
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
+                // The photo is an *overlay* on a flexible Color.clear, so its
+                // intrinsic pixel size never reaches layout. A bare
+                // scaledToFill Image here makes this view as big as the photo,
+                // which pushed content off-screen whenever the view was used
+                // as a ZStack child (e.g. Game Hub) instead of in .background.
+                Color.clear
+                    .overlay {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .allowsHitTesting(false)
+                    }
                     .overlay(Color.black.opacity(0.45))
+                    .clipped()
             }
         }
         .ignoresSafeArea()

@@ -1,0 +1,261 @@
+//
+//  TMDBError.swift
+//  Wz
+//
+//  Created by rs on 14/10/2026.
+//
+
+
+//
+//  TMDB.swift
+//  Wz
+//
+//  TMDB client for episode thumbnails (stills).
+//  Get a free key at https://www.themoviedb.org/settings/api
+//  (accepts either the v3 "API Key" or the v4 "API Read Access Token").
+//
+//  • TMDBStore         – API key, show-ID resolution, per-season episode stills (memory + disk cache)
+//  • EpisodeThumbnail  – 16:9 thumbnail with the old "Exx" badge as fallback
+//
+//  Show lookup: by IMDb ID when OMDB knows it (so "Edit Source" fixes thumbnails too),
+//  otherwise by title search.
+//
+
+import SwiftUI
+import UIKit
+
+// MARK: - Decoding
+
+private struct TMDBError: Error {
+    let message: String
+    var notFound = false
+}
+
+private struct TMDBFindResponse: Decodable {
+    struct R: Decodable { let id: Int }
+    let tv_results: [R]
+}
+
+private struct TMDBSearchResponse: Decodable {
+    struct R: Decodable { let id: Int }
+    let results: [R]
+}
+
+private struct TMDBSeasonResponse: Decodable {
+    struct E: Decodable {
+        let episode_number: Int
+        let still_path: String?
+        let name: String?
+    }
+    let episodes: [E]
+}
+
+// MARK: - Store
+
+@MainActor
+final class TMDBStore: ObservableObject {
+    static let shared = TMDBStore()
+
+    struct EpisodeInfo: Codable, Hashable {
+        let number: Int
+        let still: String?
+        let name: String?
+    }
+
+    @Published private(set) var apiKey: String
+    /// Bumps when the key changes so views re-run their lookups.
+    @Published private(set) var generation = 0
+    @Published private(set) var lastError: String?
+    /// "tmdbShowID|season" -> episode number -> info
+    @Published private(set) var seasons: [String: [Int: EpisodeInfo]] = [:]
+
+    private let keyDefaults = "tmdb.apiKey"
+    private let idsDefaults = "tmdb.showIDs"
+    private var showIDs: [String: Int]
+    private var missingShows: Set<String> = []
+    private var inflight: Set<String> = []
+
+    var hasKey: Bool { !apiKey.isEmpty }
+
+    private init() {
+        apiKey = UserDefaults.standard.string(forKey: keyDefaults) ?? ""
+        showIDs = (UserDefaults.standard.dictionary(forKey: idsDefaults) as? [String: Int]) ?? [:]
+    }
+
+    func setKey(_ key: String) {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard k != apiKey else { return }
+        apiKey = k
+        UserDefaults.standard.set(k, forKey: keyDefaults)
+        missingShows = []
+        lastError = nil
+        generation += 1
+    }
+
+    private func resolveKey(_ showKey: String, _ imdbID: String?) -> String {
+        "\(showKey)|\(imdbID ?? "")"
+    }
+
+    /// Full image URL for an episode thumbnail, if already loaded.
+    func stillURL(showKey: String, imdbID: String?, season: Int, episode: Int) -> String? {
+        guard let id = showIDs[resolveKey(showKey, imdbID)],
+              let path = seasons["\(id)|\(season)"]?[episode]?.still else { return nil }
+        return "https://image.tmdb.org/t/p/w300" + path
+    }
+
+    /// Makes sure the show is resolved and `season`'s episode list is loaded (memory → disk → network).
+    func loadSeason(showKey: String, title: String, imdbID: String?, season: Int) async {
+        guard hasKey else { return }
+        let apiKey = self.apiKey
+        let rk = resolveKey(showKey, imdbID)
+
+        // 1. Resolve the TMDB show ID.
+        var tvID = showIDs[rk]
+        if tvID == nil {
+            if missingShows.contains(rk) { return }
+            let token = "show|" + rk
+            guard inflight.insert(token).inserted else { return }
+            defer { inflight.remove(token) }
+            do {
+                let id = try await Task.detached(priority: .userInitiated) {
+                    try await Self.resolveShow(apiKey: apiKey, imdbID: imdbID, title: title)
+                }.value
+                showIDs[rk] = id
+                UserDefaults.standard.set(showIDs, forKey: idsDefaults)
+                lastError = nil
+                tvID = id
+            } catch let e as TMDBError {
+                if e.notFound { missingShows.insert(rk) } else { lastError = e.message }
+                return
+            } catch {
+                lastError = error.localizedDescription
+                return
+            }
+        }
+        guard let tvID else { return }
+
+        // 2. Load the season.
+        let sk = "\(tvID)|\(season)"
+        if seasons[sk] != nil { return }
+        if let cached = await Task.detached(priority: .utility, operation: { Self.readDisk(sk) }).value {
+            seasons[sk] = Dictionary(cached.map { ($0.number, $0) }, uniquingKeysWith: { a, _ in a })
+            return
+        }
+        let token = "season|" + sk
+        guard inflight.insert(token).inserted else { return }
+        defer { inflight.remove(token) }
+        do {
+            let list = try await Task.detached(priority: .userInitiated) {
+                try await Self.fetchSeason(apiKey: apiKey, tvID: tvID, season: season)
+            }.value
+            seasons[sk] = Dictionary(list.map { ($0.number, $0) }, uniquingKeysWith: { a, _ in a })
+            lastError = nil
+            Task.detached(priority: .utility) { Self.writeDisk(sk, list) }
+        } catch let e as TMDBError {
+            if e.notFound { seasons[sk] = [:] } else { lastError = e.message }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: Network
+
+    private nonisolated static func get<T: Decodable>(_ type: T.Type, path: String,
+                                                      query: [URLQueryItem], apiKey: String) async throws -> T {
+        var c = URLComponents(string: "https://api.themoviedb.org/3/" + path)!
+        var items = query
+        let bearer = apiKey.hasPrefix("eyJ")   // v4 read-access token is a JWT
+        if !bearer { items.append(.init(name: "api_key", value: apiKey)) }
+        c.queryItems = items
+        guard let url = c.url else { throw TMDBError(message: "Bad URL") }
+        var req = URLRequest(url: url)
+        if bearer { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse {
+            switch http.statusCode {
+            case 200..<300: break
+            case 401: throw TMDBError(message: "Invalid TMDB API key.")
+            case 404: throw TMDBError(message: "Not found", notFound: true)
+            case 429: throw TMDBError(message: "TMDB rate limit reached. Try again shortly.")
+            default: throw TMDBError(message: "TMDB error (\(http.statusCode)).")
+            }
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private nonisolated static func resolveShow(apiKey: String, imdbID: String?, title: String) async throws -> Int {
+        if let imdbID {
+            let r = try await get(TMDBFindResponse.self, path: "find/\(imdbID)",
+                                  query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey)
+            if let first = r.tv_results.first { return first.id }
+        }
+        let r = try await get(TMDBSearchResponse.self, path: "search/tv",
+                              query: [.init(name: "query", value: title)], apiKey: apiKey)
+        if let first = r.results.first { return first.id }
+        throw TMDBError(message: "No TMDB match", notFound: true)
+    }
+
+    private nonisolated static func fetchSeason(apiKey: String, tvID: Int, season: Int) async throws -> [EpisodeInfo] {
+        let r = try await get(TMDBSeasonResponse.self, path: "tv/\(tvID)/season/\(season)",
+                              query: [.init(name: "language", value: "en-US")], apiKey: apiKey)
+        return r.episodes.map { EpisodeInfo(number: $0.episode_number, still: $0.still_path, name: $0.name) }
+    }
+
+    // MARK: Disk cache (seasons expire after 3 days so new stills show up)
+
+    private nonisolated static var cacheDir: URL {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("tmdb-seasons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    private nonisolated static func file(_ key: String) -> URL {
+        cacheDir.appendingPathComponent(key.replacingOccurrences(of: "|", with: "_") + ".json")
+    }
+
+    private nonisolated static func readDisk(_ key: String) -> [EpisodeInfo]? {
+        let f = file(key)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: f.path),
+           let date = attrs[.modificationDate] as? Date,
+           Date().timeIntervalSince(date) > 3 * 24 * 3600 { return nil }
+        guard let d = try? Data(contentsOf: f) else { return nil }
+        return try? JSONDecoder().decode([EpisodeInfo].self, from: d)
+    }
+
+    private nonisolated static func writeDisk(_ key: String, _ list: [EpisodeInfo]) {
+        if let d = try? JSONEncoder().encode(list) { try? d.write(to: file(key), options: .atomic) }
+    }
+}
+
+// MARK: - Thumbnail view
+
+struct EpisodeThumbnail: View {
+    let urlString: String?
+    let number: Int
+
+    static let width: CGFloat = 96
+    static let height: CGFloat = 54
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Color.white.opacity(0.1)
+                Text(String(format: "E%02d", number))
+                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+            }
+        }
+        .frame(width: Self.width, height: Self.height)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.08)))
+        .task(id: urlString) {
+            image = await PosterLoader.load(urlString)
+        }
+    }
+}

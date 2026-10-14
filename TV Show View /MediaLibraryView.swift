@@ -10,7 +10,7 @@
 //  MediaLibraryView.swift
 //  Wz
 //
-//  One "Library" tab with a Movies | TV Shows switcher.
+//  One "Library" tab for Movies and TV Shows (switched by long-pressing the Watch tab icon).
 //  Adding a folder first asks: Movie or TV Show? Then opens the folder picker for that kind.
 //  Use `MediaLibraryView()` wherever you used `MoviesView()` / `TVShowsView()` as a tab.
 //
@@ -18,6 +18,11 @@
 import SwiftUI
 
 struct MediaLibraryView: View {
+    /// Height of the floating tab bar, forwarded to screens that are pushed
+    /// inside a nested NavigationStack (the TV show / episode list).
+    var bottomInset: CGFloat = 0
+
+    /// Shared with the Watch tab's long-press menu in MainAppView.
     @AppStorage("library.selectedKind") private var kindRaw = MediaKind.movie.rawValue
 
     @ObservedObject private var settingsStore = AppSettingsStore.shared
@@ -30,18 +35,14 @@ struct MediaLibraryView: View {
     private var kind: MediaKind { MediaKind(rawValue: kindRaw) ?? .movie }
 
     var body: some View {
-        VStack(spacing: 0) {
-            switcher
-                .padding(.horizontal, 20)
-                .padding(.top, 56)
-
-            ZStack {
-                switch kind {
-                case .movie:
-                    MoviesView(requestAdd: { showKindChoice = true }, topPadding: 14)
-                case .tvShow:
-                    TVShowsView(requestAdd: { showKindChoice = true }, topPadding: 14)
-                }
+        // Movies vs TV Shows is chosen by long-pressing the Watch tab icon
+        // (MainAppView) — it writes `library.selectedKind`, read here.
+        ZStack {
+            switch kind {
+            case .movie:
+                MoviesView(requestAdd: { showKindChoice = true })
+            case .tvShow:
+                TVShowsView(requestAdd: { showKindChoice = true }, bottomInset: bottomInset)
             }
         }
         .background { AppHeaderTheme.backgroundView(image: settingsStore.backgroundImage) }
@@ -71,33 +72,6 @@ struct MediaLibraryView: View {
             try? await Task.sleep(nanoseconds: 350_000_000)
             pickerKind = k
         }
-    }
-
-    // MARK: Switcher
-
-    private var switcher: some View {
-        HStack(spacing: 4) {
-            ForEach(MediaKind.allCases) { k in
-                let selected = k == kind
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { kindRaw = k.rawValue }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: k.symbol).font(.system(size: 13, weight: .semibold))
-                        Text(k.title).font(.system(size: 14, weight: .semibold, design: .rounded))
-                    }
-                    .foregroundColor(selected ? .white : .white.opacity(0.5))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(
-                        Capsule().fill(selected ? Color.white.opacity(0.18) : Color.clear)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background(Capsule().fill(Color.white.opacity(0.08)))
     }
 }
 
