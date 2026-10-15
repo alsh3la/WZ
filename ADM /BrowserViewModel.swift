@@ -39,6 +39,9 @@ final class BrowserViewModel: ObservableObject {
 
     weak var webView: WKWebView?
     let engine: MultipartDownloadEngine
+
+    /// In-app DevTools (Console / Network / Elements / Storage), wired to `webView`.
+    private(set) var inspector: WebInspector?
     private var cancellables = Set<AnyCancellable>()
 
     // MARK: Tabs
@@ -62,6 +65,39 @@ final class BrowserViewModel: ObservableObject {
         settings.$adBlockEnabled.dropFirst().removeDuplicates()
             .sink { [weak self] on in self?.refreshAdBlock(enabled: on, reload: true) }
             .store(in: &cancellables)
+        // Links sent from the Chrome extension (also starts the receiver if enabled).
+        let bridge = ExtensionBridge.shared
+        bridge.incoming
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] link in self?.openFromExtension(link) }
+            .store(in: &cancellables)
+        let waiting = bridge.drainPending()
+        if let first = waiting.first {
+            // The first waiting link takes the place of the default start page.
+            addressText = first.url.absoluteString
+            tabs[0].addressText = addressText
+            waiting.dropFirst().forEach { newTab(startURL: $0.url.absoluteString) }
+        }
+
+        // Links sent from the iOS share sheet extension (grim://open?url=…).
+        // One already waiting at launch replaces the default start page.
+        let router = IncomingURLRouter.shared
+        if let shared = router.consume() {
+            addressText = shared.absoluteString
+            tabs[0].addressText = addressText
+        }
+        router.$pendingURL
+            .compactMap { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] url in
+                _ = IncomingURLRouter.shared.consume()
+                self?.newTab(startURL: url.absoluteString)
+            }
+            .store(in: &cancellables)
+
+        settings.$hideInspector.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.syncInspector() } }
+            .store(in: &cancellables)
         Publishers.Merge(settings.$desktopMode.dropFirst().map { _ in () },
                          settings.$javaScriptEnabled.dropFirst().map { _ in () })
             .sink { [weak self] in DispatchQueue.main.async { self?.webView?.reload() } }
@@ -70,10 +106,63 @@ final class BrowserViewModel: ObservableObject {
 
     func open(_ url: URL) { webView?.load(URLRequest(url: url)) }
 
+    // MARK: Extension
+
+    func openFromExtension(_ link: ExtensionLink) {
+        ExtensionBridge.shared.consume(link.id)
+        newTab(startURL: link.url.absoluteString)
+    }
+
+    // MARK: Inspector
+
+    /// Called once when the WKWebView is created. The same web view is reused
+    /// across tabs, so a single attach covers every tab.
+    @MainActor
+    func attachInspector(to webView: WKWebView) {
+        inspector = inspector ?? WebInspector()
+        syncInspector()
+    }
+
+    /// Makes the inspector match the current state: attached (script + bridge
+    /// installed) unless "Hide Inspector" is on. Safe to call repeatedly, and
+    /// must be called again after anything that clears the user scripts.
+    @MainActor
+    func syncInspector() {
+        guard let inspector, let wv = webView else { return }
+        if BrowserSettingsStore.shared.hideInspector {
+            inspector.dismissInspector(animated: false)
+            inspector.detach()
+        } else {
+            inspector.attach(to: wv)
+        }
+    }
+
+    @MainActor
+    func toggleInspector() {
+        guard let presenter = Self.topViewController() else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        inspector?.toggle(from: presenter)
+    }
+
+    @MainActor
+    func dismissInspector() { inspector?.dismissInspector(animated: false) }
+
+    @MainActor
+    private static func topViewController() -> UIViewController? {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+        var top = window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
     func refreshAdBlock(enabled: Bool, reload: Bool) {
         guard let wv = webView else { return }
         Task { @MainActor in
             await AdBlocker.apply(to: wv.configuration.userContentController, enabled: enabled)
+            self.syncInspector()   // AdBlocker.apply removes ALL user scripts, inspector's included
             if reload { wv.reload() }
         }
     }
@@ -205,6 +294,7 @@ struct WebView: UIViewRepresentable {
         Task { @MainActor in
             await AdBlocker.apply(to: webView.configuration.userContentController,
                                   enabled: BrowserSettingsStore.shared.adBlockEnabled)
+            viewModel.attachInspector(to: webView)   // after AdBlocker.apply, which clears user scripts
             if let url = URL(string: normalized) {
                 webView.load(URLRequest(url: url))
             }
@@ -410,12 +500,67 @@ private enum BrowserDesign {
     static let textTertiary = Color.white.opacity(0.32)
 }
 
+/// Draggable floating DevTools button. Tap to open the inspector; drag anywhere
+/// and it snaps to the nearest side edge.
+private struct FloatingInspectorButton: View {
+    let action: () -> Void
+
+    private let size: CGFloat = 46
+    private let margin: CGFloat = 10
+
+    @State private var anchor: CGPoint? = nil      // resting centre
+    @State private var drag: CGSize = .zero
+    @State private var isDragging = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let rest = anchor ?? CGPoint(x: geo.size.width - size / 2 - margin,
+                                         y: geo.size.height * 0.62)
+            Image(systemName: "ladybug.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: size, height: size)
+                .background(BrowserDesign.signatureGradient)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                .scaleEffect(isDragging ? 1.1 : 1)
+                .opacity(isDragging ? 1 : 0.88)
+                .position(x: rest.x + drag.width, y: rest.y + drag.height)
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { v in
+                            isDragging = true
+                            drag = v.translation
+                        }
+                        .onEnded { v in
+                            let y = min(max(rest.y + v.translation.height, size / 2 + margin),
+                                        geo.size.height - size / 2 - margin)
+                            let x = rest.x + v.translation.width
+                            let snapX = x < geo.size.width / 2
+                                ? size / 2 + margin
+                                : geo.size.width - size / 2 - margin
+                            anchor = CGPoint(x: snapX, y: y)
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+                                drag = .zero
+                                isDragging = false
+                            }
+                        }
+                )
+                .onTapGesture(perform: action)
+                .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isDragging)
+                .accessibilityLabel("Web Inspector")
+        }
+    }
+}
+
 struct BrowserDownloadView: View {
     @StateObject private var engine: MultipartDownloadEngine
     @StateObject private var browserVM: BrowserViewModel
     @State private var isQueueExpanded: Bool = true
     @State private var showTabs: Bool = false
     @State private var showSettings: Bool = false
+    @ObservedObject private var settings = BrowserSettingsStore.shared
 
     @Environment(\.dismiss) private var dismiss
 
@@ -451,10 +596,16 @@ struct BrowserDownloadView: View {
                 }
 
                 WebView(viewModel: browserVM)
+                    .overlay {
+                        if !settings.hideInspector {
+                            FloatingInspectorButton { browserVM.toggleInspector() }
+                        }
+                    }
 
                 queueDrawer
             }
         }
+        .onDisappear { browserVM.dismissInspector() }
         .sheet(isPresented: $showTabs) {
             BrowserTabsView(viewModel: browserVM, isPresented: $showTabs)
         }

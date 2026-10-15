@@ -178,8 +178,12 @@ struct CobaltView: View {
     @Namespace private var modeNamespace
 
     /// Pass the app-wide engine so Cobalt downloads land in the same queue.
-    init(engine: MultipartDownloadEngine, initialURL: String? = nil) {
+    /// `autoStart` resolves the link as soon as the sheet appears (used for shared links).
+    private let autoStart: Bool
+
+    init(engine: MultipartDownloadEngine, initialURL: String? = nil, autoStart: Bool = false) {
         _vm = StateObject(wrappedValue: CobaltViewModel(engine: engine, initialURL: initialURL))
+        self.autoStart = autoStart
     }
 
     private var options: CobaltOptions {
@@ -209,6 +213,9 @@ struct CobaltView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .preferredColorScheme(.dark)
+        .task {
+            if autoStart, vm.canSubmit { submit() }
+        }
         .sheet(isPresented: $vm.showInstanceSheet) {
             CobaltInstanceSheet()
         }

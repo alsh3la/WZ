@@ -15,7 +15,6 @@
 //  • OMDBInfoCard      – poster, chips, plot and facts (used by movie sheet + TV detail)
 //  • MovieDetailSheet  – movie info sheet with Play button
 //  • OMDBKeySheet      – enter / change the OMDB API key
-//
 
 import SwiftUI
 import UIKit
@@ -412,21 +411,49 @@ struct OMDBKeySheet: View {
                 }
                 if omdb.hasKey {
                     Section {
-                        Button("Remove Key", role: .destructive) { omdb.setKey(""); text = "" }
+                        Button("Remove OMDB Key", role: .destructive) { omdb.setKey(""); text = "" }
+                    }
+                }
+
+                Section {
+                    TextField("API key or Read Access Token", text: $tmdbText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                } header: {
+                    Text("TMDB API Key")
+                } footer: {
+                    Text("Used for episode thumbnails. Accepts the v3 API Key or the v4 Read Access Token.")
+                }
+                Section {
+                    Link("Get a free key at themoviedb.org", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+                }
+                if let err = tmdb.lastError {
+                    Section { Text(err).foregroundColor(.orange) }
+                }
+                if tmdb.hasKey {
+                    Section {
+                        Button("Remove TMDB Key", role: .destructive) { tmdb.setKey(""); tmdbText = "" }
                     }
                 }
             }
-            .navigationTitle("OMDB")
+            .navigationTitle("API Keys")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { omdb.setKey(text); dismiss() }
-                        .fontWeight(.semibold)
-                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Save") {
+                        let o = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !o.isEmpty && o != omdb.apiKey { omdb.setKey(o) }
+                        tmdb.setKey(tmdbText)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty
+                              && tmdbText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            .onAppear { text = omdb.apiKey }
+            .onAppear { text = omdb.apiKey; tmdbText = tmdb.apiKey }
         }
         .preferredColorScheme(.dark)
     }

@@ -474,6 +474,8 @@ struct SettingsTransferView: View {
     @State private var exportedFile: ExportedFile?
     @State private var savedMessage: String?
     @State private var showSaved = false
+    @State private var importsEverything = false
+    @State private var showRestartNotice = false
 
     struct ExportedFile: Identifiable {
         let id = UUID()
@@ -532,6 +534,11 @@ struct SettingsTransferView: View {
         } message: {
             Text(savedMessage ?? "")
         }
+        .alert("Restore Complete", isPresented: $showRestartNotice) {
+            Button("OK") {}
+        } message: {
+            Text("Everything was restored. Close and reopen the app to load all restored data.")
+        }
     }
 
     private var optionsSection: some View {
@@ -551,6 +558,7 @@ struct SettingsTransferView: View {
                 MenuRowDivider()
 
                 Button {
+                    importsEverything = false
                     showFileImporter = true
                 } label: {
                     SettingsRow(icon: "doc.badge.arrow.up", title: "Import from File",
@@ -573,6 +581,25 @@ struct SettingsTransferView: View {
                                 subtitle: "Store the zip inside the app")
                 }
                 .buttonStyle(PressableRowStyle())
+
+                MenuRowDivider()
+
+                Button(action: fullExportTapped) {
+                    SettingsRow(icon: "externaldrive.fill.badge.checkmark", title: "Full App Backup",
+                                subtitle: "Everything: data, history, bookmarks & settings")
+                }
+                .buttonStyle(PressableRowStyle())
+
+                MenuRowDivider()
+
+                Button {
+                    importsEverything = true
+                    showFileImporter = true
+                } label: {
+                    SettingsRow(icon: "arrow.triangle.2.circlepath.circle", title: "Import Everything",
+                                subtitle: "Restore a full app backup zip")
+                }
+                .buttonStyle(PressableRowStyle())
             }
             .disabled(isWorking)
         }
@@ -581,7 +608,12 @@ struct SettingsTransferView: View {
     private func handleFileImportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success(let url):
-            if url.pathExtension.lowercased() == "zip" {
+            if importsEverything {
+                run(restartAfter: true) {
+                    try await FullBackup.restore(from: url)
+                    await MainActor.run { settingsStore.reloadFromDisk() }
+                }
+            } else if url.pathExtension.lowercased() == "zip" {
                 run { try await settingsStore.importSettingsArchive(from: url) }
             } else {
                 run { try await settingsStore.importSettings(fromLocalFile: url) }
@@ -626,12 +658,26 @@ struct SettingsTransferView: View {
         }
     }
 
-    private func run(_ operation: @escaping () async throws -> Void) {
+    private func fullExportTapped() {
+        isWorking = true
+        Task {
+            do {
+                exportedFile = ExportedFile(url: try await FullBackup.export())
+            } catch {
+                errorMessage = error.localizedDescription
+                showError = true
+            }
+            isWorking = false
+        }
+    }
+
+    private func run(restartAfter: Bool = false, _ operation: @escaping () async throws -> Void) {
         isWorking = true
         Task {
             do {
                 try await operation()
                 onChanged()
+                if restartAfter { showRestartNotice = true }
             } catch {
                 errorMessage = error.localizedDescription
                 showError = true

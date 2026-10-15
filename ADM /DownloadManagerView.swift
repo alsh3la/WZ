@@ -313,8 +313,7 @@ struct DownloadManagerView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
-        .onAppear { checkClipboardForLink() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+        .onAppear { checkClipboardForLink() }        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             checkClipboardForLink()
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in

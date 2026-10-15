@@ -106,6 +106,8 @@ final class BrowserSettingsStore: ObservableObject {
     @Published var desktopMode: Bool { didSet { defaults.set(desktopMode, forKey: "bs.desktop") } }
     @Published var javaScriptEnabled: Bool { didSet { defaults.set(javaScriptEnabled, forKey: "bs.js") } }
     @Published var saveHistory: Bool { didSet { defaults.set(saveHistory, forKey: "bs.saveHistory") } }
+    @Published var extensionEnabled: Bool { didSet { defaults.set(extensionEnabled, forKey: "bs.extension") } }
+    @Published var hideInspector: Bool { didSet { defaults.set(hideInspector, forKey: "bs.hideInspector") } }
     @Published var history: [BrowserHistoryEntry] { didSet { save(history, key: "bs.history") } }
     @Published var bookmarks: [BookmarkNode] { didSet { save(bookmarks, key: "bs.bookmarkTree") } }
 
@@ -116,6 +118,8 @@ final class BrowserSettingsStore: ObservableObject {
         desktopMode = d.object(forKey: "bs.desktop") as? Bool ?? false
         javaScriptEnabled = d.object(forKey: "bs.js") as? Bool ?? true
         saveHistory = d.object(forKey: "bs.saveHistory") as? Bool ?? true
+        hideInspector = d.object(forKey: "bs.hideInspector") as? Bool ?? false
+        extensionEnabled = d.object(forKey: "bs.extension") as? Bool ?? false
         history = Self.load(key: "bs.history")
 
         var tree: [BookmarkNode] = Self.load(key: "bs.bookmarkTree")
@@ -805,6 +809,7 @@ struct BrowserSettingsView: View {
     @ObservedObject private var store = BrowserSettingsStore.shared
     @Binding var isPresented: Bool
 
+    @ObservedObject private var bridge = ExtensionBridge.shared
     @State private var options = BrowserCleaner.Options()
     @State private var confirmClean = false
     @State private var isCleaning = false
@@ -826,6 +831,7 @@ struct BrowserSettingsView: View {
             ) {
                 privacySection
                 browsingSection
+                extensionSection
                 librarySection
                 currentPageSection
                 cleanerSection
@@ -862,6 +868,26 @@ struct BrowserSettingsView: View {
             BSToggleRow(title: "JavaScript", isOn: $store.javaScriptEnabled)
             BSDivider()
             BSToggleRow(title: "Save History", isOn: $store.saveHistory)
+            BSDivider()
+            BSToggleRow(
+                title: "Hide Inspector",
+                detail: "Hides the floating DevTools button and turns inspection off",
+                isOn: $store.hideInspector
+            )
+        }
+    }
+
+    private var extensionSection: some View {
+        BSSection(title: "Extension", footer: "Receive pages sent from the \"Send to RS Infinity\" Chrome extension. Links open in a new tab.") {
+            BSToggleRow(title: "RS Extension", detail: "Accept pages from your computer", isOn: $store.extensionEnabled)
+            BSDivider()
+            NavigationLink {
+                ExtensionSetupView()
+            } label: {
+                BSNavRow(symbol: "puzzlepiece.extension.fill", color: BS.purple, title: "Extension Setup",
+                         subtitle: store.extensionEnabled ? bridge.summary : "Off · pair your browser")
+            }
+            .buttonStyle(BSRowButtonStyle())
         }
     }
 

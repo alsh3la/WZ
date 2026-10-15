@@ -70,6 +70,15 @@ final class AppSettingsStore: ObservableObject {
         showBackgroundOnGameHub = UserDefaults.standard.object(forKey: showBackgroundOnGameHubDefaultsKey) as? Bool ?? true
     }
 
+    /// Re-reads images and preferences from disk / UserDefaults. Call on the main
+    /// thread after a full-backup restore so the UI reflects the restored data.
+    func reloadFromDisk() {
+        profileImage = UIImage(contentsOfFile: profileImageURL.path)
+        backgroundImage = UIImage(contentsOfFile: backgroundImageURL.path)
+        userName = UserDefaults.standard.string(forKey: userNameDefaultsKey) ?? ""
+        showBackgroundOnGameHub = UserDefaults.standard.object(forKey: showBackgroundOnGameHubDefaultsKey) as? Bool ?? true
+    }
+
     func setProfileImage(_ image: UIImage) {
         // Downsized before it ever reaches `profileImage` or disk.
         // profileImage/backgroundImage are @Published on a shared

@@ -414,6 +414,7 @@ struct TVShowDetailView: View {
 
     @ObservedObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var omdb = OMDBStore.shared
+    @ObservedObject private var tmdb = TMDBStore.shared
     @State private var showKey = false
     @State private var showSource = false
     @State private var selectedSeason: Int?
@@ -485,6 +486,18 @@ struct TVShowDetailView: View {
         .task(id: omdb.generation) {
             await omdb.load(key: show.omdbKey, title: show.title, year: nil, isSeries: true)
         }
+        // Episode thumbnails: reload when the season, the TMDB key, or the OMDB match (IMDb ID) changes.
+        .task(id: thumbTaskID) {
+            guard let season = activeSeason else { return }
+            await tmdb.loadSeason(showKey: show.omdbKey,
+                                  title: omdb.info(for: show.omdbKey)?.title ?? show.title,
+                                  imdbID: omdb.info(for: show.omdbKey)?.imdbIDText,
+                                  season: season)
+        }
+    }
+
+    private var thumbTaskID: String {
+        "\(activeSeason ?? -1)|\(tmdb.generation)|\(omdb.info(for: show.omdbKey)?.imdbIDText ?? "")"
     }
 
     /// Menu of every available season (scales to 20+ season series) with
@@ -545,11 +558,11 @@ struct TVShowDetailView: View {
             if let onPlay { onPlay(ep, show.episodes) } else { TVPlayerPresenter.play(ep) }
         } label: {
             HStack(spacing: 12) {
-                Text(String(format: "E%02d", ep.episode))
-                    .font(.system(size: 14, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
-                    .frame(width: 46, height: 36)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.1)))
+                EpisodeThumbnail(
+                    urlString: tmdb.stillURL(showKey: show.omdbKey,
+                                             imdbID: omdb.info(for: show.omdbKey)?.imdbIDText,
+                                             season: ep.season, episode: ep.episode),
+                    number: ep.episode)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ep.code)
                         .font(.system(size: 15, weight: .semibold, design: .rounded))

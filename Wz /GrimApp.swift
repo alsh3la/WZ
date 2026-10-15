@@ -20,7 +20,16 @@ struct Wz: App {
     var body: some Scene {
         WindowGroup {
             MainAppView()
-                .task { await DriveSyncEngine.shared.autoSyncIfDue() }
+                .task {
+                    ExtensionBridge.shared.activate()   // starts the extension receiver if it's turned on
+                    await DriveSyncEngine.shared.autoSyncIfDue()
+                }
+                .onOpenURL { url in
+                    // grim://open?url=… — a link sent from the iOS share sheet extension
+                    if IncomingURLRouter.shared.handle(url) { return }
+                    // RSinfinity://open?url=… — the QR code from the Chrome extension
+                    ExtensionBridge.shared.handleDeepLink(url)
+                }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {

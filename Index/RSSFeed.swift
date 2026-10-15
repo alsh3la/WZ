@@ -109,6 +109,47 @@ final class RSSFeedEngine: ObservableObject {
         InboxStore.shared.addRSSItems(Array(items))
     }
 
+    // MARK: Drive sync support
+
+    /// Feed list as JSON (used by Drive Sync).
+    func exportFeedsData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(feeds)
+    }
+
+    /// Merges a feed list from Drive into the local one. Feeds match by URL
+    /// (case-insensitive); local entries are kept. Each new feed is fetched once so its
+    /// existing articles count as seen and only the newest few reach the Inbox.
+    /// Returns the number of feeds added.
+    @discardableResult
+    func mergeFeeds(from data: Data) async throws -> Int {
+        let remote = try JSONDecoder().decode([RSSFeed].self, from: data)
+        var added = 0
+        for r in remote {
+            guard let url = try? Self.normalize(r.url.absoluteString) else { continue }
+            if feeds.contains(where: { $0.url.absoluteString.caseInsensitiveCompare(url.absoluteString) == .orderedSame }) {
+                continue
+            }
+            let parsed = try? await Self.fetch(url)
+            let title = !r.title.isEmpty ? r.title
+                : (parsed?.title.isEmpty == false ? parsed!.title : (url.host ?? url.absoluteString))
+            let feed = RSSFeed(url: url, title: title)
+            feeds.append(feed)
+            added += 1
+            if let parsed {
+                for a in parsed.articles { markSeen(key(feed, a)) }
+                let items = parsed.articles.prefix(seedCount).map { makeItem($0, feed: feed) }
+                InboxStore.shared.addRSSItems(Array(items))
+            }
+        }
+        if added > 0 {
+            saveFeeds()
+            saveSeen()
+        }
+        return added
+    }
+
     func removeFeed(_ feed: RSSFeed) {
         feeds.removeAll { $0.id == feed.id }
         saveFeeds()

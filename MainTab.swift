@@ -139,6 +139,9 @@ struct MainAppView: View {
     @State private var suppressTapTab: MainTab?  // swallows the tap that follows a long-press (Browser / Watch)
     @AppStorage("library.selectedKind") private var libraryKindRaw = MediaKind.movie.rawValue  // read by MediaLibraryView
     @State private var showWatchMenu = false
+    @ObservedObject private var sharedRouter = IncomingURLRouter.shared
+    @State private var cobaltRequest: CobaltRequest?  // Cobalt sheet opened from a shared social link
+    @State private var importSummary: String?         // result of importing files shared into the app
     @State private var page: TabPage = .primary
     @State private var lastPrimary: MainTab = .inbox      // remembered tab per page
     @State private var lastSecondary: MainTab = .browser
@@ -207,6 +210,31 @@ struct MainAppView: View {
             if new == .browser { browserLoaded = true }
         }
         .onChange(of: page) { _, _ in showWatchMenu = false }
+        // A page sent from the Chrome extension: jump to the Browser tab (it opens the link itself).
+        .onReceive(ExtensionBridge.shared.incoming) { _ in showBrowserForExtension() }
+        // A link sent from the iOS share sheet (grim://open?url=…): same behaviour. The
+        // publisher replays its current value, so a cold launch via the share sheet is covered;
+        // the browser's view model then consumes the URL and opens it.
+        .onReceive(IncomingURLRouter.shared.$pendingURL.compactMap { $0 }) { _ in
+            showBrowserForExtension()
+        }
+        // Files shared into the app from the share sheet (grim://import).
+        .onReceive(sharedRouter.$importRequested.filter { $0 }) { _ in
+            runShareImport()
+        }
+        .alert("Files Imported", isPresented: Binding(get: { importSummary != nil },
+                                                      set: { if !$0 { importSummary = nil } })) {
+            Button("Open Library") { showLibrary() }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importSummary ?? "")
+        }
+        .onAppear {
+            // Cold launch via an extension QR link can arrive before this view subscribes.
+            if !ExtensionBridge.shared.pending.isEmpty { showBrowserForExtension() }
+            // Pick up files a share action left behind if the app wasn't opened in time.
+            runShareImport(silentWhenEmpty: true)
+        }
         .task {
             // Resolved once, up front, so it's already answered by the
             // time a background meta-alert scan needs to know whether it
@@ -227,7 +255,66 @@ struct MainAppView: View {
         .overlayPreferenceValue(WatchTabAnchorKey.self) { anchor in
             watchMenuOverlay(anchor)
         }
+        // Shared TikTok / X / Instagram / ... link: choose Downloader or Browser.
+        .sheet(item: $sharedRouter.pendingChoice) { link in
+            SharedLinkChooserSheet(
+                link: link,
+                onOpenBrowser: { sharedRouter.openInBrowser(link.url) },
+                onDownload: {
+                    sharedRouter.pendingChoice = nil
+                    // Let the chooser finish dismissing before presenting the next sheet.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        cobaltRequest = CobaltRequest(url: link.url)
+                    }
+                }
+            )
+        }
+        .sheet(item: $cobaltRequest) { request in
+            CobaltView(engine: downloadEngine, initialURL: request.url.absoluteString, autoStart: true)
+        }
         .preferredColorScheme(.dark)
+    }
+
+    /// Moves files waiting in the share inbox into Documents and reports the result.
+    private func runShareImport(silentWhenEmpty: Bool = true) {
+        sharedRouter.importRequested = false
+        Task.detached {
+            let result = SharedInbox.importAll()
+            await MainActor.run {
+                if result.count > 0 {
+                    // LibraryFolderView listens for this and reloads its file list.
+                    NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    let list = result.names.prefix(3).joined(separator: ", ")
+                    let more = result.count > 3 ? " and \(result.count - 3) more" : ""
+                    importSummary = "Added \(list)\(more) to your Documents."
+                        + (result.failed > 0 ? " \(result.failed) couldn't be imported." : "")
+                } else if result.failed > 0 {
+                    importSummary = "\(result.failed) file\(result.failed == 1 ? "" : "s") couldn't be imported."
+                }
+            }
+        }
+    }
+
+    /// Jumps to the Library tab (page 1) after an import.
+    private func showLibrary() {
+        if page == .secondary { lastSecondary = selectedTab }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+            page = .primary
+            selectedTab = .folder
+        }
+    }
+
+    /// Creates the browser layer if it hasn't been opened yet (its view model then
+    /// picks up the waiting link) and brings the Browser tab to the front.
+    private func showBrowserForExtension() {
+        browserLoaded = true
+        guard selectedTab != .browser else { return }
+        if page == .primary { lastPrimary = selectedTab }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+            page = .secondary
+            selectedTab = .browser
+        }
     }
 
     // MARK: Browser (persistent)

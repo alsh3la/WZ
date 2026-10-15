@@ -1,6 +1,6 @@
 //
 //  GoogleDriveSync.swift
-//  Drive sync for Bookmarks, History, Profile image, Background image, User name.
+//  Drive sync for Bookmarks, History, Profile image, Background image, User name, RSS feeds.
 //  Layout on Drive:  /root/Sync/<Target Folder>/<file>
 //
 
@@ -9,11 +9,12 @@ import SwiftUI
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds
     var id: String { rawValue }
 
     var folder: String {
         switch self {
+        case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
         case .profileImage: return "Profile Image"
@@ -23,6 +24,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var fileName: String {
         switch self {
+        case .rssFeeds: return "rss-feeds.json"
         case .bookmarks: return "bookmarks.json"
         case .history: return "history.json"
         case .profileImage: return "profile.jpg"
@@ -32,13 +34,14 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var mime: String {
         switch self {
-        case .bookmarks, .history: return "application/json"
+        case .bookmarks, .history, .rssFeeds: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
         }
     }
     var title: String {
         switch self {
+        case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
         case .profileImage: return "Profile Image"
@@ -48,6 +51,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
+        case .rssFeeds: return "dot.radiowaves.left.and.right"
         case .bookmarks: return "bookmark"
         case .history: return "clock.arrow.circlepath"
         case .profileImage: return "person.crop.circle"
@@ -308,7 +312,7 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history:
+        case .bookmarks, .history, .rssFeeds:
             try await tolerantPull()
             try await push(t)
         case .userName:
@@ -368,6 +372,9 @@ final class DriveSyncEngine: ObservableObject {
         case .backgroundImage:
             guard let d = store.backgroundImage?.jpegData(compressionQuality: 0.9) else { throw DriveSyncError.nothingToUpload(t.title) }
             return d
+        case .rssFeeds:
+            guard !RSSFeedEngine.shared.feeds.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
+            return try RSSFeedEngine.shared.exportFeedsData()
         case .bookmarks:
             guard let hook = DriveSyncHooks.exportBookmarks else { throw DriveSyncError.notWired(t.title) }
             return try await hook()
@@ -397,6 +404,8 @@ final class DriveSyncEngine: ObservableObject {
         case .backgroundImage:
             guard let img = UIImage(data: data) else { throw SettingsImportError.invalidImageData }
             store.setBackgroundImage(img)
+        case .rssFeeds:
+            try await RSSFeedEngine.shared.mergeFeeds(from: data)
         case .bookmarks:
             guard let hook = DriveSyncHooks.importBookmarks else { throw DriveSyncError.notWired(t.title) }
             try await hook(data)
