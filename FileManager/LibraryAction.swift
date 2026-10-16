@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 // MARK: - Actions
 
 enum LibraryAction: String, CaseIterable, Identifiable {
-    case newFolder, newFile, importFiles, cloud, terminal
+    case newFolder, newFile, importFiles, cloud, wifi, terminal
 
     var id: String { rawValue }
 
@@ -19,6 +19,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .newFile:     return "New Text File"
         case .importFiles: return "Import Files"
         case .cloud:       return "Cloud"
+        case .wifi:        return "Wi-Fi Transfer"
         case .terminal:    return "Terminal"
         }
     }
@@ -29,6 +30,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .newFile:     return "doc.badge.plus"
         case .importFiles: return "square.and.arrow.down"
         case .cloud:       return "icloud"
+        case .wifi:        return "wifi"
         case .terminal:    return "terminal"
         }
     }
@@ -39,6 +41,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .newFile:     return .teal
         case .importFiles: return .orange
         case .cloud:       return .cyan
+        case .wifi:        return .purple
         case .terminal:    return .green
         }
     }
@@ -89,6 +92,7 @@ private struct LibraryActionsModifier: ViewModifier {
     @State private var open = false
     @State private var showImporter = false
     @State private var showCloud = false
+    @State private var showWiFi = false
     @State private var showNewFile = false
     @State private var newFileName = "Untitled.txt"
     @State private var errorText: String?
@@ -125,6 +129,10 @@ private struct LibraryActionsModifier: ViewModifier {
                 LibraryCloudView(directory: directory, onChange: reload)
                     .presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $showWiFi, onDismiss: reload) {
+                LibraryWiFiView()
+                    .presentationDetents([.medium, .large])
+            }
             .alert("New Text File", isPresented: $showNewFile) {
                 TextField("Name", text: $newFileName)
                 Button("Create") {
@@ -145,6 +153,7 @@ private struct LibraryActionsModifier: ViewModifier {
         case .newFile:     newFileName = "Untitled.txt"; showNewFile = true
         case .importFiles: showImporter = true
         case .cloud:       showCloud = true
+        case .wifi:        showWiFi = true
         case .terminal:    onTerminal()
         }
     }
@@ -222,6 +231,104 @@ struct LibraryActionsFAB: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         .ignoresSafeArea()
+    }
+}
+
+// MARK: - Wi-Fi transfer view
+
+/// Start / Stop switch for the Wi-Fi file server (WiFiServer.swift).
+struct LibraryWiFiView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var wifi = WiFiServer.shared
+    @State private var copiedURL = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    LibraryHeader(eyebrow: "Library · Wi-Fi", title: "Wi-Fi Transfer")
+                        .padding(.bottom, 10)
+
+                    LibrarySectionLabel("Server")
+                    card
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 40)
+            }
+            .libraryBackground()
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }.fontWeight(.semibold).foregroundColor(LibraryTheme.accent)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(LibraryTheme.accent)
+    }
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                LibraryIconTile(symbol: "wifi", side: 42)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Wi-Fi Server").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                    Text(wifi.isRunning ? "Running" : "Off")
+                        .font(.system(size: 14)).foregroundColor(LibraryTheme.secondary)
+                }
+                Spacer()
+                Toggle("Wi-Fi Server", isOn: Binding(get: { wifi.isRunning },
+                                                     set: { wifi.setRunning($0) }))
+                    .labelsHidden()
+                    .tint(LibraryTheme.accent)
+            }
+            .padding(16)
+
+            if wifi.isRunning {
+                Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 70)
+                HStack(spacing: 10) {
+                    if let url = wifi.urlString {
+                        Text(url)
+                            .font(.system(size: 15, weight: .medium, design: .monospaced))
+                            .foregroundColor(LibraryTheme.accent)
+                            .textSelection(.enabled)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = url
+                            copiedURL = true
+                            Task { try? await Task.sleep(for: .seconds(1.5)); copiedURL = false }
+                        } label: {
+                            Image(systemName: copiedURL ? "checkmark" : "doc.on.doc")
+                                .foregroundColor(copiedURL ? .green : LibraryTheme.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text("Connect to Wi-Fi to get an address")
+                            .font(.system(size: 14)).foregroundColor(LibraryTheme.secondary)
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                Text("Open this address in a browser on the same network. Keep the app open while transferring.")
+                    .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.bottom, 14)
+            }
+
+            if let err = wifi.lastError {
+                Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 70)
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13)).foregroundColor(LibraryTheme.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+        }
+        .libraryCard()
+        .animation(.smooth(duration: 0.25), value: wifi.isRunning)
     }
 }
 

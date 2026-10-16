@@ -147,6 +147,73 @@ extension GoogleDriveAPI {
 
     /// Moves to Drive's own trash (recoverable from Drive for 30 days).
     static func trash(_ id: String) async throws { try await patch(id, ["trashed": true]) }
+
+    /// Sub-folders of `parent` only (used by the Move picker).
+    static func listFolders(parent: String) async throws -> [DriveItem] {
+        struct Page: Decodable { let files: [DriveItem]; let nextPageToken: String? }
+        var all: [DriveItem] = []
+        var token: String?
+        repeat {
+            var c = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+            var q: [URLQueryItem] = [
+                .init(name: "q", value: "'\(parent)' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'"),
+                .init(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink)"),
+                .init(name: "orderBy", value: "name"),
+                .init(name: "pageSize", value: "1000"),
+                .init(name: "supportsAllDrives", value: "true"),
+                .init(name: "includeItemsFromAllDrives", value: "true")
+            ]
+            if let token { q.append(.init(name: "pageToken", value: token)) }
+            c.queryItems = q
+            let (data, resp) = try await URLSession.shared.data(for: try await request(c.url!))
+            try check(resp, data: data)
+            let page = try JSONDecoder().decode(Page.self, from: data)
+            all += page.files
+            token = page.nextPageToken
+        } while token != nil
+        return all
+    }
+
+    /// Moves a file or folder into Drive folder `dest` ("root" = My Drive).
+    static func move(_ id: String, to dest: String) async throws {
+        struct Parents: Decodable { let parents: [String]? }
+        struct Ident: Decodable { let id: String }
+        let files = "https://www.googleapis.com/drive/v3/files/"
+
+        // current parents
+        var c = URLComponents(string: files + id)!
+        c.queryItems = [.init(name: "fields", value: "parents"), .init(name: "supportsAllDrives", value: "true")]
+        let (pd, pr) = try await URLSession.shared.data(for: try await request(c.url!))
+        try check(pr, data: pd)
+        let old = try JSONDecoder().decode(Parents.self, from: pd).parents ?? []
+
+        // resolve the "root" alias to the real folder id
+        var target = dest
+        if dest == "root" {
+            var rc = URLComponents(string: files + "root")!
+            rc.queryItems = [.init(name: "fields", value: "id")]
+            let (rd, rr) = try await URLSession.shared.data(for: try await request(rc.url!))
+            try check(rr, data: rd)
+            target = try JSONDecoder().decode(Ident.self, from: rd).id
+        }
+        guard target != id else { throw GoogleAuthError.server("Can't move a folder into itself.") }
+        guard !old.contains(target) else { throw GoogleAuthError.server("Already in that folder.") }
+
+        var m = URLComponents(string: files + id)!
+        var q: [URLQueryItem] = [
+            .init(name: "addParents", value: target),
+            .init(name: "supportsAllDrives", value: "true"),
+            .init(name: "fields", value: "id")
+        ]
+        if !old.isEmpty { q.append(.init(name: "removeParents", value: old.joined(separator: ","))) }
+        m.queryItems = q
+        var r = try await request(m.url!)
+        r.httpMethod = "PATCH"
+        r.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        r.httpBody = Data("{}".utf8)
+        let (data, resp) = try await URLSession.shared.data(for: r)
+        try check(resp, data: data)
+    }
 }
 
 // MARK: - Folder model + store
@@ -178,6 +245,10 @@ final class DriveFolderModel: ObservableObject {
     }
 
     func clear() { items = []; loaded = false; error = nil; loading = false }
+
+    func remove(_ id: String) {
+        withAnimation(.smooth(duration: 0.3)) { items.removeAll { $0.id == id } }
+    }
 
     /// Filter + sort the same way the local file view does (folders always first).
     static func arrange(_ list: [DriveItem], filter: LibraryFilter, sort: LibrarySort, reversed: Bool) -> [DriveItem] {
@@ -316,6 +387,7 @@ final class DriveUI: ObservableObject {
     @Published var renameTarget: DriveItem?
     @Published var renameText = ""
     @Published var trashTarget: DriveItem?
+    @Published var moveTarget: DriveItem?
     @Published var busy: String?
     @Published var toast: String?
     @Published var errorText: String?
@@ -444,6 +516,29 @@ final class DriveUI: ObservableObject {
                 errorText = error.localizedDescription
             }
             await refreshFolder()
+        }
+    }
+
+    func beginMove(_ item: DriveItem) { moveTarget = item }
+
+    /// Moves `item` into Drive folder `dest` ("root" = My Drive).
+    func move(_ item: DriveItem, to dest: String) {
+        moveTarget = nil
+        begin("Moving…")
+        Task {
+            do {
+                try await GoogleDriveAPI.move(item.id, to: dest)
+                DriveStore.shared.model(for: folderID).remove(item.id)
+                DriveStore.shared.dropHit(item.id)
+                end()
+                flash("Moved “\(item.name)”")
+            } catch {
+                end()
+                errorText = error.localizedDescription
+            }
+            await refreshFolder()
+            let target = DriveStore.shared.model(for: dest)
+            if dest != folderID, target.loaded { await target.load(force: true) }
         }
     }
 
@@ -695,7 +790,113 @@ struct DriveItemMenu: View {
         }
         Button { UIPasteboard.general.string = item.name } label: { Label("Copy Name", systemImage: "doc.on.clipboard") }
         Button { ui.beginRename(item) } label: { Label("Rename", systemImage: "pencil") }
+        Button { ui.beginMove(item) } label: { Label("Move to…", systemImage: "arrow.turn.down.right") }
         Button(role: .destructive) { ui.trashTarget = item } label: { Label("Move to Trash", systemImage: "trash") }
+    }
+}
+
+// MARK: - Move picker
+
+struct DriveMoveSheet: View {
+    let item: DriveItem
+    let onMove: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var trail: [DriveCrumb] = []
+    @State private var folders: [DriveItem] = []
+    @State private var loading = true
+    @State private var errorText: String?
+
+    private var currentID: String { trail.last?.id ?? "root" }
+    private var title: String { trail.last?.name ?? "My Drive" }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LibraryHeader(eyebrow: "Move “\(item.name)”", title: title)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
+
+                if loading && folders.isEmpty {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                } else if let errorText {
+                    Text(errorText)
+                        .foregroundColor(LibraryTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                } else if folders.isEmpty {
+                    Text("No subfolders")
+                        .foregroundColor(LibraryTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+
+                ForEach(folders) { f in
+                    Button { trail.append(DriveCrumb(id: f.id, name: f.name)) } label: {
+                        HStack(spacing: 14) {
+                            DriveTile(item: f, side: 42, iconSize: 18, corner: 11)
+                            Text(f.name)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundColor(.white).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold)).foregroundColor(LibraryTheme.chevron)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(LibraryRowBackground())
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
+            .libraryBackground()
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if trail.isEmpty {
+                        Button("Cancel") { dismiss() }.foregroundColor(LibraryTheme.accent)
+                    } else {
+                        Button { trail.removeLast() } label: {
+                            Label("Back", systemImage: "chevron.left").foregroundColor(LibraryTheme.accent)
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Move Here") {
+                        let dest = currentID
+                        dismiss()
+                        onMove(dest)
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundColor(LibraryTheme.accent)
+                }
+            }
+            .task(id: currentID) { await load() }
+        }
+        .preferredColorScheme(.dark)
+        .tint(LibraryTheme.accent)
+    }
+
+    private func load() async {
+        folders = []
+        errorText = nil
+        loading = true
+        defer { loading = false }
+        do {
+            let list = try await GoogleDriveAPI.listFolders(parent: currentID)
+            folders = list.filter { $0.id != item.id }      // can't move a folder into itself
+        } catch {
+            if !DriveStore.isCancel(error) { errorText = error.localizedDescription }
+        }
     }
 }
 
@@ -866,6 +1067,9 @@ struct LibraryDriveRows: View {
                         }.tint(LibraryTheme.accent)
                     }
                     .swipeActions(edge: .leading) {
+                        Button { ui.beginMove(item) } label: {
+                            Label("Move", systemImage: "arrow.turn.down.right")
+                        }.tint(LibraryTheme.accent)
                         if item.downloadable {
                             Button { ui.download(item) } label: {
                                 Label(item.isFolder ? "Download Folder" : "Download", systemImage: "arrow.down.circle")
@@ -1080,6 +1284,9 @@ private struct DriveSheets: ViewModifier {
             }
             .sheet(isPresented: $ui.showLocalPicker) {
                 DriveLocalPicker { urls in ui.upload(urls, scoped: false) }
+            }
+            .sheet(item: $ui.moveTarget) { item in
+                DriveMoveSheet(item: item) { dest in ui.move(item, to: dest) }
             }
             .alert("New Drive Folder", isPresented: $ui.showNewFolder) {
                 TextField("Name", text: $ui.newFolderName)

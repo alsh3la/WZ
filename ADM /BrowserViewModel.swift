@@ -654,6 +654,8 @@ struct WebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // Play video inline instead of auto-entering full screen on iPhone.
+        config.allowsInlineMediaPlayback = true
         let incognito = viewModel.activeTabIsIncognito
         if incognito { config.websiteDataStore = viewModel.incognitoDataStore }
         viewModel.webViewIsIncognito = incognito

@@ -12,7 +12,7 @@ nonisolated struct LibraryFileStat: Sendable {
 }
 
 nonisolated enum LibraryStorageScan {
-    static func run() -> (files: [LibraryFileStat], trash: Int64, free: Int64) {
+    static func run() -> (files: [LibraryFileStat], trash: Int64, artwork: Int64, free: Int64) {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey, .contentModificationDateKey]
@@ -25,7 +25,7 @@ nonisolated enum LibraryStorageScan {
                 }
             }
         }
-        return (files, LibraryStore.footprint(of: LibraryTrash.root), LibraryStore.freeSpace())
+        return (files, LibraryStore.footprint(of: LibraryTrash.root), ArtworkDisk.size(), LibraryStore.freeSpace())
     }
 }
 
@@ -59,6 +59,7 @@ struct LibraryStorageView: View {
         var used: Int64
         var free: Int64
         var trash: Int64
+        var artwork: Int64
         var kinds: [KindRow]
         var largest: [LibraryEntry]
     }
@@ -66,6 +67,7 @@ struct LibraryStorageView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var data: Summary?
     @State private var confirmEmpty = false
+    @State private var confirmClearArtwork = false
 
     var body: some View {
         NavigationStack {
@@ -85,6 +87,15 @@ struct LibraryStorageView: View {
                     LibraryTrash.emptyAll(); onChange(); Task { await load() }
                 }
             } message: { Text("This can't be undone.") }
+            .confirmationDialog("Clear the artwork cache?",
+                                isPresented: $confirmClearArtwork, titleVisibility: .visible) {
+                Button("Clear Artwork Cache", role: .destructive) {
+                    Task {
+                        await MusicArtworkStore.shared.clearDiskCache()
+                        await load()
+                    }
+                }
+            } message: { Text("Covers are re-created automatically the next time they're needed.") }
         }
         .preferredColorScheme(.dark)
         .tint(LibraryTheme.accent)
@@ -131,6 +142,23 @@ struct LibraryStorageView: View {
                     }
                     Spacer(minLength: 0)
                     Button("Empty") { confirmEmpty = true }
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.danger)
+                        .buttonStyle(.plain)
+                }
+                .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+            }
+
+            if d.artwork > 0 {
+                HStack(spacing: 14) {
+                    LibraryIconTile(symbol: "photo.stack", side: 36)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Artwork cache").font(.system(size: 16, weight: .medium)).foregroundColor(.white)
+                        Text("\(ByteCountFormatter.string(fromByteCount: d.artwork, countStyle: .file)) · not counted in Library")
+                            .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Clear") { confirmClearArtwork = true }
                         .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.danger)
                         .buttonStyle(.plain)
                 }
@@ -218,7 +246,8 @@ struct LibraryStorageView: View {
             .filter { $0.bytes > 0 }
             .sorted { $0.bytes > $1.bytes }
         let largest = Array(entries.filter { $0.size > 0 }.sorted { $0.size > $1.size }.prefix(20))
-        data = Summary(used: used, free: scan.free, trash: scan.trash, kinds: kinds, largest: largest)
+        data = Summary(used: used, free: scan.free, trash: scan.trash, artwork: scan.artwork,
+                       kinds: kinds, largest: largest)
     }
 
     private static func folder(of url: URL) -> String {

@@ -585,6 +585,7 @@ final class ExtensionCloudPoller {
 
     func start() {
         task = Task { [weak self] in
+            var idleStreak = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 let (worker, passcode) = self.config()
@@ -592,9 +593,20 @@ final class ExtensionCloudPoller {
                 if Task.isCancelled { return }
                 await MainActor.run { self.onResult(result) }
 
-                var delay: UInt64 = 3_000_000_000          // idle: every 3 s
-                if case .link = result { delay = 300_000_000 }   // drain the queue quickly
-                if case .unauthorized = result { delay = 10_000_000_000 }
+                // Back off while nothing arrives: 3 s → 6 s after ~1 min → 10 s after ~4 min.
+                let delay: UInt64
+                switch result {
+                case .link:
+                    idleStreak = 0
+                    delay = 300_000_000                    // drain the queue quickly
+                case .idle:
+                    idleStreak += 1
+                    delay = idleStreak < 20 ? 3_000_000_000 : idleStreak < 60 ? 6_000_000_000 : 10_000_000_000
+                case .unauthorized:
+                    delay = 10_000_000_000
+                case .unreachable:
+                    delay = 5_000_000_000
+                }
                 try? await Task.sleep(nanoseconds: delay)
             }
         }
