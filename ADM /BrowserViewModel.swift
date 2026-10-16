@@ -1071,6 +1071,9 @@ struct BrowserDownloadView: View {
     @State private var showTabs: Bool = false
     @State private var showBookmarks: Bool = false
     @State private var showDownloads: Bool = false
+    /// Short-lived result pill for "Send Current Tab" (nil = hidden).
+    @State private var sendToast: (text: String, icon: String, ok: Bool)?
+    @State private var isSendingTab: Bool = false
     @FocusState private var addressFocused: Bool
     @StateObject private var suggestions = BrowserSuggestionEngine()
     /// Address text when editing began; used to restore it on cancel and to
@@ -1142,6 +1145,26 @@ struct BrowserDownloadView: View {
                         }
                     }
                     .animation(.spring(response: 0.35, dampingFraction: 0.85), value: addressFocused)
+                    .overlay(alignment: .top) {
+                        if let toast = sendToast {
+                            HStack(spacing: 7) {
+                                Image(systemName: toast.icon)
+                                    .font(.system(size: 12, weight: .bold))
+                                Text(toast.text)
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(toast.ok ? .green : .orange)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                            .padding(.top, 10)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: sendToast?.text)
             }
             // The page recedes as the tab grid comes in, and returns when it closes.
             .scaleEffect(showTabs ? 0.9 : 1)
@@ -1241,7 +1264,43 @@ struct BrowserDownloadView: View {
         }
     }
 
-    // MARK: More menu (Downloads · Close Browser)
+    // MARK: More menu (Send Current Tab · Downloads · Close Browser)
+
+    /// The active tab's page as a link the computer can open (http/https only).
+    private var sendableTabURL: URL? {
+        let url = browserVM.webView?.url ?? browserVM.currentURL
+        return url.flatMap { ExtensionBridge.safeURL($0.absoluteString) }
+    }
+
+    /// Pushes the active tab to the paired computer (Wi-Fi first, cloud relay as fallback).
+    private func sendCurrentTab() {
+        guard !isSendingTab, let url = sendableTabURL else { return }
+        isSendingTab = true
+        let title = browserVM.webView?.title.flatMap { $0.isEmpty ? nil : $0 }
+        Task { @MainActor in
+            let result = await ExtensionBridge.shared.sendToPC(url, title: title)
+            isSendingTab = false
+            switch result {
+            case .lan:
+                showSendToast("Sent to computer", icon: "checkmark.circle.fill", ok: true)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case .cloud:
+                showSendToast("Sent via cloud relay", icon: "icloud.and.arrow.up.fill", ok: true)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case .failed(let reason):
+                showSendToast(reason, icon: "exclamationmark.triangle.fill", ok: false)
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+        }
+    }
+
+    @MainActor
+    private func showSendToast(_ text: String, icon: String, ok: Bool) {
+        withAnimation { sendToast = (text, icon, ok) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            withAnimation { sendToast = nil }
+        }
+    }
 
     private var activeDownloadCount: Int {
         engine.downloads.filter { d in
@@ -1254,6 +1313,10 @@ struct BrowserDownloadView: View {
 
     private var moreMenu: some View {
         Menu {
+            Button { sendCurrentTab() } label: {
+                Label("Send Current Tab", systemImage: "desktopcomputer.and.arrow.down")
+            }
+            .disabled(sendableTabURL == nil || isSendingTab)
             Button { showDownloads = true } label: {
                 Label(activeDownloadCount > 0 ? "Downloads (\(activeDownloadCount))" : "Downloads",
                       systemImage: "arrow.down.circle")
@@ -1370,7 +1433,8 @@ struct BrowserDownloadView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        // Solid black (was .ultraThinMaterial, which read as gray). Extends under the status bar.
+        .background(Color.black)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: addressFocused)
     }
 

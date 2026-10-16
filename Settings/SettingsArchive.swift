@@ -195,108 +195,172 @@ extension AppSettingsStore {
     }
 }
 
-// MARK: - Full app backup (streaming zip)
+// MARK: - Full app backup (streaming ZIP64)
 
 enum FullBackupError: LocalizedError {
     case notAFullBackup, tooLarge, cannotWrite, unsafePath
+    case corrupted(String)
+    case newerFormat
+    case notEnoughSpace(UInt64)
+
     var errorDescription: String? {
         switch self {
         case .notAFullBackup: return "This zip isn't a full app backup."
-        case .tooLarge: return "The backup is too large for this zip format (4 GB / 65,535 files)."
+        case .tooLarge: return "The backup is too large to process."
         case .cannotWrite: return "Couldn't create the backup file."
         case .unsafePath: return "The backup contains an invalid file path."
+        case .corrupted(let name):
+            return "The backup is damaged (\"\(name)\" failed its integrity check). Nothing was restored."
+        case .newerFormat:
+            return "This backup was made by a newer version of the app. Update the app, then try again."
+        case .notEnoughSpace(let needed):
+            let size = ByteCountFormatter.string(fromByteCount: Int64(needed), countStyle: .file)
+            return "Not enough free storage to build the backup (needs about \(size))."
         }
     }
 }
 
 extension MiniZip {
     /// Writes a stored zip straight to disk. `memory` entries come first, then files streamed in chunks.
+    /// Uses ZIP64 structures only when needed (an entry or the archive passing 4 GB, or 65,535+ entries),
+    /// so small backups stay plain zips. Names are flagged UTF-8; entries are marked as Unix 0644 files.
     static func writeArchive(memory: [(name: String, data: Data)],
                              files: [(name: String, url: URL)],
                              to dest: URL) throws {
         let fm = FileManager.default
         try? fm.removeItem(at: dest)
         guard fm.createFile(atPath: dest.path, contents: nil) else { throw FullBackupError.cannotWrite }
-        guard memory.count + files.count <= 65_535 else { throw FullBackupError.tooLarge }
 
         let out = try FileHandle(forWritingTo: dest)
         defer { try? out.close() }
 
-        struct Central { let name: Data; let crc: UInt32; let size: UInt32; let offset: UInt32 }
+        struct Central { let name: Data; var crc: UInt32; let size: UInt64; let offset: UInt64 }
         var central: [Central] = []
         let chunk = 1 << 20
-        let limit = UInt64(UInt32.max)
+        let max32 = UInt64(UInt32.max)
 
-        func writeHeader(name: Data, crc: UInt32, size: UInt32) throws {
+        /// Writes a local header and returns its offset (needed to patch the CRC later).
+        @discardableResult
+        func writeHeader(name: Data, crc: UInt32, size: UInt64) throws -> UInt64 {
             let offset = try out.offset()
-            guard offset < limit else { throw FullBackupError.tooLarge }
+            let big = size >= max32
             var h = Data()
-            h.appendLE(UInt32(0x04034b50)); h.appendLE(UInt16(20)); h.appendLE(UInt16(0))
+            h.appendLE(UInt32(0x04034b50)); h.appendLE(UInt16(big ? 45 : 20)); h.appendLE(UInt16(0x0800))
             h.appendLE(UInt16(0)); h.appendLE(UInt16(0)); h.appendLE(UInt16(0x21))
-            h.appendLE(crc); h.appendLE(size); h.appendLE(size)
-            h.appendLE(UInt16(name.count)); h.appendLE(UInt16(0))
+            h.appendLE(crc)
+            h.appendLE(big ? UInt32.max : UInt32(size)); h.appendLE(big ? UInt32.max : UInt32(size))
+            h.appendLE(UInt16(name.count)); h.appendLE(UInt16(big ? 20 : 0))
             h.append(name)
+            if big { h.appendLE(UInt16(1)); h.appendLE(UInt16(16)); h.appendLE(size); h.appendLE(size) }
             try out.write(contentsOf: h)
-            central.append(Central(name: name, crc: crc, size: size, offset: UInt32(offset)))
+            central.append(Central(name: name, crc: crc, size: size, offset: offset))
+            return offset
         }
 
         for e in memory {
-            guard UInt64(e.data.count) < limit else { throw FullBackupError.tooLarge }
-            try writeHeader(name: Data(e.name.utf8), crc: crc32(e.data), size: UInt32(e.data.count))
+            try writeHeader(name: Data(e.name.utf8), crc: crc32(e.data), size: UInt64(e.data.count))
             try out.write(contentsOf: e.data)
         }
 
         for f in files {
             // Pass 1: CRC + exact size.
-            var c: UInt32 = 0xFFFFFFFF
+            var c1: UInt32 = 0xFFFFFFFF
             var total: UInt64 = 0
             let r1 = try FileHandle(forReadingFrom: f.url)
             while true {
                 let d: Data? = try autoreleasepool { try r1.read(upToCount: chunk) }
                 guard let d, !d.isEmpty else { break }
-                c = crc32Update(c, d)
+                c1 = crc32Update(c1, d)
                 total += UInt64(d.count)
             }
             try r1.close()
-            guard total < limit else { throw FullBackupError.tooLarge }
 
-            // Pass 2: header + body.
-            try writeHeader(name: Data(f.name.utf8), crc: c ^ 0xFFFFFFFF, size: UInt32(total))
+            // Pass 2: header + body. The header already promises `total` bytes, so a file that
+            // shrinks while we copy it is zero-padded, and if the content changed the CRC in
+            // both headers is patched, which keeps the archive internally consistent.
+            let headerOffset = try writeHeader(name: Data(f.name.utf8), crc: c1 ^ 0xFFFFFFFF, size: total)
+            var c2: UInt32 = 0xFFFFFFFF
             let r2 = try FileHandle(forReadingFrom: f.url)
             var remaining = total
             while remaining > 0 {
                 let d: Data? = try autoreleasepool { try r2.read(upToCount: Int(min(UInt64(chunk), remaining))) }
                 guard let d, !d.isEmpty else { break }
                 try out.write(contentsOf: d)
+                c2 = crc32Update(c2, d)
                 remaining -= UInt64(d.count)
             }
             try r2.close()
+            if remaining > 0 {
+                let zeros = Data(count: chunk)
+                while remaining > 0 {
+                    let n = Int(min(UInt64(chunk), remaining))
+                    let pad = zeros.prefix(n)
+                    try out.write(contentsOf: pad)
+                    c2 = crc32Update(c2, Data(pad))
+                    remaining -= UInt64(n)
+                }
+            }
+            if c2 != c1 {
+                let finalCRC = c2 ^ 0xFFFFFFFF
+                let end = try out.offset()
+                var patch = Data(); patch.appendLE(finalCRC)
+                try out.seek(toOffset: headerOffset + 14)   // CRC field of the local header
+                try out.write(contentsOf: patch)
+                try out.seek(toOffset: end)
+                central[central.count - 1].crc = finalCRC
+            }
         }
 
+        // Central directory.
         var cd = Data()
         for e in central {
-            cd.appendLE(UInt32(0x02014b50)); cd.appendLE(UInt16(20)); cd.appendLE(UInt16(20))
-            cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0))
-            cd.appendLE(UInt16(0x21))
-            cd.appendLE(e.crc); cd.appendLE(e.size); cd.appendLE(e.size)
-            cd.appendLE(UInt16(e.name.count)); cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0))
-            cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0)); cd.appendLE(UInt32(0))
-            cd.appendLE(e.offset)
+            let bigSize = e.size >= max32
+            let bigOffset = e.offset >= max32
+            var extra = Data()
+            if bigSize { extra.appendLE(e.size); extra.appendLE(e.size) }
+            if bigOffset { extra.appendLE(e.offset) }
+            let need: UInt16 = (bigSize || bigOffset) ? 45 : 20
+
+            cd.appendLE(UInt32(0x02014b50)); cd.appendLE(UInt16(0x0300) | need); cd.appendLE(need)   // made by: Unix
+            cd.appendLE(UInt16(0x0800)); cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0x21))
+            cd.appendLE(e.crc)
+            cd.appendLE(bigSize ? UInt32.max : UInt32(e.size)); cd.appendLE(bigSize ? UInt32.max : UInt32(e.size))
+            cd.appendLE(UInt16(e.name.count)); cd.appendLE(UInt16(extra.isEmpty ? 0 : extra.count + 4)); cd.appendLE(UInt16(0))
+            cd.appendLE(UInt16(0)); cd.appendLE(UInt16(0)); cd.appendLE(UInt32(0x81A4_0000))          // regular file, 0644
+            cd.appendLE(bigOffset ? UInt32.max : UInt32(e.offset))
             cd.append(e.name)
+            if !extra.isEmpty { cd.appendLE(UInt16(1)); cd.appendLE(UInt16(extra.count)); cd.append(extra) }
         }
+
         let cdOffset = try out.offset()
-        guard cdOffset < limit else { throw FullBackupError.tooLarge }
+        let count = central.count
+        let needZip64 = count >= 0xFFFF || cdOffset >= max32 || UInt64(cd.count) >= max32
+
         var end = Data()
+        if needZip64 {
+            // ZIP64 end-of-central-directory record + locator.
+            end.appendLE(UInt32(0x06064b50)); end.appendLE(UInt64(44)); end.appendLE(UInt16(45)); end.appendLE(UInt16(45))
+            end.appendLE(UInt32(0)); end.appendLE(UInt32(0)); end.appendLE(UInt64(count)); end.appendLE(UInt64(count))
+            end.appendLE(UInt64(cd.count)); end.appendLE(cdOffset)
+            end.appendLE(UInt32(0x07064b50)); end.appendLE(UInt32(0))
+            end.appendLE(cdOffset + UInt64(cd.count)); end.appendLE(UInt32(1))
+        }
         end.appendLE(UInt32(0x06054b50)); end.appendLE(UInt16(0)); end.appendLE(UInt16(0))
-        end.appendLE(UInt16(central.count)); end.appendLE(UInt16(central.count))
-        end.appendLE(UInt32(cd.count)); end.appendLE(UInt32(cdOffset)); end.appendLE(UInt16(0))
+        end.appendLE(needZip64 ? UInt16.max : UInt16(count)); end.appendLE(needZip64 ? UInt16.max : UInt16(count))
+        end.appendLE(needZip64 ? UInt32.max : UInt32(cd.count))
+        end.appendLE(needZip64 ? UInt32.max : UInt32(cdOffset))
+        end.appendLE(UInt16(0))
         try out.write(contentsOf: cd)
         try out.write(contentsOf: end)
     }
 
     /// Walks every entry without copying them (slices of the memory-mapped file).
-    static func enumerate(_ data: Data, _ body: (String, Data) throws -> Void) throws {
+    /// Understands ZIP64. With `verifyCRC`, each entry is checked against its stored CRC-32
+    /// and `FullBackupError.corrupted` is thrown on the first mismatch.
+    static func enumerate(_ data: Data, verifyCRC: Bool = false,
+                          _ body: (String, Data) throws -> Void) throws {
         guard data.count >= 22 else { throw ZipError.invalidArchive }
+        let max32 = UInt32.max
         var eocd = -1
         var i = data.count - 22
         while i >= max(0, data.count - 22 - 65_535) {
@@ -305,50 +369,132 @@ extension MiniZip {
         }
         guard eocd >= 0 else { throw ZipError.invalidArchive }
 
-        let count = Int(data.readLE(UInt16.self, at: eocd + 10))
+        var count = Int(data.readLE(UInt16.self, at: eocd + 10))
         var p = Int(data.readLE(UInt32.self, at: eocd + 16))
+
+        // ZIP64: the real count / directory offset live in the ZIP64 end record.
+        if count == 0xFFFF || data.readLE(UInt32.self, at: eocd + 12) == max32 || UInt32(truncatingIfNeeded: p) == max32 {
+            guard eocd >= 20, data.readLE(UInt32.self, at: eocd - 20) == 0x07064b50,
+                  let rec = Int(exactly: data.readLE(UInt64.self, at: eocd - 20 + 8)),
+                  rec >= 0, rec + 56 <= data.count,
+                  data.readLE(UInt32.self, at: rec) == 0x06064b50,
+                  let n = Int(exactly: data.readLE(UInt64.self, at: rec + 32)),
+                  let off = Int(exactly: data.readLE(UInt64.self, at: rec + 48))
+            else { throw ZipError.invalidArchive }
+            count = n
+            p = off
+        }
+
         for _ in 0..<count {
-            guard p + 46 <= data.count, data.readLE(UInt32.self, at: p) == 0x02014b50 else { throw ZipError.invalidArchive }
+            guard p >= 0, p + 46 <= data.count, data.readLE(UInt32.self, at: p) == 0x02014b50 else { throw ZipError.invalidArchive }
             let method = data.readLE(UInt16.self, at: p + 10)
-            let size = Int(data.readLE(UInt32.self, at: p + 24))
+            let crc = data.readLE(UInt32.self, at: p + 16)
+            let csize32 = data.readLE(UInt32.self, at: p + 20)
+            let usize32 = data.readLE(UInt32.self, at: p + 24)
             let nameLen = Int(data.readLE(UInt16.self, at: p + 28))
             let extraLen = Int(data.readLE(UInt16.self, at: p + 30))
             let commentLen = Int(data.readLE(UInt16.self, at: p + 32))
-            let localOffset = Int(data.readLE(UInt32.self, at: p + 42))
-            guard p + 46 + nameLen <= data.count else { throw ZipError.invalidArchive }
-            let name = String(decoding: data[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self)
+            let offset32 = data.readLE(UInt32.self, at: p + 42)
+            guard p + 46 + nameLen + extraLen <= data.count else { throw ZipError.invalidArchive }
+            let nameStart = data.startIndex + p + 46
+            let name = String(decoding: data[nameStart..<(nameStart + nameLen)], as: UTF8.self)
             guard method == 0 else { throw ZipError.unsupportedCompression }
-            guard localOffset + 30 <= data.count, data.readLE(UInt32.self, at: localOffset) == 0x04034b50 else { throw ZipError.invalidArchive }
-            let lNameLen = Int(data.readLE(UInt16.self, at: localOffset + 26))
-            let lExtraLen = Int(data.readLE(UInt16.self, at: localOffset + 28))
-            let start = localOffset + 30 + lNameLen + lExtraLen
-            guard start + size <= data.count else { throw ZipError.invalidArchive }
-            try body(name, data[(data.startIndex + start)..<(data.startIndex + start + size)])
+
+            var size = UInt64(usize32)
+            var localOffset = UInt64(offset32)
+            if usize32 == max32 || csize32 == max32 || offset32 == max32 {
+                // ZIP64 extra field: only the fields that were 0xFFFFFFFF are present, in this order:
+                // uncompressed size, compressed size, local header offset.
+                var q = p + 46 + nameLen
+                let extraEnd = q + extraLen
+                var cursor: Int?
+                while q + 4 <= extraEnd {
+                    let id = data.readLE(UInt16.self, at: q)
+                    let len = Int(data.readLE(UInt16.self, at: q + 2))
+                    if id == 1 { cursor = q + 4; break }
+                    q += 4 + len
+                }
+                guard var f = cursor else { throw ZipError.invalidArchive }
+                if usize32 == max32 {
+                    guard f + 8 <= extraEnd else { throw ZipError.invalidArchive }
+                    size = data.readLE(UInt64.self, at: f); f += 8
+                }
+                if csize32 == max32 { f += 8 }   // stored entries: compressed size == size
+                if offset32 == max32 {
+                    guard f + 8 <= extraEnd else { throw ZipError.invalidArchive }
+                    localOffset = data.readLE(UInt64.self, at: f)
+                }
+            }
+
+            guard let lo = Int(exactly: localOffset), lo >= 0, lo + 30 <= data.count,
+                  data.readLE(UInt32.self, at: lo) == 0x04034b50,
+                  let sz = Int(exactly: size), sz >= 0 else { throw ZipError.invalidArchive }
+            let lNameLen = Int(data.readLE(UInt16.self, at: lo + 26))
+            let lExtraLen = Int(data.readLE(UInt16.self, at: lo + 28))
+            let start = lo + 30 + lNameLen + lExtraLen
+            guard start + sz <= data.count else { throw ZipError.invalidArchive }
+
+            let slice = data[(data.startIndex + start)..<(data.startIndex + start + sz)]
+            // `slice` is a view onto the memory-mapped file, so this streams instead of copying.
+            if verifyCRC, (crc32Update(0xFFFFFFFF, slice) ^ 0xFFFFFFFF) != crc {
+                throw FullBackupError.corrupted(name)
+            }
+            try body(name, slice)
             p += 46 + nameLen + extraLen + commentLen
         }
     }
 
     static func crc32Update(_ crc: UInt32, _ data: Data) -> UInt32 {
         var c = crc
-        for b in data { c = crcTable[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) }
+        let table = crcTable   // hoisted: avoids a lazy-static check per byte
+        data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+            for b in buf { c = table[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) }
+        }
         return c
     }
 }
 
-/// Backs up / restores everything the app keeps on disk: Documents, Application Support
-/// and UserDefaults. Keychain items (e.g. Google sign-in tokens) are not included.
+/// Backs up / restores everything the app keeps on disk (Documents, Application Support and any other
+/// app-created Library folders) plus UserDefaults. Keychain items (e.g. Google sign-in tokens) and
+/// WebKit cookies are not included.
 enum FullBackup {
+    /// 1 = original release (Documents + Application Support + defaults).
+    /// 2 = adds Library folders, ZIP64, UTF-8 names, richer manifest, CRC-checked restore.
+    static let formatVersion = 2
+
     private static let manifestName = "fullbackup.json"
     private static let defaultsName = "defaults.plist"
-    /// Top-level folders skipped so backups don't contain other backups.
-    private static let excluded: Set<String> = ["Full Backups", "Settings Backups", "Inbox"]
 
-    private static var roots: [(name: String, url: URL)] {
+    private struct Root {
+        let name: String
+        let url: URL
+        /// Top-level folders (relative to `url`) that are never backed up.
+        let excluded: Set<String>
+    }
+
+    private static var roots: [Root] {
         let fm = FileManager.default
-        return [
-            ("Documents", fm.urls(for: .documentDirectory, in: .userDomainMask)[0]),
-            ("ApplicationSupport", fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+        // Folders this feature writes itself, so backups never contain other backups.
+        let backups: Set<String> = ["Full Backups", "Settings Backups"]
+        // System-managed or re-creatable Library content. Everything else in Library is app data.
+        let libraryExcluded: Set<String> = [
+            "Application Support",   // its own root below
+            "Caches", "Preferences", "WebKit", "HTTPStorages", "Cookies",
+            "Saved Application State", "SplashBoard", "Logs", "Snapshots"
         ]
+        return [
+            Root(name: "Documents", url: fm.urls(for: .documentDirectory, in: .userDomainMask)[0], excluded: backups),
+            Root(name: "ApplicationSupport", url: fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0], excluded: []),
+            Root(name: "Library", url: fm.urls(for: .libraryDirectory, in: .userDomainMask)[0], excluded: libraryExcluded)
+        ]
+    }
+
+    private static var machineIdentifier: String {
+        var sys = utsname()
+        _ = uname(&sys)
+        return withUnsafeBytes(of: &sys.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
     }
 
     // MARK: Export
@@ -360,41 +506,78 @@ enum FullBackup {
     private static func buildArchive() throws -> URL {
         let fm = FileManager.default
 
-        let manifest: [String: Any] = [
-            "type": "full-app-backup",
-            "version": 1,
-            "created": ISO8601DateFormatter().string(from: Date())
-        ]
-        var memory: [(name: String, data: Data)] = [
-            (manifestName, try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]))
-        ]
-        if let id = Bundle.main.bundleIdentifier,
-           let domain = UserDefaults.standard.persistentDomain(forName: id) {
-            memory.append((defaultsName,
-                           try PropertyListSerialization.data(fromPropertyList: domain, format: .binary, options: 0)))
-        }
-
+        // 1. Collect files. Anything unreadable is skipped and listed in the manifest
+        //    instead of aborting the whole backup.
         var files: [(name: String, url: URL)] = []
+        var skipped: [String] = []
+        var totalBytes: UInt64 = 0
+        var perRoot: [String: Int] = [:]
+
         for root in roots where fm.fileExists(atPath: root.url.path) {
-            let base = root.url.resolvingSymlinksInPath().path
-            guard let walker = fm.enumerator(at: root.url.resolvingSymlinksInPath(),
-                                             includingPropertiesForKeys: [.isRegularFileKey],
+            let rootURL = root.url.resolvingSymlinksInPath()
+            let base = rootURL.path
+            guard let walker = fm.enumerator(at: rootURL,
+                                             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                              options: []) else { continue }
             for case let fileURL as URL in walker {
                 let full = fileURL.resolvingSymlinksInPath().path
                 guard full.hasPrefix(base + "/") else { continue }
                 let rel = String(full.dropFirst(base.count + 1))
                 let top = rel.split(separator: "/").first.map(String.init) ?? rel
-                if excluded.contains(top) {
+                if root.excluded.contains(top) {
                     walker.skipDescendants()
                     continue
                 }
-                guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
-                files.append(("\(root.name)/\(rel)", fileURL))
+                guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true else { continue }
+                let entryName = "\(root.name)/\(rel)"
+                guard fm.isReadableFile(atPath: fileURL.path) else { skipped.append(entryName); continue }
+                files.append((entryName, fileURL))
+                totalBytes += UInt64(values.fileSize ?? 0)
+                perRoot[root.name, default: 0] += 1
             }
         }
 
+        // 2. Make sure the archive can actually be written before starting a multi-GB copy.
+        if let free = try? fm.temporaryDirectory
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage,
+           Int64(clamping: totalBytes) > free - 50_000_000 {
+            throw FullBackupError.notEnoughSpace(totalBytes)
+        }
+
+        // 3. UserDefaults + manifest.
+        var memory: [(name: String, data: Data)] = []
+        var defaultsKeys = 0
+        if let id = Bundle.main.bundleIdentifier,
+           let domain = UserDefaults.standard.persistentDomain(forName: id) {
+            defaultsKeys = domain.count
+            memory.append((defaultsName,
+                           try PropertyListSerialization.data(fromPropertyList: domain, format: .binary, options: 0)))
+        }
+
+        let info = Bundle.main.infoDictionary
+        let manifest: [String: Any] = [
+            "type": "full-app-backup",
+            "version": formatVersion,
+            "created": ISO8601DateFormatter().string(from: Date()),
+            "bundleID": Bundle.main.bundleIdentifier ?? "",
+            "appVersion": info?["CFBundleShortVersionString"] as? String ?? "",
+            "appBuild": info?["CFBundleVersion"] as? String ?? "",
+            "device": machineIdentifier,
+            "systemVersion": ProcessInfo.processInfo.operatingSystemVersionString,
+            "fileCount": files.count,
+            "totalBytes": totalBytes,
+            "filesPerFolder": perRoot,
+            "defaultsKeys": defaultsKeys,
+            "skippedUnreadable": skipped
+        ]
+        memory.insert((manifestName,
+                       try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])), at: 0)
+
+        // 4. Write.
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let dest = fm.temporaryDirectory.appendingPathComponent("Grim-Full-Backup-\(formatter.string(from: Date())).zip")
         try MiniZip.writeArchive(memory: memory, files: files, to: dest)
@@ -405,6 +588,7 @@ enum FullBackup {
 
     /// Merges a full-backup zip into the app's folders and UserDefaults
     /// (matching files are overwritten, other files are left alone).
+    /// The whole archive is integrity-checked first, so a damaged backup restores nothing.
     static func restore(from url: URL) async throws {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -415,10 +599,18 @@ enum FullBackup {
         let fm = FileManager.default
         let data = try Data(contentsOf: url, options: .alwaysMapped)
 
-        var isFull = false
-        try MiniZip.enumerate(data) { name, _ in if name == manifestName { isFull = true } }
-        guard isFull else { throw FullBackupError.notAFullBackup }
+        // Pass 1: structure, manifest and every file's CRC. Nothing is written yet.
+        var manifestData: Data?
+        try MiniZip.enumerate(data, verifyCRC: true) { name, bytes in
+            if name == manifestName { manifestData = Data(bytes) }
+        }
+        guard let manifestData else { throw FullBackupError.notAFullBackup }
+        if let manifest = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any] {
+            if let type = manifest["type"] as? String, type != "full-app-backup" { throw FullBackupError.notAFullBackup }
+            if let version = manifest["version"] as? Int, version > formatVersion { throw FullBackupError.newerFormat }
+        }
 
+        // Pass 2: apply.
         let rootMap = Dictionary(uniqueKeysWithValues: roots.map { ($0.name, $0.url) })
         var defaults: Data?
 
