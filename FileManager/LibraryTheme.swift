@@ -28,18 +28,21 @@ enum LibraryTheme {
     static let bgBottom    = Color(hex: 0x000000)
     static let card        = Color(hex: 0x111216)
     static let stroke      = Color.white.opacity(0.06)
-    static let accent      = Color(hex: 0x4978E2)   // links, toggles, selected chips
-    static let accentSoft  = Color(hex: 0x8FB5E6)   // icons on tiles
-    static let tile        = Color(hex: 0x112B50)   // icon tile background
-    static let fab         = Color(hex: 0x71B1F2)   // floating + (same as tab bar +)
+    // Theme colors: follow the Accent Theme chosen in Settings (AccentTheme.swift).
+    static var accent: Color      { AccentThemeManager.shared.current.accent }   // links, toggles, selected chips
+    static var accentSoft: Color  { AccentThemeManager.shared.current.soft }     // icons on tiles
+    static var tile: Color        { AccentThemeManager.shared.current.tile }     // icon tile background
+    static var fab: Color         { AccentThemeManager.shared.current.fab }      // floating + (same as tab bar +)
     static let danger      = Color(hex: 0xD15651)
     static let secondary   = Color(hex: 0x8E8E92)
     static let chevron     = Color(hex: 0x48484A)
     static let bar         = Color(hex: 0x1C1C1E)   // floating bar / chips
     static let corner: CGFloat = 22
 
-    static let eyebrow = LinearGradient(colors: [Color(hex: 0x86ACF5), Color(hex: 0x9A8DF1)],
-                                        startPoint: .leading, endPoint: .trailing)
+    static var eyebrow: LinearGradient {
+        LinearGradient(colors: AccentThemeManager.shared.current.gradient,
+                       startPoint: .leading, endPoint: .trailing)
+    }
 }
 
 struct LibraryBackground: View {
@@ -52,14 +55,40 @@ struct LibraryBackground: View {
     }
 }
 
+/// How opaque Library cards and rows are. 1 = solid (the default). The File
+/// Manager lowers it while a custom background image is showing, so the image
+/// stays visible behind the cards.
+private struct LibraryCardOpacityKey: EnvironmentKey {
+    static let defaultValue: Double = 1
+}
+
+extension EnvironmentValues {
+    var libraryCardOpacity: Double {
+        get { self[LibraryCardOpacityKey.self] }
+        set { self[LibraryCardOpacityKey.self] = newValue }
+    }
+}
+
+private struct LibraryCardStyle: ViewModifier {
+    let corner: CGFloat
+    @Environment(\.libraryCardOpacity) private var opacity
+
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(LibraryTheme.card.opacity(opacity)))
+            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .stroke(LibraryTheme.stroke, lineWidth: 1))
+    }
+}
+
 extension View {
     func libraryBackground() -> some View {
         background(LibraryBackground().ignoresSafeArea())
     }
 
     func libraryCard(corner: CGFloat = LibraryTheme.corner) -> some View {
-        background(RoundedRectangle(cornerRadius: corner, style: .continuous).fill(LibraryTheme.card))
-            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(LibraryTheme.stroke, lineWidth: 1))
+        modifier(LibraryCardStyle(corner: corner))
     }
 }
 
@@ -102,9 +131,11 @@ struct LibrarySectionLabel: View {
 
 /// Card-shaped list row background (use with List + hidden separators).
 struct LibraryRowBackground: View {
+    @Environment(\.libraryCardOpacity) private var opacity
+
     var body: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(LibraryTheme.card)
+            .fill(LibraryTheme.card.opacity(opacity))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(LibraryTheme.stroke, lineWidth: 1))
             .padding(.horizontal, 16)
             .padding(.vertical, 3)

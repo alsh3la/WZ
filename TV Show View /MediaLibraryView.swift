@@ -16,6 +16,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct MediaLibraryView: View {
     /// Height of the floating tab bar, forwarded to screens that are pushed
@@ -40,20 +41,19 @@ struct MediaLibraryView: View {
         ZStack {
             switch kind {
             case .movie:
-                MoviesView(requestAdd: { showKindChoice = true })
+                MoviesView(requestAdd: { showKindChoice = true }, bottomInset: bottomInset)
+                    .transition(.opacity)
             case .tvShow:
                 TVShowsView(requestAdd: { showKindChoice = true }, bottomInset: bottomInset)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.22), value: kindRaw)
         .background { AppHeaderTheme.backgroundView(image: settingsStore.backgroundImage) }
         .ignoresSafeArea(edges: .top)
         // Step 1 – "What are you adding?"
-        .confirmationDialog("What are you adding?", isPresented: $showKindChoice, titleVisibility: .visible) {
-            Button("Movie") { startPicker(.movie) }
-            Button("TV Show") { startPicker(.tvShow) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Pick the type so the folder is added to the right library.")
+        .sheet(isPresented: $showKindChoice) {
+            LibraryKindChooser { startPicker($0) }
         }
         // Step 2 – choose the library location (once), Step 3 – tick the folders inside it
         .sheet(item: $pickerKind) { k in
@@ -72,6 +72,79 @@ struct MediaLibraryView: View {
             try? await Task.sleep(nanoseconds: 350_000_000)
             pickerKind = k
         }
+    }
+}
+
+// MARK: - "What are you adding?" sheet
+
+private struct LibraryKindChooser: View {
+    let onChoose: (MediaKind) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                AppHeaderTheme.eyebrowText("LIBRARY · ADD")
+                Text("What are you adding?")
+                    .font(.system(size: 26, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+            }
+
+            HStack(spacing: 12) {
+                ForEach(MediaKind.allCases) { kind in
+                    card(kind)
+                }
+            }
+
+            Button { dismiss() } label: {
+                Text("Cancel")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background { AppHeaderTheme.backgroundView() }
+        .presentationDetents([.height(320)])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
+    }
+
+    private func card(_ kind: MediaKind) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            dismiss()
+            onChoose(kind)
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(MediaStyle.tile)
+                    .frame(width: 48, height: 48)
+                    .overlay(
+                        Image(systemName: kind.symbol)
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(LinearGradient(colors: MediaStyle.gradient,
+                                                            startPoint: .top, endPoint: .bottom))
+                    )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(kind.singular)
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                    Text(kind == .movie ? "One folder per movie" : "One folder per show")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.5))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(MediaStyle.card))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(MediaStyle.stroke, lineWidth: 0.5))
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(MediaPressStyle())
     }
 }
 

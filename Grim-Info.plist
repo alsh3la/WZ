@@ -4,7 +4,7 @@
 <dict>
 <key>BGTaskSchedulerPermittedIdentifiers</key>
 <array>
-<string>com.rs.grrim.refreshLoadouts</string>
+<string>com.RS.Grrim.refreshLoadouts</string>
 </array>
 <key>CFBundleDevelopmentRegion</key>
 <string>$(DEVELOPMENT_LANGUAGE)</string>
@@ -53,13 +53,19 @@
 <true/>
 <key>NSAppTransportSecurity</key>
 <dict>
+<key>NSAllowsArbitraryLoads</key>
+<true/>
 <key>NSAllowsArbitraryLoadsInWebContent</key>
 <true/>
 </dict>
+<key>NSFaceIDUsageDescription</key>
+<string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
 <key>NSLocalNetworkUsageDescription</key>
 <string>Receive pages sent from your computer's browser extension over your local network.</string>
 <key>NSPhotoLibraryAddUsageDescription</key>
 <string>This app needs access to save TinEye reverse image search results to your photo library.</string>
+<key>NSPhotoLibraryUsageDescription</key>
+<string>This app needs access to your photo library so you can choose photos and videos to import, and to save downloaded media.</string>
 <key>UIBackgroundModes</key>
 <array>
 <string>fetch</string>

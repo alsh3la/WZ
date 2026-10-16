@@ -17,8 +17,6 @@
 //  - Sources (Music Engine) UI — hub, search, tracklists, mini player and a
 //    Now Playing clone — merged in at the bottom of this file
 //
-//  Requires UIBackgroundModes → audio (already in your Info.plist).
-//
 
 import SwiftUI
 import UIKit
@@ -27,6 +25,11 @@ import AVFoundation
 import MediaPlayer
 
 // MARK: - Model
+
+extension Notification.Name {
+    /// userInfo: "url": URL (track to play), "queue": [URL] (optional playlist)
+    static let playInMusicTab = Notification.Name("playInMusicTab")
+}
 
 struct MusicTrack: Identifiable, Hashable {
     let url: URL

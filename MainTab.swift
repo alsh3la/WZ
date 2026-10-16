@@ -15,28 +15,28 @@ enum TabPage {
     /// Slot order: [left1, left2, right1, right2] (swap button sits in the middle).
     var tabs: [MainTab] {
         switch self {
-        case .primary:   return [.inbox, .perks, .folder, .menu]
-        case .secondary: return [.browser, .tvShows, .music, .more]
+        case .primary:   return [.inbox, .tvShows, .folder, .menu]
+        case .secondary: return [.browser, .perks, .music, .more]
         }
     }
 }
 
 enum MainTab: Int, CaseIterable {
-    // Page 1
+    // Page 1 (Inbox, Watch, Library, Menu)
     case inbox
-    case perks
+    case perks      // Game Hub — shown on page 2
     case folder
     case menu
-    // Page 2
+    // Page 2 (Browser, Game Hub, Music, More)
     case browser
-    case tvShows
+    case tvShows    // Movies / TV Shows — shown on page 1
     case music
     case more
 
     var page: TabPage {
         switch self {
-        case .inbox, .perks, .folder, .menu: return .primary
-        case .browser, .tvShows, .music, .more: return .secondary
+        case .inbox, .tvShows, .folder, .menu: return .primary
+        case .browser, .perks, .music, .more: return .secondary
         }
     }
 
@@ -115,11 +115,19 @@ private struct WatchTabAnchorKey: PreferenceKey {
     }
 }
 
+/// Where the Browser tab icon sits, so its long-press menu can float right above it.
+private struct BrowserTabAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
 // MARK: - Press Feedback
 
 /// Tactile scale-down while held, spring back on release — applied to every
 /// button in the tab bar so taps feel responsive, not just decorative.
-private struct TabPressStyle: ButtonStyle {
+struct TabPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.88 : 1.0)
@@ -131,6 +139,7 @@ private struct TabPressStyle: ButtonStyle {
 
 struct MainAppView: View {
     @ObservedObject private var settingsStore = AppSettingsStore.shared
+    @ObservedObject private var accentTheme = AccentThemeManager.shared  // Accent Theme (AccentTheme.swift)
     @State private var selectedTab: MainTab = .inbox
     @State private var tabBarHeight: CGFloat = 100 // sensible fallback until measured
     @StateObject private var downloadEngine = MultipartDownloadEngine(partCount: 4) // one shared engine for the Browser tab
@@ -139,6 +148,9 @@ struct MainAppView: View {
     @State private var suppressTapTab: MainTab?  // swallows the tap that follows a long-press (Browser / Watch)
     @AppStorage("library.selectedKind") private var libraryKindRaw = MediaKind.movie.rawValue  // read by MediaLibraryView
     @State private var showWatchMenu = false
+    @State private var showBrowserMenu = false      // long-press menu on the Browser icon
+    @State private var showPasswordManager = false  // PasswordManager.swift
+    @AppStorage("watch.showsJellyfin") private var watchShowsJellyfin = false  // Watch tab shows Jellyfin instead of Movies / TV Shows (JellyfinSetupView.swift)
     @ObservedObject private var sharedRouter = IncomingURLRouter.shared
     @State private var cobaltRequest: CobaltRequest?  // Cobalt sheet opened from a shared social link
     @State private var importSummary: String?         // result of importing files shared into the app
@@ -149,12 +161,19 @@ struct MainAppView: View {
     @State private var folderPath = NavigationPath() // re-tapping Library pops to the Documents root
     @State private var perksPath = NavigationPath() // lets re-tapping the Perks icon pop back to GameHubView's choice screen
     @Namespace private var tabHighlight // drives the sliding selection pill between icons
+    private let titleBar = TitleBarSettings.shared  // style + options (TitleBarCustomiserView.swift)
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 0) {
+                if showsTitleBar {
+                    // Laid out in the VStack (not a safeAreaInset) so nested NavigationStacks can't slide under it.
+                    MainTitleBar(page: page, onPage: selectPage,
+                                 onAvatar: showMenuTab, onSearch: showBrowserForExtension)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 Group {
                     switch selectedTab {
                     case .inbox:
@@ -187,20 +206,30 @@ struct MainAppView: View {
                         // Movies / TV Shows (long-press the Watch icon to switch) + the Add Folder flow
                         // bottomInset: the pushed show/episode screen lives in a nested
                         // NavigationStack and doesn't inherit the tab bar's safe-area inset.
-                        MediaLibraryView(bottomInset: tabBarHeight)
+                        // Jellyfin (chosen in the same long-press menu) takes over this tab:
+                        // first-time setup form, then the streaming library.
+                        if watchShowsJellyfin {
+                            JellyfinEntryView(embedded: true, bottomInset: tabBarHeight)
+                        } else {
+                            MediaLibraryView(bottomInset: tabBarHeight)
+                        }
 
                     case .music:
                         // Library of audio files in Documents + player (MusicPlayer.swift)
                         MusicView(bottomInset: 0) // tab bar space already reserved by MainAppView's safeAreaInset
 
                     case .more:
-                        // Intentionally empty for now
-                        TabPlaceholderView(eyebrow: "Coming Soon", title: "Empty", symbol: "square.dashed")
+                        // Focus timer (FocusTimerView.swift)
+                        FocusTimerView()
                     }
                 }
+                // New id when the accent theme changes, so every screen re-reads its colors.
+                // (The browser layer below is outside this group and keeps its state.)
+                .id(accentTheme.revision)
                 .transition(.opacity)
             }
             .animation(.easeInOut(duration: 0.18), value: selectedTab)
+            .animation(.snappy(duration: 0.25), value: showsTitleBar)
 
             if browserLoaded || selectedTab == .browser {
                 browserLayer
@@ -209,7 +238,10 @@ struct MainAppView: View {
         .onChange(of: selectedTab) { _, new in
             if new == .browser { browserLoaded = true }
         }
-        .onChange(of: page) { _, _ in showWatchMenu = false }
+        .onChange(of: page) { _, _ in
+            showWatchMenu = false
+            showBrowserMenu = false
+        }
         // A page sent from the Chrome extension: jump to the Browser tab (it opens the link itself).
         .onReceive(ExtensionBridge.shared.incoming) { _ in showBrowserForExtension() }
         // A link sent from the iOS share sheet (grim://open?url=…): same behaviour. The
@@ -221,6 +253,11 @@ struct MainAppView: View {
         // Files shared into the app from the share sheet (grim://import).
         .onReceive(sharedRouter.$importRequested.filter { $0 }) { _ in
             runShareImport()
+        }
+        // Audio opened from the Library: switch to Music (page 2) and play it.
+        .onReceive(NotificationCenter.default.publisher(for: .playInMusicTab)) { n in
+            guard let url = n.userInfo?["url"] as? URL else { return }
+            openInMusicTab(url, queue: (n.userInfo?["queue"] as? [URL]) ?? [url])
         }
         .alert("Files Imported", isPresented: Binding(get: { importSummary != nil },
                                                       set: { if !$0 { importSummary = nil } })) {
@@ -242,7 +279,7 @@ struct MainAppView: View {
             await LoadoutChangeMonitor.shared.requestNotificationPermissionIfNeeded()
         }
         .safeAreaInset(edge: .bottom) {
-            customTabBar
+            tabBarContainer
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(key: TabBarHeightKey.self, value: geo.size.height)
@@ -254,6 +291,12 @@ struct MainAppView: View {
         }
         .overlayPreferenceValue(WatchTabAnchorKey.self) { anchor in
             watchMenuOverlay(anchor)
+        }
+        .overlayPreferenceValue(BrowserTabAnchorKey.self) { anchor in
+            browserMenuOverlay(anchor)
+        }
+        .sheet(isPresented: $showPasswordManager) {
+            PasswordManagerView()
         }
         // Shared TikTok / X / Instagram / ... link: choose Downloader or Browser.
         .sheet(item: $sharedRouter.pendingChoice) { link in
@@ -272,6 +315,7 @@ struct MainAppView: View {
         .sheet(item: $cobaltRequest) { request in
             CobaltView(engine: downloadEngine, initialURL: request.url.absoluteString, autoStart: true)
         }
+        .tint(accentTheme.current.accent)
         .preferredColorScheme(.dark)
     }
 
@@ -296,6 +340,26 @@ struct MainAppView: View {
         }
     }
 
+    /// Jumps to Music (page 2) and plays `url` with `queue` as the playlist.
+    private func openInMusicTab(_ url: URL, queue: [URL]) {
+        showWatchMenu = false
+        showBrowserMenu = false
+        if page == .primary { lastPrimary = selectedTab }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+            page = .secondary
+            selectedTab = .music
+        }
+        Task {
+            let selected = await MusicScanner.loadMetadata(url)
+            let list = queue.map { u in
+                u == url ? selected
+                         : MusicTrack(url: u, title: u.deletingPathExtension().lastPathComponent,
+                                      artist: "", album: "", duration: 0)
+            }
+            MusicPlayerEngine.shared.play(selected, in: list)
+        }
+    }
+
     /// Jumps to the Library tab (page 1) after an import.
     private func showLibrary() {
         if page == .secondary { lastSecondary = selectedTab }
@@ -303,6 +367,80 @@ struct MainAppView: View {
             page = .primary
             selectedTab = .folder
         }
+    }
+
+    // MARK: Title bar / tab bar style
+
+    private var barStyle: TitleBarStyle { titleBar.config.style }
+
+    private var showsTitleBar: Bool {
+        barStyle.usesTitleBar && titleBar.config.showsTitleBar && selectedTab != .browser
+    }
+
+    /// Title-bar page tabs: go to `target` page (no-op if already there).
+    private func selectPage(_ target: TabPage) {
+        if page != target { swapPage() }
+    }
+
+    /// Title-bar avatar: open the Menu tab (page 1); tapping it again pops to the Menu root.
+    private func showMenuTab() {
+        if selectedTab == .menu {
+            if !menuPath.isEmpty { menuPath.removeLast(menuPath.count) }
+            return
+        }
+        if page == .secondary { lastSecondary = selectedTab }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+            page = .primary
+            selectedTab = .menu
+        }
+    }
+
+    private func swapTapped() {
+        if titleBar.config.haptics { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+        swapPage()
+    }
+
+    @ViewBuilder
+    private var tabBarContainer: some View {
+        if barStyle == .classic { customTabBar } else { socialTabBar }
+    }
+
+    private var socialTabBar: some View {
+        SocialTabBar(style: barStyle) {
+            slot(0)
+            slot(1)
+            SocialSwapButton(style: barStyle, page: page, pulse: swapPulse,
+                             accent: accentTheme.current.fab, action: swapTapped)
+            slot(2)
+            slot(3)
+        }
+    }
+
+    @ViewBuilder
+    private func tabLabel(_ tab: MainTab, isSelected: Bool) -> some View {
+        if barStyle == .classic {
+            classicTabLabel(tab, isSelected: isSelected)
+        } else {
+            SocialTabItem(tab: tab, isSelected: isSelected, style: barStyle,
+                          showsLabel: titleBar.config.showsTabLabels)
+        }
+    }
+
+    private func classicTabLabel(_ tab: MainTab, isSelected: Bool) -> some View {
+        TabIconView(tab: tab, isSelected: isSelected, size: 18, weight: .semibold,
+                    outlineWhenIdle: titleBar.config.iconPack != .classic,
+                    idleColor: Color.gray.opacity(0.55))
+            .scaleEffect(isSelected ? 1.08 : 1.0)
+            .frame(width: 42, height: 42)
+            .background {
+                if isSelected {
+                    Circle()
+                        .fill(Color.white.opacity(0.14))
+                        // Same id across all four tabs — SwiftUI animates
+                        // this shape sliding from the old tab's position.
+                        .matchedGeometryEffect(id: "tabHighlight", in: tabHighlight)
+                }
+            }
     }
 
     /// Creates the browser layer if it hasn't been opened yet (its view model then
@@ -374,8 +512,7 @@ struct MainAppView: View {
 
         return Button {
             if suppressTapTab == tab { suppressTapTab = nil; return }
-            let generator = UIImpactFeedbackGenerator(style: .light)
-            generator.impactOccurred()
+            if titleBar.config.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
 
             if isSelected {
                 switch tab {
@@ -402,26 +539,12 @@ struct MainAppView: View {
                 }
             }
         } label: {
-            Image(systemName: tab.systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(isSelected ? .white : Color.gray.opacity(0.55))
-                .scaleEffect(isSelected ? 1.08 : 1.0)
-                .frame(width: 42, height: 42)
-                .background {
-                    if isSelected {
-                        Circle()
-                            .fill(Color.white.opacity(0.14))
-                            // Same id across all four tabs — SwiftUI animates
-                            // this shape sliding from the old tab's position
-                            // to the new one instead of cross-fading in place.
-                            .matchedGeometryEffect(id: "tabHighlight", in: tabHighlight)
-                    }
-                }
+            tabLabel(tab, isSelected: isSelected)
         }
         .buttonStyle(TabPressStyle())
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                if tab == .browser { openBrowserSettings() }
+                if tab == .browser { openBrowserMenu() }
                 else if tab == .tvShows { openWatchMenu() }
             },
             including: (tab == .browser || tab == .tvShows) ? .all : .none
@@ -429,6 +552,9 @@ struct MainAppView: View {
         .frame(maxWidth: .infinity)
         .anchorPreference(key: WatchTabAnchorKey.self, value: .bounds) { anchor in
             tab == .tvShows ? anchor : nil
+        }
+        .anchorPreference(key: BrowserTabAnchorKey.self, value: .bounds) { anchor in
+            tab == .browser ? anchor : nil
         }
     }
 
@@ -438,6 +564,7 @@ struct MainAppView: View {
     private func openWatchMenu() {
         suppressTapTab = .tvShows
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        showBrowserMenu = false
         withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { showWatchMenu = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             if suppressTapTab == .tvShows { suppressTapTab = nil }
@@ -453,8 +580,8 @@ struct MainAppView: View {
         if showWatchMenu, let anchor {
             GeometryReader { proxy in
                 let rect = proxy[anchor]
-                let width: CGFloat = 160
-                let height: CGFloat = 44 * 2 + 10
+                let width: CGFloat = 170
+                let height: CGFloat = 44 * 3 + 20
                 let x = min(max(rect.midX, width / 2 + 16), proxy.size.width - width / 2 - 16)
 
                 ZStack {
@@ -465,6 +592,7 @@ struct MainAppView: View {
                         .transition(.opacity)
 
                     VStack(spacing: 10) {
+                        jellyfinOption()
                         watchOption(.movie)
                         watchOption(.tvShow)
                     }
@@ -476,11 +604,62 @@ struct MainAppView: View {
         }
     }
 
+    /// Top entry of the Watch menu. Switches the Watch tab to Jellyfin: the
+    /// setup form the first time (no saved server), the library afterwards.
+    private func jellyfinOption() -> some View {
+        let selected = watchShowsJellyfin
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            watchShowsJellyfin = true
+            closeWatchMenu()
+            if selectedTab != .tvShows {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Color(red: 0.0, green: 0.64, blue: 0.86)) // Jellyfin blue
+                Text("Jellyfin")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                } else if JellyfinClient.shared.isConnected {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .foregroundColor(selected ? .white : .white.opacity(0.9))
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.11, green: 0.11, blue: 0.12))
+                    .overlay(Capsule().fill(Color.white.opacity(selected ? 0.14 : 0)))
+                    .overlay(
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+            )
+        }
+        .buttonStyle(TabPressStyle())
+    }
+
     private func watchOption(_ kind: MediaKind) -> some View {
-        let selected = libraryKindRaw == kind.rawValue
+        let selected = !watchShowsJellyfin && libraryKindRaw == kind.rawValue
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             libraryKindRaw = kind.rawValue
+            watchShowsJellyfin = false   // back from Jellyfin to the local library
             closeWatchMenu()
             if selectedTab != .tvShows {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
@@ -519,10 +698,91 @@ struct MainAppView: View {
         .buttonStyle(TabPressStyle())
     }
 
-    /// Long-press on the Browser icon: jump to the browser and open its settings.
-    private func openBrowserSettings() {
+    // MARK: Browser long-press menu (Browser Settings / Password Manager)
+
+    /// Long-press on the Browser icon: two floating options above it.
+    private func openBrowserMenu() {
         suppressTapTab = .browser
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        showWatchMenu = false
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { showBrowserMenu = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if suppressTapTab == .browser { suppressTapTab = nil }
+        }
+    }
+
+    private func closeBrowserMenu() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { showBrowserMenu = false }
+    }
+
+    @ViewBuilder
+    private func browserMenuOverlay(_ anchor: Anchor<CGRect>?) -> some View {
+        if showBrowserMenu, let anchor {
+            GeometryReader { proxy in
+                let rect = proxy[anchor]
+                let width: CGFloat = 220
+                let height: CGFloat = 44 * 2 + 10
+                let x = min(max(rect.midX, width / 2 + 16), proxy.size.width - width / 2 - 16)
+
+                ZStack {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { closeBrowserMenu() }
+                        .transition(.opacity)
+
+                    VStack(spacing: 10) {
+                        browserOption(symbol: "gearshape.fill", title: "Browser Settings") {
+                            openBrowserSettings()
+                        }
+                        browserOption(symbol: "key.fill", title: "Password Manager") {
+                            showPasswordManager = true
+                        }
+                    }
+                    .frame(width: width)
+                    .position(x: x, y: rect.minY - 16 - height / 2)
+                    .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+    }
+
+    private func browserOption(symbol: String, title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            closeBrowserMenu()
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(.white.opacity(0.85))
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.11, green: 0.11, blue: 0.12))
+                    .overlay(
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+            )
+        }
+        .buttonStyle(TabPressStyle())
+    }
+
+    /// Jump to the browser and open its settings.
+    private func openBrowserSettings() {
         if selectedTab != .browser {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .browser }
             browserLoaded = true
@@ -574,11 +834,7 @@ struct MainAppView: View {
     }
 
     private var swapButton: some View {
-        Button {
-            let generator = UIImpactFeedbackGenerator(style: .medium)
-            generator.impactOccurred()
-            swapPage()
-        } label: {
+        Button(action: swapTapped) {
             Image(systemName: "arrow.left.arrow.right")
                 .font(.system(size: 18, weight: .bold))
                 .foregroundColor(.white)
@@ -588,12 +844,12 @@ struct MainAppView: View {
                     Circle()
                         .fill(
                             LinearGradient(
-                                colors: [Color.blue, Color.blue.opacity(0.8)],
+                                colors: [accentTheme.current.fab, accentTheme.current.fab.opacity(0.8)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .shadow(color: Color.blue.opacity(0.5), radius: swapPulse ? 12 : 6, y: 3)
+                        .shadow(color: accentTheme.current.fab.opacity(0.5), radius: swapPulse ? 12 : 6, y: 3)
                 )
                 .scaleEffect(swapPulse ? 1.12 : 1.0)
                 .offset(y: -10)

@@ -130,15 +130,23 @@ final class MovieLibraryStore: LibraryFolderStore {
 
 @MainActor
 enum MoviePlayerPresenter {
-    static func play(_ movie: Movie) {
+    static func play(_ movie: Movie, fromStart: Bool = false) {
         guard let presenter = TopViewController.find() else { return }
         guard FileManager.default.fileExists(atPath: movie.url.path) else {
             PlaybackAlert.fileMissing(movie.url.lastPathComponent); return
         }
+        if fromStart { PlaybackProgressStore.shared.resetProgress(movie.url) }
         // Don't override a subtitle the user already picked for this file inside the player
         // (same key VLCPlayerViewController uses for `subtitleKey`).
         let hasSaved = UserDefaults.standard.string(forKey: "vlc_srt_\(movie.url.absoluteString)") != nil
         let player = VLCPlayerViewController(url: movie.url, subtitleURL: hasSaved ? nil : movie.subtitleURL)
+        // Feeds Continue Watching / watched marks in the library.
+        player.onPlaybackProgress = { url, _ in
+            Task { @MainActor in PlaybackProgressStore.shared.recordProgress(url) }
+        }
+        player.onPlaybackFinished = { url in
+            Task { @MainActor in PlaybackProgressStore.shared.markWatched(url) }
+        }
         presenter.present(player, animated: true)
     }
 }
@@ -151,22 +159,102 @@ struct MoviesView: View {
     /// Called when the user taps "add folder" (the parent asks Movie vs TV Show first).
     var requestAdd: () -> Void = {}
     var topPadding: CGFloat = 60
+    /// Floating tab bar height — reserved at the bottom of the list so the last movie scrolls clear of it.
+    var bottomInset: CGFloat = 0
 
     @ObservedObject private var store = MovieLibraryStore.shared
     @ObservedObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var omdb = OMDBStore.shared
+    @ObservedObject private var progress = PlaybackProgressStore.shared
+
+    @AppStorage("library.layout") private var layoutRaw = MediaLayout.grid.rawValue
+    @AppStorage("library.sort.movie") private var sortRaw = MediaSort.title.rawValue
+
+    @State private var query = ""
     @State private var showKey = false
     @State private var infoMovie: Movie?
 
-    private func play(_ movie: Movie) {
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+
+    private var layout: MediaLayout { MediaLayout(rawValue: layoutRaw) ?? .grid }
+    private var sort: MediaSort { MediaSort(rawValue: sortRaw) ?? .title }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func play(_ movie: Movie, fromStart: Bool = false) {
+        if fromStart { progress.resetProgress(movie.url) }
         if let onPlay { onPlay(movie) } else { MoviePlayerPresenter.play(movie) }
     }
 
+    // MARK: Derived data
+
+    private func displayTitle(_ m: Movie) -> String { omdb.info(for: m.omdbKey)?.title ?? m.title }
+
+    private func yearValue(_ m: Movie) -> Int {
+        if let y = m.year { return y }
+        if let t = omdb.info(for: m.omdbKey)?.yearText { return Int(String(t.prefix(4))) ?? 0 }
+        return 0
+    }
+
+    private func ratingValue(_ m: Movie) -> Double {
+        Double(omdb.info(for: m.omdbKey)?.ratingText ?? "") ?? 0
+    }
+
+    private var visibleMovies: [Movie] {
+        var list = store.movies
+        if !trimmedQuery.isEmpty {
+            list = list.filter {
+                displayTitle($0).localizedCaseInsensitiveContains(trimmedQuery)
+                    || $0.title.localizedCaseInsensitiveContains(trimmedQuery)
+            }
+        }
+        let byTitle: (Movie, Movie) -> Bool = {
+            displayTitle($0).localizedCaseInsensitiveCompare(displayTitle($1)) == .orderedAscending
+        }
+        switch sort {
+        case .title:
+            return list.sorted(by: byTitle)
+        case .year:
+            return list.sorted { yearValue($0) != yearValue($1) ? yearValue($0) > yearValue($1) : byTitle($0, $1) }
+        case .rating:
+            return list.sorted { ratingValue($0) != ratingValue($1) ? ratingValue($0) > ratingValue($1) : byTitle($0, $1) }
+        case .recent:
+            return list.sorted {
+                let a = progress.lastPlayed($0.url), b = progress.lastPlayed($1.url)
+                return a != b ? a > b : byTitle($0, $1)
+            }
+        }
+    }
+
+    private var continueMovies: [Movie] {
+        store.movies
+            .filter { progress.progress(for: $0.url) > 0 }
+            .sorted { progress.lastPlayed($0.url) > progress.lastPlayed($1.url) }
+    }
+
+    private var headerSubtitle: String {
+        let folders = "\(store.folders.count) folder\(store.folders.count == 1 ? "" : "s")"
+        if store.movies.isEmpty { return store.folders.isEmpty ? "" : folders }
+        return "\(store.movies.count) film\(store.movies.count == 1 ? "" : "s") · \(folders)"
+    }
+
+    // MARK: Body
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            MediaHeader(eyebrow: "WATCH · FILMS", title: "Movies", subtitle: headerSubtitle) {
+                if !store.folders.isEmpty {
+                    MediaCircleButton(symbol: "arrow.clockwise") { store.rescan() }
+                }
+                MediaCircleButton(symbol: omdb.hasKey ? "key.fill" : "key") { showKey = true }
+                MediaCircleButton(symbol: "folder.badge.plus", filled: true) { requestAdd() }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, topPadding)
+
+            MediaKindSwitcher()
                 .padding(.horizontal, 20)
-                .padding(.top, topPadding)
+                .padding(.top, 16)
+
             content
         }
         .background { AppHeaderTheme.backgroundView(image: settingsStore.backgroundImage) }
@@ -179,73 +267,163 @@ struct MoviesView: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 6) {
-                AppHeaderTheme.eyebrowText("WATCH · FILMS")
-                Text("Movies")
-                    .font(AppHeaderTheme.largeTitleFont)
-                    .foregroundColor(.white)
-                if !store.folders.isEmpty {
-                    Label("\(store.folders.count) folder\(store.folders.count == 1 ? "" : "s")", systemImage: "folder.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.white.opacity(0.5))
-                        .padding(.top, 2)
-                }
-            }
-            Spacer()
-            HStack(spacing: 10) {
-                if !store.folders.isEmpty {
-                    circleButton("arrow.clockwise") { store.rescan() }
-                }
-                circleButton(omdb.hasKey ? "key.fill" : "key") { showKey = true }
-                circleButton("folder.badge.plus") { requestAdd() }
-            }
-            .padding(.top, 6)
-        }
-    }
-
-    private func circleButton(_ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(width: 38, height: 38)
-                .background(Circle().fill(Color.white.opacity(0.12)))
-        }
-        .buttonStyle(.plain)
-    }
-
     @ViewBuilder
     private var content: some View {
         if store.folders.isEmpty {
-            emptyState(symbol: "film.fill", text: "No movies yet.\nAdd one folder per movie.",
-                       button: "Add Folders") { requestAdd() }
+            MediaEmptyState(symbol: "film.fill", text: "No movies yet.\nAdd one folder per movie.",
+                            button: "Add Folders") { requestAdd() }
         } else if store.isScanning && store.movies.isEmpty {
-            VStack { Spacer(); ProgressView().tint(.white); Spacer() }
-                .frame(maxWidth: .infinity)
+            ScrollView {
+                MediaSkeletonGrid()
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+            }
+            .scrollDisabled(true)
         } else if store.movies.isEmpty {
-            emptyState(symbol: "film", text: "No videos found in the selected folders",
-                       button: "Add More Folders") { requestAdd() }
+            MediaEmptyState(symbol: "film", text: "No videos found in the selected folders",
+                            button: "Add More Folders") { requestAdd() }
         } else {
             ScrollView {
-                LazyVStack(spacing: 12) {
-                    ForEach(store.movies) { movie in
-                        movieRow(movie)
+                VStack(alignment: .leading, spacing: 22) {
+                    MediaControlsBar(query: $query, sortKey: "library.sort.movie", placeholder: "Search movies")
+
+                    if trimmedQuery.isEmpty && !continueMovies.isEmpty {
+                        continueSection
+                    }
+
+                    if visibleMovies.isEmpty {
+                        Text("No movies match “\(trimmedQuery)”")
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.5))
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else {
+                        collection
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 24)
-                .padding(.bottom, 24)
+                .padding(.top, 18)
+                // Reserve room for the floating tab bar.
+                .padding(.bottom, 24 + bottomInset)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable { store.rescan() }
+        }
+    }
+
+    // MARK: Continue watching
+
+    private var continueSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MediaSectionTitle(text: "Continue Watching")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(continueMovies) { movie in
+                        let info = omdb.info(for: movie.omdbKey)
+                        ContinueWatchingCard(
+                            posterURL: info?.posterURL,
+                            title: info?.title ?? movie.title,
+                            subtitle: "\(Int(progress.progress(for: movie.url) * 100))% watched",
+                            progress: progress.progress(for: movie.url),
+                            symbol: "film.fill"
+                        ) { play(movie) }
+                        .task(id: omdb.generation) {
+                            await omdb.load(key: movie.omdbKey, title: movie.title, year: movie.year, isSeries: false)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.horizontal, -20)
+        }
+    }
+
+    // MARK: Collection
+
+    @ViewBuilder
+    private var collection: some View {
+        if layout == .grid {
+            LazyVGrid(columns: columns, spacing: 18) {
+                ForEach(visibleMovies) { movieCard($0) }
+            }
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(visibleMovies) { movieRow($0) }
+            }
+        }
+    }
+
+    private func menuItems(for movie: Movie) -> some View {
+        let p = progress.progress(for: movie.url)
+        let watched = progress.isWatched(movie.url)
+        return Group {
+            Button { play(movie) } label: {
+                Label(p > 0 ? "Resume" : "Play", systemImage: "play.fill")
+            }
+            if p > 0 {
+                Button { play(movie, fromStart: true) } label: {
+                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                }
+            }
+            Button { infoMovie = movie } label: { Label("Info", systemImage: "info.circle") }
+            Button {
+                if watched { progress.setWatched([movie.url], false) } else { progress.markWatched(movie.url) }
+            } label: {
+                Label(watched ? "Mark as Unwatched" : "Mark as Watched",
+                      systemImage: watched ? "eye.slash" : "eye")
+            }
+            Button(role: .destructive) { store.remove(movie.id) } label: {
+                Label("Remove from Library", systemImage: "trash")
+            }
+        }
+    }
+
+    private func movieCard(_ movie: Movie) -> some View {
+        let info = omdb.info(for: movie.omdbKey)
+        let p = progress.progress(for: movie.url)
+        let watched = progress.isWatched(movie.url)
+        let year = info?.yearText ?? movie.year.map(String.init)
+
+        return Button { infoMovie = movie } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                MediaPoster(urlString: info?.posterURL, symbol: "film.fill")
+                    .overlay(alignment: .topLeading) {
+                        if let r = info?.ratingText { MediaRatingBadge(text: r).padding(6) }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if watched && p == 0 { MediaWatchedBadge().padding(6) }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if p > 0 { MediaProgressBar(value: p).padding(8) }
+                    }
+
+                Text(info?.title ?? movie.title)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let year {
+                    Text(year).font(.caption2).foregroundColor(.white.opacity(0.45))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(MediaPressStyle())
+        .contextMenu { menuItems(for: movie) }
+        .task(id: omdb.generation) {
+            await omdb.load(key: movie.omdbKey, title: movie.title, year: movie.year, isSeries: false)
         }
     }
 
     private func movieRow(_ movie: Movie) -> some View {
         let info = omdb.info(for: movie.omdbKey)
+        let p = progress.progress(for: movie.url)
+        let watched = progress.isWatched(movie.url)
         let sub = [movie.detail, info?.ratingText.map { "★ \($0)" }]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+
         return HStack(spacing: 10) {
             Button { play(movie) } label: {
                 HStack(spacing: 14) {
@@ -268,11 +446,18 @@ struct MoviesView: View {
                                 .foregroundColor(.white.opacity(0.4))
                                 .lineLimit(1)
                         }
+                        if p > 0 {
+                            MediaProgressBar(value: p).padding(.top, 2)
+                        }
                     }
-                    Spacer()
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.6))
+                    Spacer(minLength: 4)
+                    if watched && p == 0 {
+                        MediaWatchedBadge()
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(MediaStyle.accent)
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -287,52 +472,11 @@ struct MoviesView: View {
             .buttonStyle(.plain)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.06)))
-        .contextMenu {
-            Button { infoMovie = movie } label: { Label("Info", systemImage: "info.circle") }
-            Button(role: .destructive) { store.remove(movie.id) } label: {
-                Label("Remove from Library", systemImage: "trash")
-            }
-        }
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(MediaStyle.card))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(MediaStyle.stroke, lineWidth: 0.5))
+        .contextMenu { menuItems(for: movie) }
         .task(id: omdb.generation) {
             await omdb.load(key: movie.omdbKey, title: movie.title, year: movie.year, isSeries: false)
         }
-    }
-
-    private func emptyState(symbol: String, text: String, button: String, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 14) {
-            Spacer()
-            iconTile(side: 64, symbol: symbol)
-            Text(text)
-                .font(.subheadline)
-                .foregroundColor(.white.opacity(0.5))
-                .multilineTextAlignment(.center)
-            Button(action: action) {
-                Text(button)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(Capsule().fill(Color.blue))
-            }
-            .buttonStyle(.plain)
-            Spacer()
-            Spacer()
-        }
-        .padding(.horizontal, 30)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func iconTile(side: CGFloat, symbol: String = "film.fill") -> some View {
-        RoundedRectangle(cornerRadius: side * 0.28, style: .continuous)
-            .fill(Color(red: 0.09, green: 0.16, blue: 0.30))
-            .frame(width: side, height: side)
-            .overlay(
-                Image(systemName: symbol)
-                    .font(.system(size: side * 0.42, weight: .semibold))
-                    .foregroundStyle(
-                        LinearGradient(colors: AppHeaderTheme.eyebrowGradient, startPoint: .top, endPoint: .bottom)
-                    )
-            )
     }
 }

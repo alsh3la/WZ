@@ -61,76 +61,45 @@ struct OMDBInfoCard: View {
     var onEditSource: (() -> Void)? = nil
 
     @ObservedObject private var omdb = OMDBStore.shared
+    @State private var plotExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 16) {
                 PosterView(urlString: info?.posterURL, width: 118, height: 174, symbol: symbol)
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 8)
                 VStack(alignment: .leading, spacing: 10) {
                     chips
                     if let r = info?.ratingText {
-                        HStack(spacing: 6) {
-                            Image(systemName: "star.fill").foregroundColor(.yellow)
-                            Text(r).font(.system(size: 20, weight: .bold, design: .rounded)).foregroundColor(.white)
-                            Text("/ 10").font(.caption).foregroundColor(.white.opacity(0.45))
-                        }
-                        if let v = info?.votesText {
-                            Text("\(v) votes on IMDb").font(.caption).foregroundColor(.white.opacity(0.45))
-                        }
-                    }
-                    if let g = info?.genreText {
-                        Text(g).font(.subheadline).foregroundColor(.white.opacity(0.7))
-                    }
-                    HStack(spacing: 8) {
-                        if let url = info?.imdbURL {
-                            Link(destination: url) {
-                                Label("IMDb", systemImage: "arrow.up.right.square")
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "star.fill").foregroundColor(.yellow)
+                                Text(r).font(.system(size: 22, weight: .bold, design: .rounded)).foregroundColor(.white)
+                                Text("/ 10").font(.caption).foregroundColor(.white.opacity(0.45))
+                            }
+                            if let v = info?.votesText {
+                                Text("\(v) votes on IMDb").font(.caption).foregroundColor(.white.opacity(0.45))
                             }
                         }
-                        if let onEditSource {
-                            Button(action: onEditSource) {
-                                Label("Source", systemImage: "pencil")
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(Capsule().fill(Color.white.opacity(0.12)))
-                            }.buttonStyle(.plain)
-                        }
                     }
+                    actions
                 }
                 Spacer(minLength: 0)
             }
+
+            genres
 
             if info == nil {
                 statusBox
             }
 
-            if let plot = info?.plotText {
-                Text(plot)
-                    .font(.system(size: 15))
-                    .foregroundColor(.white.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            plot
 
-            if let info {
-                VStack(spacing: 0) {
-                    fact("Director", info.directorText)
-                    fact("Cast", info.actorsText)
-                    fact("Writer", info.writerText)
-                    fact("Seasons", info.seasonsText)
-                    fact("Released", info.released.flatMap { $0 == "N/A" ? nil : $0 })
-                    fact("Language", info.languageText)
-                    fact("Country", info.countryText)
-                    fact("Awards", info.awardsText)
-                }
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
-            }
+            facts
         }
     }
+
+    // MARK: Pieces
 
     private var chips: some View {
         let values = [info?.ratedText, info?.yearText, info?.runtimeText].compactMap { $0 }
@@ -138,10 +107,109 @@ struct OMDBInfoCard: View {
             ForEach(values, id: \.self) { v in
                 Text(v)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.85))
+                    .foregroundColor(.white.opacity(0.9))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Capsule().fill(Color.white.opacity(0.12)))
             }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            if let url = info?.imdbURL {
+                Link(destination: url) {
+                    Label("IMDb", systemImage: "arrow.up.right.square")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+            }
+            if let onEditSource {
+                Button(action: onEditSource) {
+                    Label("Source", systemImage: "pencil")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var genres: some View {
+        let list = (info?.genreText ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if !list.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(list, id: \.self) { g in
+                        Text(g)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(MediaStyle.soft)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Capsule().fill(MediaStyle.accent.opacity(0.18)))
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var plot: some View {
+        if let plot = info?.plotText {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(plot)
+                    .font(.system(size: 15))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(plotExpanded ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                if plot.count > 180 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { plotExpanded.toggle() }
+                    } label: {
+                        Text(plotExpanded ? "Less" : "More")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(MediaStyle.soft)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var facts: some View {
+        let released: String? = info?.released.flatMap { $0 == "N/A" ? nil : $0 }
+        let pairs: [(String, String?)] = [
+            ("Director", info?.directorText),
+            ("Cast", info?.actorsText),
+            ("Writer", info?.writerText),
+            ("Seasons", info?.seasonsText),
+            ("Released", released),
+            ("Language", info?.languageText),
+            ("Country", info?.countryText),
+            ("Awards", info?.awardsText)
+        ]
+        let rows: [(String, String)] = pairs.compactMap { pair in
+            pair.1.map { (pair.0, $0) }
+        }
+
+        if !rows.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    fact(row.0, row.1)
+                    if index < rows.count - 1 {
+                        Color.white.opacity(0.06).frame(height: 0.5).padding(.leading, 14)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(MediaStyle.card))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(MediaStyle.stroke, lineWidth: 0.5))
         }
     }
 
@@ -156,8 +224,9 @@ struct OMDBInfoCard: View {
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .foregroundColor(.white)
                         .padding(.horizontal, 16).padding(.vertical, 8)
-                        .background(Capsule().fill(Color.blue))
-                }.buttonStyle(.plain)
+                        .background(Capsule().fill(MediaStyle.accent))
+                }
+                .buttonStyle(.plain)
             }
         } else if isMissing {
             Text("No OMDB match for \"\(title)\". Use Source to search for the right title or enter an IMDb ID.")
@@ -172,19 +241,16 @@ struct OMDBInfoCard: View {
         }
     }
 
-    @ViewBuilder
-    private func fact(_ label: String, _ value: String?) -> some View {
-        if let value {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.5)
-                    .foregroundColor(.white.opacity(0.4))
-                Text(value).font(.system(size: 14)).foregroundColor(.white.opacity(0.9))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 10)
+    private func fact(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label.uppercased())
+                .font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.5)
+                .foregroundColor(.white.opacity(0.4))
+            Text(value).font(.system(size: 14)).foregroundColor(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 }
 
@@ -195,58 +261,94 @@ struct MovieDetailSheet: View {
     let onPlay: () -> Void
 
     @ObservedObject private var omdb = OMDBStore.shared
+    @ObservedObject private var progress = PlaybackProgressStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var showKey = false
     @State private var showSource = false
 
+    private var info: OMDBInfo? { omdb.info(for: movie.omdbKey) }
+
+    private func playAndDismiss(fromStart: Bool = false) {
+        if fromStart { progress.resetProgress(movie.url) }
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onPlay() }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        AppHeaderTheme.eyebrowText("FILM")
-                        Text(omdb.info(for: movie.omdbKey)?.title ?? movie.title)
-                            .font(AppHeaderTheme.largeTitleFont)
-                            .minimumScaleFactor(0.6)
-                            .foregroundColor(.white)
+        let p = progress.progress(for: movie.url)
+        let watched = progress.isWatched(movie.url)
+
+        return ZStack(alignment: .top) {
+            AppHeaderTheme.backgroundView()
+            MediaBackdrop(urlString: info?.posterURL)
+                .ignoresSafeArea(edges: .top)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            AppHeaderTheme.eyebrowText("FILM")
+                            Text(info?.title ?? movie.title)
+                                .font(AppHeaderTheme.largeTitleFont)
+                                .minimumScaleFactor(0.6)
+                                .foregroundColor(.white)
+                        }
+                        Spacer()
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(Color.white.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color.white.opacity(0.12)))
-                    }.buttonStyle(.plain)
+
+                    Button { playAndDismiss() } label: {
+                        VStack(spacing: 8) {
+                            Label(p > 0 ? "Resume" : (watched ? "Watch Again" : "Play"), systemImage: "play.fill")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                            if p > 0 {
+                                MediaProgressBar(value: p, height: 3)
+                                    .padding(.horizontal, 6)
+                            }
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(LinearGradient(colors: [MediaStyle.accent, MediaStyle.accent.opacity(0.7)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                        )
+                    }
+                    .buttonStyle(MediaPressStyle())
+
+                    HStack(spacing: 10) {
+                        if p > 0 {
+                            secondaryButton("Start Over", "arrow.counterclockwise") { playAndDismiss(fromStart: true) }
+                        }
+                        secondaryButton(watched ? "Unwatched" : "Watched", watched ? "eye.slash" : "eye") {
+                            if watched { progress.setWatched([movie.url], false) } else { progress.markWatched(movie.url) }
+                        }
+                    }
+
+                    OMDBInfoCard(title: movie.title,
+                                 info: info,
+                                 symbol: "film.fill",
+                                 isMissing: omdb.missing.contains(movie.omdbKey),
+                                 onSetupKey: { showKey = true },
+                                 onEditSource: { showSource = true })
+
+                    if !movie.detail.isEmpty {
+                        Text("File · \(movie.detail)")
+                            .font(.caption).foregroundColor(.white.opacity(0.4))
+                    }
                 }
-
-                Button {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onPlay() }
-                } label: {
-                    Label("Play", systemImage: "play.fill")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundColor(.black)
-                        .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white))
-                }.buttonStyle(.plain)
-
-                OMDBInfoCard(title: movie.title,
-                             info: omdb.info(for: movie.omdbKey),
-                             symbol: "film.fill",
-                             isMissing: omdb.missing.contains(movie.omdbKey),
-                             onSetupKey: { showKey = true },
-                             onEditSource: { showSource = true })
-
-                if !movie.detail.isEmpty {
-                    Text("File · \(movie.detail)")
-                        .font(.caption).foregroundColor(.white.opacity(0.4))
-                }
+                .padding(20)
+                .padding(.top, 8)
             }
-            .padding(20)
-            .padding(.top, 8)
         }
-        .background { AppHeaderTheme.backgroundView() }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showKey) { OMDBKeySheet() }
         .sheet(isPresented: $showSource) {
@@ -255,6 +357,18 @@ struct MovieDetailSheet: View {
         .task(id: omdb.generation) {
             await omdb.load(key: movie.omdbKey, title: movie.title, year: movie.year, isSeries: false)
         }
+    }
+
+    private func secondaryButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.1)))
+        }
+        .buttonStyle(MediaPressStyle())
     }
 }
 
@@ -321,7 +435,7 @@ struct OMDBSourceSheet: View {
                                 }
                                 Spacer()
                                 if omdb.overrides[key] == hit.imdbID {
-                                    Image(systemName: "checkmark.circle.fill").foregroundColor(.blue)
+                                    Image(systemName: "checkmark.circle.fill").foregroundColor(MediaStyle.accent)
                                 }
                             }
                         }

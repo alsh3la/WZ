@@ -16,7 +16,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "CBE624AA1D80DA0E6742D588"
                BuildableName = "Grim.app"
-               BlueprintName = "Wz"
+               BlueprintName = "Grim"
                ReferencedContainer = "container:Grim.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -32,7 +32,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CBE624AA1D80DA0E6742D588"
             BuildableName = "Grim.app"
-            BlueprintName = "Wz"
+            BlueprintName = "Grim"
             ReferencedContainer = "container:Grim.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
@@ -55,7 +55,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CBE624AA1D80DA0E6742D588"
             BuildableName = "Grim.app"
-            BlueprintName = "Wz"
+            BlueprintName = "Grim"
             ReferencedContainer = "container:Grim.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -72,7 +72,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CBE624AA1D80DA0E6742D588"
             BuildableName = "Grim.app"
-            BlueprintName = "Wz"
+            BlueprintName = "Grim"
             ReferencedContainer = "container:Grim.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

@@ -37,6 +37,15 @@ final class BrowserViewModel: ObservableObject {
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
 
+    /// A saved login exists for this site and the page shows a password field
+    /// (drives the "Autofill Password" pill).
+    @Published var autofillAvailable: Bool = false
+    /// Several saved logins match: the person picks one.
+    @Published var autofillChoices: [PasswordEntry] = []
+    /// Which login screen is showing: `.username` only for saved two-step logins.
+    @Published var autofillStep: PasswordAutofill.Step = .password
+    private var autofillRecheckTask: Task<Void, Never>?
+
     weak var webView: WKWebView?
     let engine: MultipartDownloadEngine
 
@@ -52,6 +61,22 @@ final class BrowserViewModel: ObservableObject {
     private var activeTabIndex: Int? {
         tabs.firstIndex(where: { $0.id == activeTabID })
     }
+
+    /// Whether the active tab is private. Drives which data store the web view uses.
+    var activeTabIsIncognito: Bool {
+        activeTabIndex.map { tabs[$0].isIncognito } ?? false
+    }
+
+    /// Mode of the live web view (set by `WebView.makeUIView`). Differs from
+    /// `activeTabIsIncognito` only while a rebuild is pending.
+    var webViewIsIncognito = false
+
+    /// One in-memory store shared by all private tabs (like Safari's private
+    /// session). Replaced with a fresh one when the last private tab closes,
+    /// which discards its cookies, cache and storage.
+    private(set) var incognitoDataStore: WKWebsiteDataStore = .nonPersistent()
+
+    private var faviconCache: [String: UIImage] = [:]
 
     init(engine: MultipartDownloadEngine, startURL: String = "https://Google.com") {
         self.engine = engine
@@ -175,8 +200,8 @@ final class BrowserViewModel: ObservableObject {
         tabs[idx].url = currentURL
     }
 
-    func newTab(startURL: String = "https://Google.com") {
-        let tab = BrowserTab(addressText: startURL)
+    func newTab(startURL: String = "https://Google.com", incognito: Bool = false) {
+        let tab = BrowserTab(addressText: startURL, isIncognito: incognito)
         tabs.append(tab)
         switchTo(tab.id)
     }
@@ -184,7 +209,13 @@ final class BrowserViewModel: ObservableObject {
     func closeTab(_ id: BrowserTab.ID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         let wasActive: Bool = (activeTabID == id)
+        let wasIncognito: Bool = tabs[idx].isIncognito
         tabs.remove(at: idx)
+
+        // Last private tab gone → drop the private session entirely.
+        if wasIncognito, !tabs.contains(where: { $0.isIncognito }) {
+            incognitoDataStore = .nonPersistent()
+        }
 
         if tabs.isEmpty {
             newTab()
@@ -196,14 +227,29 @@ final class BrowserViewModel: ObservableObject {
         }
     }
 
+    func closeAllIncognitoTabs() {
+        for id in tabs.filter({ $0.isIncognito }).map(\.id) { closeTab(id) }
+    }
+
     func switchTo(_ id: BrowserTab.ID) {
         guard id != activeTabID || webView == nil else { return }
         saveActiveTabState()
+        captureActiveSnapshot()   // grab the page we're leaving
+        autofillAvailable = false
+        autofillChoices = []
         activeTabID = id
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
 
         addressText = tab.addressText
         currentURL = tab.url
+
+        // A web view's data store is fixed at creation, so crossing between
+        // normal and private means rebuilding it. `WebView` is keyed on the
+        // mode (see BrowserDownloadView) and loads this tab's URL itself.
+        if webViewIsIncognito != tab.isIncognito {
+            webView = nil
+            return
+        }
 
         if let webView = webView {
             if let url = tab.url {
@@ -211,6 +257,169 @@ final class BrowserViewModel: ObservableObject {
             } else {
                 submitAddress()
             }
+        }
+    }
+
+    // MARK: Snapshot & favicon
+
+    /// Renders the active tab's visible page into a small in-memory thumbnail.
+    func captureActiveSnapshot() {
+        guard let webView = webView, let id = activeTabID, webView.url != nil else { return }
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = 320   // points; keeps each thumbnail small
+        webView.takeSnapshot(with: config) { [weak self] image, _ in
+            guard let self, let image else { return }
+            DispatchQueue.main.async {
+                guard let idx = self.tabs.firstIndex(where: { $0.id == id }) else { return }
+                self.tabs[idx].snapshot = image
+            }
+        }
+    }
+
+    /// Called when a page finishes loading: refresh the tab's thumbnail and icon.
+    func pageDidFinish(_ webView: WKWebView) {
+        guard let id = activeTabID else { return }
+        // Give late-painting pages a moment before snapshotting.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.activeTabID == id else { return }
+            self.captureActiveSnapshot()
+        }
+        refreshFavicon(for: id, webView: webView)
+        Task { @MainActor [weak self] in self?.refreshAutofill(webView) }
+    }
+
+    // MARK: Password autofill (PasswordManager.swift)
+
+    /// Shows the Autofill pill when a saved login matches this site and the
+    /// page has a password field. Reads no passwords: that needs an unlock.
+    @MainActor
+    func refreshAutofill(_ webView: WKWebView) {
+        guard PasswordAutofill.isFillable(webView.url),
+              let host = webView.url?.host else {
+            autofillAvailable = false
+            return
+        }
+        let matches = PasswordAutofill.entries(forHost: host)
+        guard !matches.isEmpty else {
+            autofillAvailable = false
+            return
+        }
+        let wantsUsernameStep = matches.contains { $0.twoStepLogin }
+        PasswordAutofill.detectStep(webView, wantsUsernameStep: wantsUsernameStep) { [weak self] step in
+            guard let self else { return }
+            if let step {
+                self.autofillStep = step
+                self.autofillAvailable = true
+            } else {
+                self.autofillAvailable = false
+            }
+        }
+    }
+
+    /// Two-step sites swap in the password screen without a page load, so after the
+    /// username is filled the page is checked again a few times for the next screen.
+    @MainActor
+    private func scheduleAutofillRechecks() {
+        autofillRecheckTask?.cancel()
+        autofillRecheckTask = Task { @MainActor [weak self] in
+            for seconds in [1.5, 3.0, 5.0, 8.0, 12.0] {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard !Task.isCancelled, let self, let webView = self.webView else { return }
+                self.refreshAutofill(webView)
+            }
+        }
+    }
+
+    /// Pill tapped: unlock with Face ID / passcode, then fill (or let the person choose).
+    @MainActor
+    func beginAutofill() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        PasswordAutofill.authenticate { [weak self] success in
+            guard success, let self else { return }
+            self.finishAutofill()
+        }
+    }
+
+    @MainActor
+    private func finishAutofill() {
+        guard PasswordAutofill.isFillable(webView?.url),
+              let host = webView?.url?.host else { return }
+        var matches = PasswordAutofill.entries(forHost: host)
+        // The username screen only applies to logins marked as two-step.
+        if autofillStep == .username { matches = matches.filter { $0.twoStepLogin } }
+        switch matches.count {
+        case 0:  autofillAvailable = false
+        case 1:  fillLogin(matches[0])
+        default: autofillChoices = matches
+        }
+    }
+
+    @MainActor
+    func fillLogin(_ entry: PasswordEntry) {
+        autofillChoices = []
+        guard let webView else { return }
+        PasswordAutofill.fill(entry, in: webView, step: autofillStep)
+        if autofillStep == .username { scheduleAutofillRechecks() }
+    }
+
+    private func refreshFavicon(for id: BrowserTab.ID, webView: WKWebView) {
+        guard let pageURL = webView.url, let host = pageURL.host else { return }
+        let incognito = webViewIsIncognito
+
+        if !incognito, let cached = faviconCache[host] {
+            setFavicon(cached, for: id, host: host)
+            return
+        }
+
+        // Prefer apple-touch-icon / the largest declared icon; fall back to /favicon.ico.
+        let js = """
+        (function() {
+          var best = null, bestScore = -1;
+          document.querySelectorAll('link[rel~="icon"], link[rel^="apple-touch-icon"]').forEach(function(l) {
+            if (!l.href) return;
+            var s = parseInt((l.getAttribute('sizes') || '').split('x')[0]) || 16;
+            if ((l.getAttribute('rel') || '').indexOf('apple-touch-icon') === 0) s = Math.max(s, 180);
+            if (s > bestScore) { bestScore = s; best = l.href; }
+          });
+          return best;
+        })();
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let self else { return }
+            var iconURL: URL?
+            if let str = result as? String { iconURL = URL(string: str) }
+            if iconURL == nil, let scheme = pageURL.scheme {
+                iconURL = URL(string: "\(scheme)://\(host)/favicon.ico")
+            }
+            guard let iconURL else { return }
+
+            Task {
+                // Private tabs fetch with an ephemeral session: nothing cached or stored.
+                let session = incognito ? URLSession(configuration: .ephemeral) : URLSession.shared
+                var request = URLRequest(url: iconURL)
+                request.timeoutInterval = 10
+                guard let (data, response) = try? await session.data(for: request),
+                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      let image = UIImage(data: data) else { return }
+                let small = Self.downscale(image, to: 32)
+                await MainActor.run {
+                    if !incognito { self.faviconCache[host] = small }
+                    self.setFavicon(small, for: id, host: host)
+                }
+            }
+        }
+    }
+
+    private func setFavicon(_ image: UIImage, for id: BrowserTab.ID, host: String) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }),
+              tabs[idx].url?.host == host || tabs[idx].url == nil else { return }
+        tabs[idx].favicon = image
+    }
+
+    private static func downscale(_ image: UIImage, to side: CGFloat) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
         }
     }
 
@@ -254,6 +463,13 @@ final class BrowserViewModel: ObservableObject {
             return
         }
 
+        // Private tabs: never copy their cookies into the app-wide shared jar.
+        if webViewIsIncognito {
+            engine.enqueue(url: url, suggestedFilename: suggestedFilename)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            return
+        }
+
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             for cookie in cookies {
                 HTTPCookieStorage.shared.setCookie(cookie)
@@ -274,6 +490,9 @@ struct WebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let incognito = viewModel.activeTabIsIncognito
+        if incognito { config.websiteDataStore = viewModel.incognitoDataStore }
+        viewModel.webViewIsIncognito = incognito
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -289,7 +508,7 @@ struct WebView: UIViewRepresentable {
 
         viewModel.webView = webView
 
-        let initialText: String = viewModel.addressText
+        let initialText: String = viewModel.currentURL?.absoluteString ?? viewModel.addressText
         let normalized: String = initialText.contains("://") ? initialText : "https://\(initialText)"
         Task { @MainActor in
             await AdBlocker.apply(to: webView.configuration.userContentController,
@@ -304,6 +523,12 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    /// The web view is now rebuilt when switching between normal and private
+    /// tabs, so its KVO observer must be removed before it deallocates.
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.removeObserver(coordinator, forKeyPath: #keyPath(WKWebView.estimatedProgress))
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(viewModel: viewModel)
@@ -345,6 +570,7 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             viewModel.isLoading = true
+            viewModel.autofillAvailable = false
             pageCommitted = false
         }
 
@@ -383,7 +609,11 @@ struct WebView: UIViewRepresentable {
             viewModel.canGoBack = webView.canGoBack
             viewModel.canGoForward = webView.canGoForward
             viewModel.saveActiveTabState()
-            BrowserSettingsStore.shared.recordVisit(url: webView.url, title: webView.title)
+            // Private tabs leave no history.
+            if !viewModel.activeTabIsIncognito {
+                BrowserSettingsStore.shared.recordVisit(url: webView.url, title: webView.title)
+            }
+            viewModel.pageDidFinish(webView)
         }
 
         func webView(
@@ -596,11 +826,20 @@ struct BrowserDownloadView: View {
                 }
 
                 WebView(viewModel: browserVM)
+                    .id(browserVM.activeTabIsIncognito)   // new web view per mode (data store is fixed at creation)
                     .overlay {
                         if !settings.hideInspector {
                             FloatingInspectorButton { browserVM.toggleInspector() }
                         }
                     }
+                    .overlay(alignment: .top) {
+                        if browserVM.autofillAvailable {
+                            autofillPill
+                                .padding(.top, 10)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: browserVM.autofillAvailable)
 
                 queueDrawer
             }
@@ -615,6 +854,41 @@ struct BrowserDownloadView: View {
         .sheet(isPresented: $showSettings) {
             BrowserSettingsView(viewModel: browserVM, isPresented: $showSettings)
         }
+        .confirmationDialog(
+            "Choose a login",
+            isPresented: Binding(
+                get: { !browserVM.autofillChoices.isEmpty },
+                set: { if !$0 { browserVM.autofillChoices = [] } }
+            ),
+            titleVisibility: .visible
+        ) {
+            ForEach(browserVM.autofillChoices) { entry in
+                Button(entry.username.isEmpty ? entry.title : entry.username) {
+                    browserVM.fillLogin(entry)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    /// Floating "Autofill Password" button, shown when a saved login matches this site.
+    private var autofillPill: some View {
+        Button { browserVM.beginAutofill() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: browserVM.autofillStep == .username ? "person.fill" : "key.fill")
+                    .font(.system(size: 12, weight: .bold))
+                Text(browserVM.autofillStep == .username ? "Autofill Username" : "Autofill Password")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(BrowserDesign.signatureGradient)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
     }
 
     private func exit() {

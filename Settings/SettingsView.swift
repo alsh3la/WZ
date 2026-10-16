@@ -15,12 +15,17 @@ struct SettingsView: View {
     @State private var backgroundPickerItem: PhotosPickerItem?
     @State private var nameDraft: String = ""
     @ObservedObject private var sync = DriveSyncEngine.shared
+    /// Read by the File Manager (FileManager.swift) through the same key.
+    @AppStorage("settings.showBackgroundOnFileManager") private var showBackgroundOnFileManager = true
+    @ObservedObject private var accentManager = AccentThemeManager.shared
+    private let titleBar = TitleBarSettings.shared  // Title Bar customiser (TitleBarCustomiserView.swift)
 
     var body: some View {
         scrollContent
             .menuScreenBackground(image: nil)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .modifier(PickerChangeHandlers(
                 profilePickerItem: $profilePickerItem,
                 backgroundPickerItem: $backgroundPickerItem,
@@ -34,18 +39,22 @@ struct SettingsView: View {
     }
 
     private var scrollContent: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
                 header
                 profileSection
                 backgroundSection
+                interfaceSection
+                accentSection
                 transferSection
                 driveSyncSection
+                versionFooter
             }
             .padding(.horizontal, tokens.spacing.horizontalPadding)
             .padding(.top, 12)
             .padding(.bottom, 24)
         }
+        .scrollIndicators(.hidden)
     }
 
     // MARK: Header
@@ -254,6 +263,15 @@ struct SettingsView: View {
                                 .foregroundColor(tokens.colors.textPrimary)
                         }
                         .tint(tokens.colors.accent)
+
+                        Divider().background(tokens.colors.divider)
+
+                        Toggle(isOn: $showBackgroundOnFileManager) {
+                            Text("Show on File Manager")
+                                .font(tokens.typography.subtitle)
+                                .foregroundColor(tokens.colors.textPrimary)
+                        }
+                        .tint(tokens.colors.accent)
                     }
                 }
                 .padding(tokens.spacing.cardPadding)
@@ -287,6 +305,42 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous))
+    }
+
+    // MARK: Interface Section
+
+    private var interfaceSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Interface").menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                NavigationLink {
+                    TitleBarCustomiserView()
+                } label: {
+                    SettingsRow(icon: "rectangle.topthird.inset.filled", title: "Title Bar & Layout",
+                                subtitle: titleBar.config.style.title)
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+        }
+    }
+
+    // MARK: Accent Theme Section
+
+    private var accentSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Theme").menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                NavigationLink {
+                    AccentThemeView()
+                } label: {
+                    SettingsRow(icon: "paintpalette.fill", title: "Accent Theme",
+                                subtitle: accentManager.current.name)
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+        }
     }
 
     // MARK: Import & Export Section
@@ -327,6 +381,35 @@ struct SettingsView: View {
                 .buttonStyle(PressableRowStyle())
             }
         }
+    }
+
+    // MARK: App Version
+
+    /// Reads the version and build number from the app's Info.plist.
+    private var appVersionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = info?["CFBundleVersion"] as? String ?? "—"
+        return "Version \(version) (\(build))"
+    }
+
+    private var appDisplayName: String {
+        let info = Bundle.main.infoDictionary
+        return (info?["CFBundleDisplayName"] as? String)
+            ?? (info?["CFBundleName"] as? String)
+            ?? "App"
+    }
+
+    private var versionFooter: some View {
+        VStack(spacing: 3) {
+            Text(appDisplayName)
+                .font(tokens.typography.subtitle.weight(.semibold))
+            Text(appVersionText)
+                .font(tokens.typography.subtitle)
+        }
+        .foregroundColor(tokens.colors.textSecondary)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 8)
     }
 
     // MARK: Helpers

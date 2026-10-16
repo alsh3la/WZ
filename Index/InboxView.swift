@@ -320,6 +320,22 @@ final class InboxStore: ObservableObject {
         save()
     }
 
+    /// Removes every RSS article that came from a feed (and its cached bodies).
+    /// Older items saved before `feedID` existed are matched by subtitle.
+    func removeRSSItems(feedID: UUID, feedTitle: String) {
+        let doomed = items.filter { item in
+            guard item.kind == .rss else { return false }
+            if let id = item.feedID { return id == feedID }
+            return !feedTitle.isEmpty
+                && (item.subtitle == feedTitle || item.subtitle.hasPrefix(feedTitle + " · "))
+        }
+        guard !doomed.isEmpty else { return }
+        doomed.forEach { RSSArticleStore.delete(id: $0.id) }
+        let ids = Set(doomed.map(\.id))
+        items.removeAll { ids.contains($0.id) }
+        save()
+    }
+
     /// General-purpose internal notification (background task result, small heads-up, etc.)
     func addNotification(title: String, message: String) {
         insert(InboxItem(kind: .notification, title: title, subtitle: message))
@@ -633,15 +649,13 @@ final class InboxStore: ObservableObject {
         save()
     }
 
-    /// "Clear Inbox" only empties the list — it never deletes files from disk.
-    /// RSS articles are kept: they're their own feed-backed list (managed per
-    /// feed / swipe-to-delete), not inbox clutter. Cleared file paths are
-    /// remembered so the folder-scan syncs don't bring the rows back.
+    /// "Clear Inbox" clears notification-type rows only (alerts, updates, meta
+    /// alerts). Anything backed by a file (downloads, imports, LRC exports,
+    /// subtitles, images) and RSS articles are left alone, and no file is ever
+    /// touched on disk.
     func clearAll() {
-        let removable = items.filter { $0.kind != .rss }
-        for path in removable.compactMap(\.filePath) { dismissedPaths.insert(Self.key(path)) }
-        saveDismissed()
-        items.removeAll { $0.kind != .rss }
+        let clearable: Set<InboxItemKind> = [.notification, .update, .metaAlert]
+        items.removeAll { clearable.contains($0.kind) && $0.filePath == nil }
         save()
     }
 
@@ -1069,17 +1083,22 @@ struct InboxView: View {
     @State private var readerItem: InboxItem?
     @State private var showRSSSheet = false
     @ObservedObject private var rss = RSSFeedEngine.shared
+    /// Header icons follow the Accent Theme picked in Settings (AccentTheme.swift).
+    @ObservedObject private var accentManager = AccentThemeManager.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showClearAllAlert = false
     @State private var showFileImporter = false
     @State private var selectedFilter: InboxItemKind?
     /// Only meaningful while `selectedFilter == .rss`; nil = all feeds.
     @State private var selectedFeedID: UUID?
+    /// RSS scope only: show just GitHub `.atom` feeds (releases, commits, tags…).
+    @State private var githubOnly = false
     @State private var unreadOnly = false
     @State private var searchText = ""
     @State private var isSearching = false
     @FocusState private var searchFieldFocused: Bool
     @Namespace private var filterNamespace
+    @Namespace private var feedNamespace
     /// Row display prefs, toggled from the "•••" menu. Persisted so the
     /// choice survives relaunches, same as other lightweight display
     /// settings in the app.
@@ -1098,7 +1117,7 @@ struct InboxView: View {
             let matchesFilter: Bool
             if let selectedFilter {
                 matchesFilter = item.kind == selectedFilter
-                    && (selectedFilter != .rss || selectedFeedID == nil || feedID(for: item) == selectedFeedID)
+                    && (selectedFilter != .rss || matchesRSSScope(item))
             } else {
                 matchesFilter = item.kind != .rss
             }
@@ -1146,14 +1165,56 @@ struct InboxView: View {
         }?.id
     }
 
-    private func rssCount(for id: UUID?) -> Int {
-        store.items.filter { $0.kind == .rss && (id == nil || feedID(for: $0) == id) }.count
+    /// A feed counts as "GitHub" when it's a github.com URL ending in `.atom`
+    /// (e.g. /owner/repo/releases.atom, /commits/main.atom, /tags.atom).
+    private func isGitHubAtom(_ feed: RSSFeed) -> Bool {
+        guard let host = feed.url.host?.lowercased(),
+              host == "github.com" || host.hasSuffix(".github.com") else { return false }
+        return feed.url.path.lowercased().hasSuffix(".atom")
     }
+
+    private var githubFeedIDs: Set<UUID> {
+        Set(rss.feeds.filter(isGitHubAtom).map(\.id))
+    }
+
+    private func isGitHubItem(_ item: InboxItem) -> Bool {
+        guard item.kind == .rss else { return false }
+        if let id = feedID(for: item) { return githubFeedIDs.contains(id) }
+        // Feed no longer resolvable: fall back to the article link itself.
+        return item.linkURL?.host?.lowercased().hasSuffix("github.com") == true
+    }
+
+    private var githubCount: Int {
+        store.items.filter(isGitHubItem).count
+    }
+
+    /// GitHub and regular RSS are two separate worlds: "All Feeds" and the
+    /// per-feed chips only ever show non-GitHub articles, while the GitHub
+    /// chip (and its repo chips) only ever shows GitHub ones.
+    private func matchesRSSScope(_ item: InboxItem) -> Bool {
+        guard githubOnly == isGitHubItem(item) else { return false }
+        return selectedFeedID == nil || feedID(for: item) == selectedFeedID
+    }
+
+    /// Article count for a regular feed, or (id == nil) for all non-GitHub feeds.
+    private func rssCount(for id: UUID?) -> Int {
+        store.items.filter {
+            guard $0.kind == .rss else { return false }
+            if let id { return feedID(for: $0) == id }
+            return !isGitHubItem($0)
+        }.count
+    }
+
+    /// Feeds shown in the regular feed row (GitHub atoms live under their own chip).
+    private var regularFeeds: [RSSFeed] { rss.feeds.filter { !isGitHubAtom($0) } }
+    private var githubFeeds: [RSSFeed] { rss.feeds.filter(isGitHubAtom) }
 
     /// Unread count for whatever scope is on screen (regular inbox vs RSS).
     private var scopeUnreadCount: Int {
         store.items.lazy.filter { item in
-            !item.isRead && (selectedFilter == nil ? item.kind != .rss : item.kind == selectedFilter)
+            guard !item.isRead else { return false }
+            if selectedFilter == nil { return item.kind != .rss }
+            return item.kind == selectedFilter && (selectedFilter != .rss || matchesRSSScope(item))
         }.count
     }
 
@@ -1179,6 +1240,9 @@ struct InboxView: View {
                     }
                     if selectedFilter == .rss {
                         feedBar
+                        if githubOnly {
+                            githubRepoBar
+                        }
                     }
                     if filteredItems.isEmpty {
                         noResultsState
@@ -1238,7 +1302,7 @@ struct InboxView: View {
                 withAnimation(.easeInOut) { store.clearAll() }
             }
         } message: {
-            Text("This only clears the list. Your files stay on disk and are not deleted. RSS articles are kept.")
+            Text("This clears notifications only. Files and RSS articles are not affected.")
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -1254,6 +1318,18 @@ struct InboxView: View {
         .task { await rss.refreshIfDue() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await rss.refreshIfDue() } }
+        }
+        // A deleted feed / emptied RSS scope shouldn't leave the view stuck on it.
+        .onChange(of: rss.feeds) { _, feeds in
+            if let id = selectedFeedID, !feeds.contains(where: { $0.id == id }) { selectedFeedID = nil }
+            if githubOnly, !feeds.contains(where: isGitHubAtom) { githubOnly = false }
+        }
+        .onChange(of: store.items) { _, items in
+            if selectedFilter == .rss, !items.contains(where: { $0.kind == .rss }) {
+                selectedFilter = nil
+                selectedFeedID = nil
+                githubOnly = false
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: selectedFilter)
         .animation(.easeInOut(duration: 0.2), value: selectedFeedID)
@@ -1294,7 +1370,7 @@ struct InboxView: View {
                 } label: {
                     Image(systemName: isSearching ? "xmark" : "magnifyingglass")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(isSearching ? .white : Theme.accent)
+                        .foregroundColor(isSearching ? .white : accentManager.current.accent)
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(Color.white.opacity(isSearching ? 0.12 : 0.06)))
                 }
@@ -1303,13 +1379,13 @@ struct InboxView: View {
                 } label: {
                     Group {
                         if rss.isRefreshing {
-                            ProgressView().scaleEffect(0.7).tint(Theme.accent)
+                            ProgressView().scaleEffect(0.7).tint(accentManager.current.accent)
                         } else {
                             Image(systemName: "dot.radiowaves.left.and.right")
                                 .font(.system(size: 15, weight: .medium))
                         }
                     }
-                    .foregroundColor(Theme.accent)
+                    .foregroundColor(accentManager.current.accent)
                     .frame(width: 32, height: 32)
                     .background(Circle().fill(Color.white.opacity(0.06)))
                 }
@@ -1318,7 +1394,7 @@ struct InboxView: View {
                 } label: {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(Theme.accent)
+                        .foregroundColor(accentManager.current.accent)
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(Color.white.opacity(0.06)))
                 }
@@ -1423,43 +1499,23 @@ struct InboxView: View {
                 }
             }
             .padding(.horizontal, 16)
+            .padding(.vertical, 6)   // room for the selected chip's glow
         }
-        .padding(.bottom, 8)
+        .fadedHorizontalEdges()
+        .padding(.bottom, 2)
     }
 
     /// Standalone toggle chip (not part of the kind-selection group) so it
     /// can be combined with a kind filter — e.g. "Unread" + "Lyrics" at once.
     private var unreadChip: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.2)) { unreadOnly.toggle() }
-            let generator = UIImpactFeedbackGenerator(style: .light)
-            generator.impactOccurred()
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { unreadOnly.toggle() }
+            UISelectionFeedbackGenerator().selectionChanged()
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(unreadOnly ? Color.black.opacity(0.55) : Theme.accent)
-                    .frame(width: 6, height: 6)
-                Text("Unread")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("\(scopeUnreadCount)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(unreadOnly ? .black.opacity(0.5) : .gray)
-            }
-            .foregroundColor(unreadOnly ? .black : .white.opacity(0.85))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                ZStack {
-                    if unreadOnly {
-                        Capsule().fill(Color.white)
-                    } else {
-                        Capsule().fill(Color.white.opacity(0.06))
-                        Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    }
-                }
-            )
+            chipBody(showDot: true, label: "Unread", count: scopeUnreadCount,
+                     isSelected: unreadOnly, matchedID: "unreadBG", namespace: filterNamespace)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InboxChipPressStyle())
     }
 
     // MARK: Feed bar (RSS scope)
@@ -1469,49 +1525,93 @@ struct InboxView: View {
     private var feedBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                feedChip(label: "All Feeds", id: nil, count: rssCount(for: nil))
-                ForEach(rss.feeds) { feed in
+                feedChip(label: "All Feeds", icon: "list.bullet", id: nil, count: rssCount(for: nil))
+                if !githubFeedIDs.isEmpty {
+                    githubChip
+                }
+                ForEach(regularFeeds) { feed in
                     feedChip(
                         label: feed.title.isEmpty ? (feed.url.host ?? "Feed") : feed.title,
+                        icon: nil,
                         id: feed.id,
                         count: rssCount(for: feed.id)
                     )
                 }
             }
             .padding(.horizontal, 16)
+            .padding(.vertical, 4)
         }
-        .padding(.bottom, 8)
+        .fadedHorizontalEdges()
+        .padding(.bottom, 4)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    private func feedChip(label: String, id: UUID?, count: Int) -> some View {
+    /// Third row, only while the GitHub chip is active: narrow GitHub down to
+    /// one repo/feed, or "All Repos".
+    private var githubRepoBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                githubRepoChip(label: "All Repos", id: nil, count: githubCount)
+                ForEach(githubFeeds) { feed in
+                    githubRepoChip(
+                        label: feed.title.isEmpty ? feed.url.path : feed.title,
+                        id: feed.id,
+                        count: store.items.filter { $0.kind == .rss && feedID(for: $0) == feed.id }.count
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+        }
+        .fadedHorizontalEdges()
+        .padding(.bottom, 4)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private func githubRepoChip(label: String, id: UUID?, count: Int) -> some View {
         let isSelected = selectedFeedID == id
         return Button {
-            selectedFeedID = id
-            let generator = UIImpactFeedbackGenerator(style: .light)
-            generator.impactOccurred()
-        } label: {
-            HStack(spacing: 5) {
-                Text(label)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .frame(maxWidth: 170)
-                    .fixedSize(horizontal: true, vertical: false)
-                Text("\(count)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(isSelected ? .orange.opacity(0.7) : .gray)
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                selectedFeedID = id
             }
-            .foregroundColor(isSelected ? .orange : .white.opacity(0.8))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                ZStack {
-                    Capsule().fill(isSelected ? Color.orange.opacity(0.15) : Color.white.opacity(0.06))
-                    Capsule().stroke(isSelected ? Color.orange.opacity(0.4) : Color.white.opacity(0.08), lineWidth: 1)
-                }
-            )
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            chipBody(icon: id == nil ? "list.bullet" : nil, label: label, count: count,
+                     isSelected: isSelected, compact: true,
+                     matchedID: "repoBG", namespace: feedNamespace)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InboxChipPressStyle())
+    }
+
+    private func feedChip(label: String, icon: String?, id: UUID?, count: Int) -> some View {
+        let isSelected = selectedFeedID == id && !githubOnly
+        return Button {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                selectedFeedID = id
+                githubOnly = false
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            chipBody(icon: icon, label: label, count: count, isSelected: isSelected,
+                     compact: true, matchedID: "feedBG", namespace: feedNamespace)
+        }
+        .buttonStyle(InboxChipPressStyle())
+    }
+
+    /// Filters the RSS scope to GitHub `.atom` feeds.
+    private var githubChip: some View {
+        Button {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                selectedFeedID = nil
+                githubOnly.toggle()
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            chipBody(icon: "chevron.left.forwardslash.chevron.right", label: "GitHub",
+                     count: githubCount, isSelected: githubOnly,
+                     compact: true, matchedID: "feedBG", namespace: feedNamespace)
+        }
+        .buttonStyle(InboxChipPressStyle())
     }
 
     private func label(for kind: InboxItemKind) -> String {
@@ -1529,37 +1629,118 @@ struct InboxView: View {
         }
     }
 
+    private func icon(for kind: InboxItemKind?) -> String {
+        switch kind {
+        case .none:                return "tray.full.fill"
+        case .exportedLRC:         return "music.note.list"
+        case .notification:        return "bell.fill"
+        case .update:              return "sparkles"
+        case .importedFile:        return "doc.fill"
+        case .savedReverseImage:   return "photo.on.rectangle.angled"
+        case .loadoutSnapshot:     return "scope"
+        case .metaAlert:           return "arrow.triangle.2.circlepath"
+        case .download:            return "arrow.down.circle.fill"
+        case .savedSubtitle:       return "captions.bubble.fill"
+        case .rss:                 return "dot.radiowaves.left.and.right"
+        }
+    }
+
     private func filterChip(label: String, kind: InboxItemKind?, count: Int) -> some View {
         let isSelected = selectedFilter == kind
         return Button {
-            selectedFilter = kind
-            selectedFeedID = nil
-            let generator = UIImpactFeedbackGenerator(style: .light)
-            generator.impactOccurred()
-        } label: {
-            HStack(spacing: 5) {
-                Text(label)
-                    .font(.system(size: 13, weight: .semibold))
-                Text("\(count)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(isSelected ? .black.opacity(0.5) : .gray)
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                selectedFilter = kind
+                selectedFeedID = nil
+                githubOnly = false
             }
-            .foregroundColor(isSelected ? .black : .white.opacity(0.85))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                ZStack {
-                    if isSelected {
-                        Capsule().fill(Color.white)
-                            .matchedGeometryEffect(id: "filterBG", in: filterNamespace)
-                    } else {
-                        Capsule().fill(Color.white.opacity(0.06))
-                        Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    }
-                }
-            )
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            chipBody(icon: icon(for: kind), label: label, count: count,
+                     isSelected: isSelected, matchedID: "filterBG", namespace: filterNamespace)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InboxChipPressStyle())
+    }
+
+    // MARK: Chip styling
+
+    /// Text/icon color that stays readable on top of the current accent
+    /// (light accents like Gold/Graphite get dark text, the rest white).
+    private var onAccent: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(accentManager.current.accent).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+        return luminance > 0.62 ? Color.black.opacity(0.85) : .white
+    }
+
+    /// One shared chip look for every filter row.
+    /// • Primary row: unselected = frosted glass, selected = accent gradient + glow.
+    /// • `compact` row (feeds): smaller, selected = soft accent tint + accent outline.
+    private func chipBody(icon: String? = nil,
+                          showDot: Bool = false,
+                          label: String,
+                          count: Int,
+                          isSelected: Bool,
+                          compact: Bool = false,
+                          matchedID: String,
+                          namespace: Namespace.ID) -> some View {
+        let accent = accentManager.current.accent
+        let solid = isSelected && !compact
+        let fg: Color = solid ? onAccent : (isSelected ? .white : .white.opacity(0.85))
+
+        return HStack(spacing: compact ? 5 : 6) {
+            if showDot {
+                Circle()
+                    .fill(solid ? onAccent : accent)
+                    .frame(width: 6, height: 6)
+            } else if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: compact ? 10 : 12, weight: .bold))
+                    .foregroundColor(solid ? onAccent : (isSelected ? accent : .white.opacity(0.6)))
+            }
+
+            Text(label)
+                .font(.system(size: compact ? 12 : 13, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .frame(maxWidth: 170)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Text("\(count)")
+                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(solid ? onAccent.opacity(0.85) : .white.opacity(0.6))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(solid ? onAccent.opacity(0.18) : Color.white.opacity(0.10))
+                )
+        }
+        .foregroundColor(fg)
+        .padding(.leading, compact ? 11 : 12)
+        .padding(.trailing, compact ? 7 : 8)
+        .padding(.vertical, compact ? 5 : 7)
+        .background {
+            ZStack {
+                if solid {
+                    Capsule()
+                        .fill(LinearGradient(
+                            colors: [accent, accent.opacity(0.78)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                        .shadow(color: accent.opacity(0.45), radius: 8, x: 0, y: 3)
+                        .matchedGeometryEffect(id: matchedID, in: namespace)
+                } else if isSelected {
+                    Capsule()
+                        .fill(accent.opacity(0.22))
+                        .overlay(Capsule().strokeBorder(accent.opacity(0.65), lineWidth: 1))
+                        .matchedGeometryEffect(id: matchedID, in: namespace)
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(Color.white.opacity(0.04))
+                    Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                }
+            }
+        }
+        .contentShape(Capsule())
     }
 
     // MARK: Empty States
@@ -1844,5 +2025,34 @@ struct InboxView: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
         return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+
+// MARK: - Filter chip helpers
+
+/// Gentle press-down feedback for the filter chips.
+private struct InboxChipPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+private extension View {
+    /// Softly fades the left/right edges of a horizontally scrolling chip row
+    /// so chips dissolve instead of being hard-cropped by the screen edge.
+    func fadedHorizontalEdges(width: CGFloat = 14) -> some View {
+        mask(
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: width)
+                Rectangle().fill(Color.black)
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: width)
+            }
+        )
     }
 }

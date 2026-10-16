@@ -17,10 +17,10 @@ enum AppHeaderTheme {
     ]
 
     /// Blue-to-purple wash used for the small eyebrow label above a large title.
-    static let eyebrowGradient: [Color] = [
-        Color(red: 0.478, green: 0.686, blue: 0.988),
-        Color(red: 0.616, green: 0.545, blue: 0.973)
-    ]
+    /// Follows the Accent Theme chosen in Settings (AccentTheme.swift).
+    static var eyebrowGradient: [Color] {
+        AccentThemeManager.shared.current.gradient
+    }
 
     static let largeTitleFont: Font = .system(size: 42, weight: .heavy, design: .rounded)
     static let eyebrowFont: Font = .system(size: 13, weight: .bold, design: .rounded)

@@ -1,0 +1,212 @@
+//
+//  TitleBarCustomiserView.swift
+//  Settings > Interface > Title Bar & Layout.
+//  Pick the main-screen style (Classic / X / TikTok / YouTube) and tune it.
+//
+
+import SwiftUI
+
+struct TitleBarCustomiserView: View {
+    @Environment(\.menuTokens) private var tokens
+    private let settings = TitleBarSettings.shared
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
+                header
+                TitleBarLivePreview()
+                styleSection
+                iconsSection
+                titleBarSection
+                tabBarSection
+                pagesSection
+                resetButton
+            }
+            .padding(.horizontal, tokens.spacing.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
+        .menuScreenBackground(image: nil)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+    }
+
+    // MARK: Sections
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("INTERFACE · LAYOUT")
+                .font(tokens.typography.eyebrow)
+                .tracking(tokens.typography.eyebrowTracking)
+                .foregroundStyle(
+                    LinearGradient(colors: tokens.colors.eyebrowGradient,
+                                   startPoint: .leading, endPoint: .trailing)
+                )
+            Text("Title Bar")
+                .font(tokens.typography.largeTitle)
+                .foregroundColor(tokens.colors.textPrimary)
+        }
+        .padding(.top, 4)
+    }
+
+    private var styleSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Style").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                ForEach(Array(TitleBarStyle.allCases.enumerated()), id: \.element) { index, style in
+                    if index > 0 { MenuRowDivider() }
+                    Button { choose(style) } label: {
+                        TitleBarStyleRow(style: style, isSelected: settings.config.style == style)
+                    }
+                    .buttonStyle(PressableRowStyle())
+                }
+            }
+        }
+    }
+
+    private var iconsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Icons").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                ForEach(TabIconPack.allCases) { pack in
+                    Button { chooseIcons(pack) } label: {
+                        TitleBarOptionRow(title: pack.title, subtitle: pack.subtitle, samples: pack.samples,
+                                          isSelected: settings.config.iconPack == pack)
+                    }
+                    .buttonStyle(PressableRowStyle())
+                    MenuRowDivider()
+                }
+                coloringRow
+            }
+        }
+    }
+
+    private var coloringRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Selected Icon Colour")
+                .font(tokens.typography.title)
+                .foregroundColor(tokens.colors.textPrimary)
+            Picker("Selected Icon Colour", selection: settings.binding(\.iconColoring)) {
+                ForEach(TabIconColoring.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+    }
+
+    private func chooseIcons(_ pack: TabIconPack) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.snappy) { settings.update { $0.iconPack = pack } }
+    }
+
+    private var titleBarSection: some View {
+        let config = settings.config
+        let live = config.style.usesTitleBar
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Title Bar").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                toggleRow("Show Title Bar", live ? "Off by default · always hidden on the Browser tab" : "Pick TikTok or YouTube to use it",
+                          settings.binding(\.showsTitleBar), enabled: live)
+                MenuRowDivider()
+                toggleRow("Profile Photo", "Tap it to open the Menu tab",
+                          settings.binding(\.showsAvatar), enabled: live && config.showsTitleBar)
+                MenuRowDivider()
+                toggleRow("Search Button", "Jumps to the Browser tab",
+                          settings.binding(\.showsSearch), enabled: live && config.showsTitleBar)
+            }
+        }
+    }
+
+    private var tabBarSection: some View {
+        let live = settings.config.style.usesTitleBar
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Tab Bar").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                toggleRow("Tab Labels", "Text under each icon",
+                          settings.binding(\.showsTabLabels), enabled: live)
+                MenuRowDivider()
+                toggleRow("Haptics", "Taps on tabs, pages and the centre button",
+                          settings.binding(\.haptics))
+            }
+        }
+    }
+
+    private var pagesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Page Names").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                nameRow("First Page", limited(\.primaryPageName), TitleBarConfig.defaultPrimaryName)
+                MenuRowDivider()
+                nameRow("Second Page", limited(\.secondaryPageName), TitleBarConfig.defaultSecondaryName)
+            }
+            .disabled(!settings.config.style.usesTitleBar)
+            .opacity(settings.config.style.usesTitleBar ? 1 : 0.4)
+        }
+    }
+
+    private var resetButton: some View {
+        Button(role: .destructive) {
+            withAnimation(.snappy) { settings.reset() }
+        } label: {
+            Text("Reset to Classic")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(tokens.colors.destructive)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(tokens.colors.destructive.opacity(0.15)))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Rows
+
+    private func choose(_ style: TitleBarStyle) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.snappy) { settings.select(style) }
+    }
+
+    private func toggleRow(_ title: String, _ subtitle: String,
+                           _ binding: Binding<Bool>, enabled: Bool = true) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(tokens.typography.title).foregroundColor(tokens.colors.textPrimary)
+                Text(subtitle).font(tokens.typography.subtitle).foregroundColor(tokens.colors.textSecondary)
+            }
+            Spacer(minLength: 4)
+            Toggle("", isOn: binding).labelsHidden().tint(tokens.colors.accent)
+        }
+        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .opacity(enabled ? 1 : 0.4)
+        .disabled(!enabled)
+    }
+
+    private func nameRow(_ title: String, _ binding: Binding<String>, _ placeholder: String) -> some View {
+        HStack(spacing: 12) {
+            Text(title).font(tokens.typography.title).foregroundColor(tokens.colors.textPrimary)
+            Spacer(minLength: 4)
+            TextField("", text: binding, prompt: Text(placeholder).foregroundColor(tokens.colors.textSecondary))
+                .font(tokens.typography.title)
+                .foregroundColor(tokens.colors.accent)
+                .multilineTextAlignment(.trailing)
+                .submitLabel(.done)
+                .frame(maxWidth: 150)
+        }
+        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+    }
+
+    /// Page names are capped at 14 characters so the title bar never truncates.
+    private func limited(_ keyPath: WritableKeyPath<TitleBarConfig, String> & Sendable) -> Binding<String> {
+        let base = settings.binding(keyPath)
+        return Binding(get: { base.wrappedValue },
+                       set: { base.wrappedValue = String($0.prefix(14)) })
+    }
+}
+
+#Preview {
+    NavigationStack { TitleBarCustomiserView() }
+}

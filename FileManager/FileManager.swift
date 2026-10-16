@@ -29,7 +29,22 @@ enum LibraryKind {
         }
     }
 
-    var tint: Color { LibraryTheme.accentSoft }
+    var tint: Color {
+        switch self {
+        case .folder, .other: return LibraryTheme.accentSoft
+        case .video:          return Color(hex: 0xF5B461)
+        case .audio:          return Color(hex: 0xFF7A9C)
+        case .image:          return Color(hex: 0x46D6B4)
+        case .subtitle, .text: return Color(hex: 0xA98BFF)
+        case .archive:        return Color(hex: 0xE6C35C)
+        case .model:          return Color(hex: 0x63D3FF)
+        }
+    }
+
+    /// Icon tile background: the theme tile for folders, a soft wash of the kind colour otherwise.
+    var tileFill: Color {
+        (self == .folder || self == .other) ? LibraryTheme.tile : tint.opacity(0.16)
+    }
 
     var rank: Int {
         switch self {
@@ -72,6 +87,60 @@ struct LibraryEntry: Identifiable, Hashable {
     }
 
     var icon: String { kind.icon }
+
+    /// Largest file the built-in editor will load (it reads the whole file into memory).
+    static let maxEditableSize: Int64 = 5 * 1024 * 1024
+
+    /// Plain-text files that open in the built-in editor (TextEditorViewController.swift)
+    /// when tapped; everything else keeps using Quick Look.
+    static let editableExtensions: Set<String> = [
+        "txt", "md", "json", "log", "csv", "xml", "plist", "yml", "yaml", "toml", "ini", "conf",
+        "srt", "vtt", "ass", "ssa", "lrc",
+        "swift", "js", "ts", "css", "html", "py", "sh", "c", "h", "m", "cpp", "java", "gpc"
+    ]
+
+    var isEditableText: Bool {
+        !isDirectory && Self.editableExtensions.contains(url.pathExtension.lowercased())
+    }
+}
+
+extension LibraryEntry {
+    /// Folders cycle through a small palette (stable per name); index 0 follows the Accent Theme.
+    private static let folderTints: [Color] = [
+        LibraryTheme.accentSoft, Color(hex: 0x46D6B4), Color(hex: 0xF5B461), Color(hex: 0xA98BFF), Color(hex: 0xFF7A9C)
+    ]
+    private var folderIndex: Int {
+        name.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % Self.folderTints.count }
+    }
+    var tint: Color { kind == .folder ? Self.folderTints[folderIndex] : kind.tint }
+    var tileFill: Color {
+        guard kind == .folder else { return kind.tileFill }
+        return folderIndex == 0 ? LibraryTheme.tile : Self.folderTints[folderIndex].opacity(0.16)
+    }
+}
+
+/// Identifiable wrapper so `fullScreenCover(item:)` can present the editor for a file.
+private struct LibraryEditorTarget: Identifiable {
+    let url: URL
+    var query: String? = nil      // opens the editor already searching, at the first match
+    var id: URL { url }
+}
+
+/// Presents NoteControllerView (the text editor) full-screen over the whole app,
+/// including the floating tab bar, inside its own NavigationStack.
+private struct LibraryTextEditorCover: ViewModifier {
+    @Binding var target: LibraryEditorTarget?
+    var onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(item: $target, onDismiss: onDismiss) { target in
+            NavigationStack {
+                NoteControllerView(fileURL: target.url, initialSearchQuery: target.query)
+            }
+            .preferredColorScheme(.dark)
+            .tint(LibraryTheme.accent)
+        }
+    }
 }
 
 enum LibraryStore {
@@ -115,14 +184,14 @@ enum LibraryStore {
 
 // MARK: - View options
 
-enum LibraryViewMode: String, CaseIterable, Identifiable {
+enum LibraryViewMode: String, Codable, CaseIterable, Identifiable {
     case list, grid
     var id: String { rawValue }
     var title: String { self == .list ? "List" : "Grid" }
     var icon: String { self == .list ? "list.bullet" : "square.grid.2x2" }
 }
 
-enum LibrarySort: String, CaseIterable, Identifiable {
+enum LibrarySort: String, Codable, CaseIterable, Identifiable {
     case name, date, size, kind
     var id: String { rawValue }
     var title: String {
@@ -217,22 +286,63 @@ struct LibraryTile: View {
         }
         .overlay {
             ZStack {
-                LibraryTheme.tile
+                entry.tileFill
                 if let thumb {
                     Image(uiImage: thumb).resizable().scaledToFill()
+                    if entry.kind == .video {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(7)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                    }
                 } else {
                     Image(systemName: entry.icon)
                         .font(.system(size: iconSize, weight: .medium))
-                        .foregroundColor(entry.kind.tint)
+                        .foregroundColor(entry.tint)
                 }
             }
         }
         .clipShape(shape)
         .task(id: entry.url) {
-            guard entry.kind == .image else { return }
-            thumb = await LibraryThumb.load(entry.url, maxPixel: 360)
+            if entry.kind == .image {
+                thumb = await LibraryThumb.load(entry.url, maxPixel: 360)
+            } else if LibraryMediaThumb.supports(entry.url) {
+                thumb = await LibraryMediaThumb.load(entry.url, maxPixel: 360)
+            }
         }
     }
+}
+
+// MARK: - Background (custom image from Settings)
+
+/// Uses the custom background image chosen in Settings > Appearance when
+/// "Show on File Manager" is on; otherwise the normal Library background.
+struct LibraryScreenBackground: ViewModifier {
+    @ObservedObject private var settingsStore = AppSettingsStore.shared
+    @AppStorage("settings.showBackgroundOnFileManager") private var showOnFileManager = true
+
+    func body(content: Content) -> some View {
+        if showOnFileManager, let image = settingsStore.backgroundImage {
+            // Cards and rows turn slightly see-through so the image shows behind them.
+            content
+                .environment(\.libraryCardOpacity, 0.72)
+                .background { AppHeaderTheme.backgroundView(image: image) }
+        } else {
+            content.background {
+                ZStack {
+                    LibraryBackground()
+                    RadialGradient(colors: [LibraryTheme.accent.opacity(0.22), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: 380)
+                }
+                .ignoresSafeArea()
+            }
+        }
+    }
+}
+
+extension View {
+    func libraryScreenBackground() -> some View { modifier(LibraryScreenBackground()) }
 }
 
 // MARK: - Root (used by MainTab)
@@ -244,10 +354,18 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $path) {
             LibraryFolderView(url: LibraryStore.documents, bottomInset: bottomInset, isRoot: true,
-                              onOpen: { path.append($0) })
+                              onOpen: { path.append($0) },
+                              onPop: { n in path.removeLast(min(n, path.count)) },
+                              onOpenDrive: { path.append($0) })
+                .navigationDestination(for: DriveRoute.self) { route in
+                    LibraryDriveFolderView(route: route, bottomInset: bottomInset,
+                                           onOpen: { path.append($0) },
+                                           onPop: { n in path.removeLast(min(n, path.count)) })
+                }
                 .navigationDestination(for: URL.self) { url in
                     LibraryFolderView(url: url, bottomInset: bottomInset, isRoot: false,
-                                      onOpen: { path.append($0) })
+                                      onOpen: { path.append($0) },
+                              onPop: { n in path.removeLast(min(n, path.count)) })
                 }
         }
         .preferredColorScheme(.dark)
@@ -266,21 +384,55 @@ struct LibraryFolderView: View {
     /// hidden NavigationLink, which the List-level tap/drag gestures were
     /// swallowing.
     var onOpen: ((URL) -> Void)? = nil
+    /// Pops N levels off the navigation path (used by the tappable breadcrumb).
+    var onPop: ((Int) -> Void)? = nil
+    /// Pushes a Google Drive folder onto the navigation path (Cloud mode, root only).
+    var onOpenDrive: ((DriveRoute) -> Void)? = nil
 
-    @AppStorage("library.viewMode") private var mode: LibraryViewMode = .list
-    @AppStorage("library.sort") private var sort: LibrarySort = .name
+    // Global defaults. A folder can override them (LibraryFolderPrefs).
+    @AppStorage("library.viewMode") private var defaultMode: LibraryViewMode = .list
+    @AppStorage("library.sort") private var defaultSort: LibrarySort = .name
+    @AppStorage("library.reversed") private var defaultReversed = false
+    @State private var folderPref: LibraryFolderPref?
 
     @State private var entries: [LibraryEntry] = []
     @State private var query = ""
     @State private var filter: LibraryFilter = .all
     @State private var showTerminal = false
     @State private var previewURL: URL?
+    @State private var editorTarget: LibraryEditorTarget?   // text editor (TextEditorViewController.swift)
 
     @State private var swiping = false   // true while a row's swipe actions are being dragged / are open
     @State private var selecting = false
     @State private var selection: Set<URL> = []
     @State private var confirmDelete = false
     @State private var moveItems: [URL] = []   // non-empty = move picker is showing
+    @State private var copyItems: [URL] = []   // non-empty = copy picker is showing
+    @State private var infoTarget: LibraryEntry?
+
+    @State private var showCloud = false
+    @State private var showStorage = false
+    @State private var showTrash = false
+    @State private var hits: [LibrarySearchHit] = []
+    @State private var searching = false
+    @State private var undoItems: [LibraryTrashItem] = []
+    @State private var undoToken = 0
+    @State private var footprint: Int64 = 0          // recursive size of the current folder
+    @State private var childCounts: [URL: Int] = [:]
+    @State private var freeBytes: Int64 = 0
+
+    // Device <-> Cloud (Google Drive) source switching, root only
+    @State private var source: LibrarySource = .device          // drives gauge / header / toolbar immediately
+    @State private var contentSource: LibrarySource = .device   // drives the rows; flips after the exit animation
+    @State private var rowsOut = false
+    @State private var outDX: CGFloat = 0
+    @State private var entranceOn = false
+    @State private var entranceX: CGFloat = 0
+    @State private var switchTask: Task<Void, Never>?
+    @StateObject private var driveUI = DriveUI(folderID: "root")
+    @ObservedObject private var drive = DriveStore.shared
+    @ObservedObject private var driveRoot = DriveStore.shared.model(for: "root")
+    @ObservedObject private var driveAuth = GoogleAuth.shared
 
     @State private var showNewFolder = false
     @State private var newFolderName = ""
@@ -289,12 +441,48 @@ struct LibraryFolderView: View {
     @State private var errorText: String?
     @State private var busyText: String?
 
+    // MARK: View / sort preferences (global default or per-folder override)
+
+    private var mode: LibraryViewMode { folderPref?.mode ?? defaultMode }
+    private var sort: LibrarySort { folderPref?.sort ?? defaultSort }
+    private var reversed: Bool { folderPref?.reversed ?? defaultReversed }
+
+    private func setPref(mode: LibraryViewMode? = nil, sort: LibrarySort? = nil, reversed: Bool? = nil) {
+        if var o = folderPref {
+            if let mode { o.mode = mode }
+            if let sort { o.sort = sort }
+            if let reversed { o.reversed = reversed }
+            folderPref = o
+            LibraryFolderPrefs.save(o, for: url)
+        } else {
+            if let mode { defaultMode = mode }
+            if let sort { defaultSort = sort }
+            if let reversed { defaultReversed = reversed }
+        }
+    }
+
+    private var modeBinding: Binding<LibraryViewMode> { Binding(get: { mode }, set: { setPref(mode: $0) }) }
+    private var sortBinding: Binding<LibrarySort> { Binding(get: { sort }, set: { setPref(sort: $0) }) }
+    private var reverseBinding: Binding<Bool> { Binding(get: { reversed }, set: { setPref(reversed: $0) }) }
+    private var rememberBinding: Binding<Bool> {
+        Binding(get: { folderPref != nil }, set: { on in
+            if on {
+                let pref = LibraryFolderPref(mode: mode, sort: sort, reversed: reversed)
+                folderPref = pref
+                LibraryFolderPrefs.save(pref, for: url)
+            } else {
+                folderPref = nil
+                LibraryFolderPrefs.save(nil, for: url)
+            }
+        })
+    }
+
     // MARK: Derived
 
     private var shown: [LibraryEntry] {
         var list = entries.filter { filter.matches($0) }
         if !query.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(query) } }
-        return list.sorted { a, b in
+        let ordered = list.sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
             switch sort {
             case .name:
@@ -308,11 +496,92 @@ struct LibraryFolderView: View {
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
         }
+        guard reversed else { return ordered }
+        // reverse inside each group; folders stay on top
+        return Array(ordered.filter(\.isDirectory).reversed()) + Array(ordered.filter { !$0.isDirectory }.reversed())
+    }
+
+    private var cloudMode: Bool { isRoot && source == .cloud }
+    private var showsCloudRows: Bool { isRoot && contentSource == .cloud }
+    private var rowFX: LibraryRowFX { LibraryRowFX(enabled: entranceOn, fromX: entranceX, out: rowsOut, outX: outDX) }
+    private var driveFX: LibraryRowFX {
+        LibraryRowFX(enabled: true, fromX: entranceX == 0 ? 28 : entranceX, out: rowsOut, outX: outDX)
     }
 
     private var folderCount: Int { entries.filter(\.isDirectory).count }
     private var fileCount: Int { entries.count - folderCount }
     private var totalSize: Int64 { entries.reduce(0) { $0 + $1.size } }
+
+    // MARK: Deep search
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isSearching: Bool { !trimmedQuery.isEmpty && !selecting }
+
+    private var shownHits: [LibrarySearchHit] {
+        hits.filter { filter.matches(entry(for: $0)) }
+    }
+
+    private func entry(for h: LibrarySearchHit) -> LibraryEntry {
+        LibraryEntry(url: h.url, isDirectory: h.isDirectory, size: h.size, modified: h.modified)
+    }
+
+    /// Names in every subfolder + text inside text/code files. Debounced, cancellable.
+    private func runSearch() async {
+        if cloudMode { await drive.runSearch(trimmedQuery); return }
+        let q = trimmedQuery
+        guard !q.isEmpty else { hits = []; searching = false; return }
+        try? await Task.sleep(for: .milliseconds(280))
+        if Task.isCancelled { return }
+        searching = true
+        let root = url
+        let job = Task.detached(priority: .userInitiated) { LibrarySearch.run(root: root, query: q) }
+        let found = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+        if Task.isCancelled { return }
+        hits = found
+        searching = false
+    }
+
+    private func openHit(_ h: LibrarySearchHit) {
+        let e = entry(for: h)
+        if e.isDirectory { pushChain(to: e.url) }
+        else { open(e, query: h.snippet != nil ? trimmedQuery : nil) }   // content hit: editor jumps to the match
+    }
+
+    /// Pushes every folder between here and `dir`, so Back walks up one level at a time.
+    private func pushChain(to dir: URL) {
+        let base = url.resolvingSymlinksInPath().path
+        let target = dir.resolvingSymlinksInPath().path
+        guard target.hasPrefix(base + "/") else { onOpen?(dir); return }
+        var cur = url
+        for comp in String(target.dropFirst(base.count + 1)).split(separator: "/") {
+            cur = cur.appendingPathComponent(String(comp), isDirectory: true)
+            onOpen?(cur)
+        }
+    }
+
+    @ViewBuilder
+    private func searchRow(_ h: LibrarySearchHit) -> some View {
+        let e = entry(for: h)
+        Button { openHit(h) } label: { LibrarySearchRow(entry: e, hit: h, query: trimmedQuery) }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if !h.relPath.isEmpty {
+                    Button { pushChain(to: h.url.deletingLastPathComponent()) } label: {
+                        Label("Show in Folder", systemImage: "folder")
+                    }
+                }
+                menu(e)
+            }
+    }
+
+    private var searchingRow: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text("Searching names and text…").font(.subheadline).foregroundColor(LibraryTheme.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+    }
 
     // MARK: Body
 
@@ -320,23 +589,38 @@ struct LibraryFolderView: View {
         Group {
             if mode == .grid { gridView } else { listView }
         }
-        .libraryBackground()
+        .libraryScreenBackground()
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                if !undoItems.isEmpty { undoToast }
                 if selecting { selectionBar }
                 Color.clear.frame(height: bottomInset)
             }
+            .animation(.snappy, value: undoItems.isEmpty)
         }
         .overlay {
-            if shown.isEmpty { emptyState }
+            if !showsCloudRows && (isSearching ? (!searching && shownHits.isEmpty) : shown.isEmpty) { emptyState }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(selecting)
         .toolbar { toolbarContent }
-        .onAppear(perform: reload)
-        .refreshable { reload() }
+        .onAppear {
+            folderPref = LibraryFolderPrefs.load(url)
+            reload()
+            if cloudMode && isSearching { Task { await drive.runSearch(trimmedQuery) } }   // coming back from a Drive folder
+        }
+        .libraryLiveUpdates(url: url, reload: reload)
+        .task(id: "\(query)|\(cloudMode)") { await runSearch() }
+        .task(id: "\(isRoot)|\(cloudMode)|\(driveAuth.isSignedIn)") { await syncCloud() }
+        .refreshable {
+            reload()
+            if cloudMode {
+                await driveRoot.load(force: true)
+                await drive.refreshQuota()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FileDownloaded"))) { _ in
             reload()
         }
@@ -344,12 +628,14 @@ struct LibraryFolderView: View {
             reload()   // browser / download-manager file finished (Documents/Downloads)
         }
         .quickLookPreview($previewURL)
+        .modifier(LibraryTextEditorCover(target: $editorTarget, onDismiss: reload))
         .libraryActions(directory: url,
                         bottomInset: bottomInset,
-                        hidden: selecting || swiping,
+                        hidden: selecting || swiping || !undoItems.isEmpty || cloudMode,
                         onNewFolder: { newFolderName = ""; showNewFolder = true },
                         onTerminal: { showTerminal = true },
                         reload: reload)
+        .driveLayer(ui: driveUI, model: driveRoot, active: cloudMode, bottomInset: bottomInset)
         .overlay {
             if let busyText {
                 VStack(spacing: 12) {
@@ -374,6 +660,29 @@ struct LibraryFolderView: View {
             }
             .presentationDetents([.large])
         }
+        .sheet(isPresented: Binding(get: { !copyItems.isEmpty },
+                                    set: { if !$0 { copyItems = [] } })) {
+            LibraryMovePicker(items: copyItems, startAt: url, mode: .copy) { items, dest in
+                copy(items, to: dest)
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(item: $infoTarget) { e in
+            LibraryInfoView(entry: e)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showCloud, onDismiss: reload) {
+            LibraryCloudView(directory: url, onChange: reload)
+        }
+        .sheet(isPresented: $showStorage, onDismiss: reload) {
+            LibraryStorageView(onChange: reload)
+                .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showTrash, onDismiss: reload) {
+            LibraryTrashView(onChange: reload)
+                .presentationDetents([.large])
+        }
         .alert("New Folder", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
             Button("Create") { createFolder() }
@@ -389,9 +698,9 @@ struct LibraryFolderView: View {
                                              set: { if !$0 { errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        .confirmationDialog("Delete \(selection.count) item\(selection.count == 1 ? "" : "s")?",
+        .confirmationDialog("Move \(selection.count) item\(selection.count == 1 ? "" : "s") to Trash?",
                             isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { deleteSelected() }
+            Button("Move to Trash", role: .destructive) { deleteSelected() }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -410,17 +719,24 @@ struct LibraryFolderView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Done") { exitSelection() }.fontWeight(.semibold).foregroundColor(LibraryTheme.accent)
             }
+        } else if cloudMode {
+            ToolbarItem(placement: .topBarTrailing) {
+                DriveToolbarMenu(ui: driveUI, mode: modeBinding, sort: sortBinding, reversed: reverseBinding)
+            }
         } else {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("View", selection: $mode) {
+                    Picker("View", selection: modeBinding) {
                         ForEach(LibraryViewMode.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
                     }
-                    Picker("Sort By", selection: $sort) {
+                    Picker("Sort By", selection: sortBinding) {
                         ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
                     }
+                    Toggle(isOn: reverseBinding) { Label("Reverse Order", systemImage: "arrow.up.arrow.down") }
+                    Toggle(isOn: rememberBinding) { Label("Remember for This Folder", systemImage: "pin") }
                     Divider()
                     Button { selecting = true } label: { Label("Select", systemImage: "checkmark.circle") }
+                    Button { showTrash = true } label: { Label("Trash", systemImage: "trash") }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .bold))
@@ -436,6 +752,7 @@ struct LibraryFolderView: View {
 
     private var titleText: String {
         if selecting { return selection.isEmpty ? "Select" : "\(selection.count) Selected" }
+        if cloudMode { return "Google Drive" }
         return isRoot ? "Library" : url.lastPathComponent
     }
 
@@ -443,13 +760,119 @@ struct LibraryFolderView: View {
         isRoot ? "Files · Documents" : "Library · \(url.deletingLastPathComponent().lastPathComponent == "Documents" ? "Folder" : url.deletingLastPathComponent().lastPathComponent)"
     }
 
+    private var greeting: String {
+        let h = Calendar.current.component(.hour, from: Date())
+        return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"
+    }
+
+    private var summaryText: String {
+        if cloudMode { return drive.summary(for: driveRoot, query: trimmedQuery, includeQuota: true) }
+        if isSearching {
+            if searching { return "Searching names and text…" }
+            let n = shownHits.count
+            return "\(n) result\(n == 1 ? "" : "s") in this folder and below"
+        }
+        let f = "\(folderCount) folder\(folderCount == 1 ? "" : "s")"
+        let d = "\(fileCount) file\(fileCount == 1 ? "" : "s")"
+        return "\(f), \(d), \(ByteCountFormatter.string(fromByteCount: max(totalSize, footprint), countStyle: .file))"
+    }
+
+    private var pathText: String {
+        let base = LibraryStore.documents.path
+        let rel = url.path.hasPrefix(base) ? String(url.path.dropFirst(base.count)) : "/" + url.lastPathComponent
+        return "~/Documents" + rel
+    }
+
+    private var pathComponents: [String] {
+        let base = LibraryStore.documents.path
+        guard url.path.hasPrefix(base) else { return [url.lastPathComponent] }
+        return url.path.dropFirst(base.count).split(separator: "/").map(String.init)
+    }
+
+    private var breadcrumb: some View {
+        HStack(spacing: 8) {
+            Circle().fill(LibraryTheme.accent).frame(width: 8, height: 8)
+                .shadow(color: LibraryTheme.accent, radius: 5)
+                .padding(.leading, 4)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        Text("~/").font(.system(size: 13, design: .monospaced)).foregroundColor(LibraryTheme.secondary)
+                        crumb("Documents", depth: 0)
+                        ForEach(Array(pathComponents.enumerated()), id: \.offset) { i, name in
+                            Text("/").font(.system(size: 13, design: .monospaced)).foregroundColor(LibraryTheme.secondary)
+                            crumb(name, depth: i + 1)
+                        }
+                        Color.clear.frame(width: 1, height: 1).id("end")
+                    }
+                }
+                .onAppear { proxy.scrollTo("end", anchor: .trailing) }
+            }
+            if folderPref != nil {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundColor(LibraryTheme.accentSoft)
+                    .accessibilityLabel("This folder has its own view and sort settings")
+            }
+            Text("\(isSearching ? shownHits.count : shown.count) item\(!isSearching && shown.count == 1 ? "" : "s")")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(LibraryTheme.secondary)
+                .fixedSize()
+                .padding(.trailing, 4)
+        }
+        .frame(height: 38)
+    }
+
+    private func crumb(_ name: String, depth: Int) -> some View {
+        let current = depth == pathComponents.count
+        return Button { onPop?(pathComponents.count - depth) } label: {
+            Text(name)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundColor(current ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+                .padding(.horizontal, 6).frame(minHeight: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(current || onPop == nil)
+        .accessibilityLabel(current ? "Current folder \(name)" : "Go to \(name)")
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            LibraryHeader(eyebrow: eyebrowText, title: titleText)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                if isRoot && !selecting {
+                    Text(cloudMode ? (driveAuth.email ?? "Cloud storage") : greeting)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .foregroundColor(LibraryTheme.secondary)
+                }
+                Text(titleText)
+                    .font(.system(size: 36, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .id(titleText)
+                    .transition(.blurReplace)
+                Text(summaryText)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(LibraryTheme.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.smooth(duration: 0.45), value: titleText)
+
+            if isRoot && !selecting && !isSearching {
+                LibraryInfinityGauge(
+                    source: source,
+                    usedFraction: Double(footprint) / Double(max(footprint + freeBytes, 1)),
+                    usedText: ByteCountFormatter.string(fromByteCount: footprint, countStyle: .file),
+                    freeText: ByteCountFormatter.string(fromByteCount: freeBytes, countStyle: .file),
+                    cloudFraction: driveAuth.isSignedIn ? drive.quotaFraction : nil,
+                    cloudDetail: drive.quotaDetail,
+                    onSelect: switchSource)
+            }
 
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundColor(LibraryTheme.secondary)
-                TextField("", text: $query, prompt: Text("Search").foregroundColor(LibraryTheme.secondary))
+                TextField("", text: $query, prompt: Text(cloudMode ? "Search Google Drive" : "Search names and file contents").foregroundColor(LibraryTheme.secondary))
                     .foregroundColor(.white)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -458,31 +881,31 @@ struct LibraryFolderView: View {
                         Image(systemName: "xmark.circle.fill").foregroundColor(LibraryTheme.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .libraryCard(corner: 16)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .libraryCard(corner: 26)
 
-            HStack(spacing: 0) {
-                stat("\(folderCount)", "Folders", "folder.fill")
-                Divider().frame(height: 30).overlay(Color.white.opacity(0.08))
-                stat("\(fileCount)", "Files", "doc.fill")
-                Divider().frame(height: 30).overlay(Color.white.opacity(0.08))
-                stat(ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file), "Size", "internaldrive.fill")
+            if cloudMode {
+                DriveBreadcrumb(trail: [],
+                                count: drive.visibleCount(model: driveRoot, query: trimmedQuery, filter: filter),
+                                onPop: nil)
+            } else {
+                breadcrumb
             }
-            .padding(.vertical, 14)
-            .libraryCard()
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(LibraryFilter.allCases) { f in
+                        let on = filter == f
                         Button { withAnimation(.easeOut(duration: 0.15)) { filter = f } } label: {
                             Label(f.title, systemImage: f.icon)
                                 .font(.footnote.weight(.semibold))
-                                .padding(.horizontal, 13).padding(.vertical, 8)
-                                .foregroundColor(filter == f ? .white : LibraryTheme.secondary)
-                                .background(Capsule().fill(filter == f ? LibraryTheme.accent : LibraryTheme.card))
-                                .overlay(Capsule().stroke(filter == f ? Color.clear : LibraryTheme.stroke, lineWidth: 1))
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                .foregroundColor(on ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+                                .background(Capsule().fill(on ? LibraryTheme.tile : LibraryTheme.card))
+                                .overlay(Capsule().stroke(on ? LibraryTheme.accent.opacity(0.6) : LibraryTheme.stroke, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
@@ -491,21 +914,14 @@ struct LibraryFolderView: View {
         }
     }
 
-    private func stat(_ value: String, _ label: String, _ icon: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon).font(.caption).foregroundColor(LibraryTheme.accentSoft)
-            Text(value).font(.subheadline.weight(.semibold)).foregroundColor(.white).lineLimit(1)
-            Text(label.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(1).foregroundColor(LibraryTheme.secondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     private var emptyState: some View {
         VStack(spacing: 10) {
-            LibraryIconTile(symbol: entries.isEmpty ? "folder" : "magnifyingglass", side: 56)
-            Text(entries.isEmpty ? "Empty folder" : "No matches")
+            LibraryIconTile(symbol: (entries.isEmpty && !isSearching) ? "folder" : "magnifyingglass", side: 56)
+            Text((entries.isEmpty && !isSearching) ? "Empty folder" : "No matches")
                 .font(.headline).foregroundColor(.white)
-            if entries.isEmpty {
+            if isSearching {
+                Text("Searched names and text inside files").font(.subheadline).foregroundColor(LibraryTheme.secondary)
+            } else if entries.isEmpty {
                 Text("Tap + to add files").font(.subheadline).foregroundColor(LibraryTheme.secondary)
             }
         }
@@ -523,14 +939,30 @@ struct LibraryFolderView: View {
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
 
-            ForEach(shown) { entry in
+            if showsCloudRows {
+                LibraryDriveRows(model: driveRoot, ui: driveUI, query: trimmedQuery, filter: filter,
+                                 sort: sort, reversed: reversed, fx: driveFX, onOpen: openDrive)
+            } else if isSearching {
+                if searching && shownHits.isEmpty {
+                    searchingRow
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                ForEach(shownHits) { h in
+                    searchRow(h)
+                        .listRowBackground(LibraryRowBackground())
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                }
+            } else {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { i, entry in
                 cell(entry, chevron: false) { listLabel(entry) }
-                    .listRowBackground(LibraryRowBackground())
+                    .libraryRowFX(rowFX, index: i)
+                    .listRowBackground(LibraryRowBackground().libraryRowFX(rowFX, index: i))
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) { delete(entry) } label: {
-                            Label("Delete", systemImage: "trash")
+                            Label("Trash", systemImage: "trash")
                         }.tint(LibraryTheme.danger)
                         Button { beginRename(entry) } label: {
                             Label("Rename", systemImage: "pencil")
@@ -547,10 +979,12 @@ struct LibraryFolderView: View {
                     }
                     .contextMenu { menu(entry) }
             }
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
+        .scrollIndicators(.hidden)
         // Hide the floating "+" while a row is being swiped (its swipe actions
         // would sit underneath it). It returns on any tap (which also closes
         // the row) or when the user scrolls vertically.
@@ -587,33 +1021,67 @@ struct LibraryFolderView: View {
     // MARK: Grid mode
 
     private var gridView: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             header.padding(.horizontal, 20).padding(.top, 4)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 16) {
-                ForEach(shown) { entry in
-                    cell(entry, chevron: true) { gridLabel(entry) }
-                        .buttonStyle(.plain)
-                        .contextMenu { menu(entry) }
+            if showsCloudRows {
+                LibraryDriveGrid(model: driveRoot, ui: driveUI, query: trimmedQuery, filter: filter,
+                                 sort: sort, reversed: reversed, fx: driveFX, onOpen: openDrive)
+                    .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 16)
+            } else if isSearching {
+                LazyVStack(spacing: 10) {
+                    if searching && shownHits.isEmpty { searchingRow }
+                    ForEach(shownHits) { h in
+                        searchRow(h)
+                            .padding(.horizontal, 16).padding(.vertical, 12)
+                            .libraryCard(corner: 18)
+                    }
                 }
+                .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 16)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 18) {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, entry in
+                        cell(entry, chevron: true) { gridLabel(entry) }
+                            .buttonStyle(.plain)
+                            .contextMenu { menu(entry) }
+                            .libraryRowFX(rowFX, index: i)
+                    }
+                }
+                .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 16)
             }
-            .padding(16)
         }
     }
 
     private func gridLabel(_ e: LibraryEntry) -> some View {
-        VStack(spacing: 6) {
-            LibraryTile(entry: e, iconSize: 34, corner: 18)
-                .overlay(alignment: .topLeading) {
-                    if selecting { checkmark(e).padding(6) }
-                }
-            Text(e.name)
-                .font(.system(size: 13, weight: .medium)).foregroundColor(.white)
-                .lineLimit(2).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-            if !e.isDirectory {
-                Text(ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file))
-                    .font(.caption2).foregroundColor(LibraryTheme.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            if e.kind == .image || e.kind == .video {
+                LibraryTile(entry: e, iconSize: 34, corner: 14)
+                    .padding(.bottom, 10)
+            } else {
+                LibraryTile(entry: e, side: 40, iconSize: 18, corner: 12)
+                Spacer(minLength: 16)
             }
+            Text(e.name)
+                .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                .lineLimit(2)
+            Text(subtitle(e))
+                .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                .lineLimit(1).padding(.top, 2)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
+        .libraryCard()
+        .background(alignment: .topLeading) {
+            if e.isDirectory {
+                // little folder tab peeking out above the card
+                UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8)
+                    .fill(e.tint.opacity(0.28))
+                    .frame(width: 56, height: 10)
+                    .padding(.leading, 16)
+                    .offset(y: -7)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if selecting { checkmark(e).padding(10) }
         }
         .contentShape(Rectangle())
     }
@@ -637,8 +1105,30 @@ struct LibraryFolderView: View {
                 }
             }
         } else {
-            Button { previewURL = e.url } label: { content() }.buttonStyle(.plain)
+            Button { open(e) } label: { content() }.buttonStyle(.plain)
         }
+    }
+
+    /// Audio plays in the Music tab; text-like files open in the editor; everything else in Quick Look.
+    private func open(_ e: LibraryEntry, query: String? = nil) {
+        if e.kind == .audio { playInMusicTab(e); return }
+        if e.isEditableText { openEditor(e, query: query) } else { previewURL = e.url }
+    }
+
+    private func playInMusicTab(_ e: LibraryEntry) {
+        var queue = shown.filter { $0.kind == .audio }.map(\.url)
+        if !queue.contains(e.url) { queue = [e.url] }   // e.g. opened from a deep-search hit
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        NotificationCenter.default.post(name: .playInMusicTab, object: nil,
+                                        userInfo: ["url": e.url, "queue": queue])
+    }
+
+    private func openEditor(_ e: LibraryEntry, query: String? = nil) {
+        guard e.size <= LibraryEntry.maxEditableSize else {
+            errorText = "\"\(e.name)\" is too large to edit (limit \(ByteCountFormatter.string(fromByteCount: LibraryEntry.maxEditableSize, countStyle: .file)))."
+            return
+        }
+        editorTarget = LibraryEditorTarget(url: e.url, query: query)
     }
 
     private func checkmark(_ e: LibraryEntry) -> some View {
@@ -651,6 +1141,7 @@ struct LibraryFolderView: View {
 
     private func subtitle(_ e: LibraryEntry) -> String {
         var parts: [String] = []
+        if e.isDirectory, let n = childCounts[e.url] { parts.append("\(n) item\(n == 1 ? "" : "s")") }
         if !e.isDirectory { parts.append(ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)) }
         if let m = e.modified { parts.append(m.formatted(date: .abbreviated, time: .omitted)) }
         return parts.isEmpty ? "Folder" : parts.joined(separator: " · ")
@@ -658,7 +1149,19 @@ struct LibraryFolderView: View {
 
     @ViewBuilder
     private func menu(_ entry: LibraryEntry) -> some View {
+        if !entry.isDirectory {
+            if entry.isEditableText {
+                Button { previewURL = entry.url } label: { Label("Quick Look", systemImage: "eye") }
+            } else {
+                Button { openEditor(entry) } label: { Label("Open in Editor", systemImage: "square.and.pencil") }
+            }
+        }
         ShareLink(item: entry.url)
+        if driveAuth.isSignedIn {
+            Button { driveUI.upload([entry.url], scoped: false, parent: "root") } label: {
+                Label("Upload to Drive", systemImage: "icloud.and.arrow.up")
+            }
+        }
         Button { selecting = true; selection = [entry.url] } label: {
             Label("Select", systemImage: "checkmark.circle")
         }
@@ -669,34 +1172,40 @@ struct LibraryFolderView: View {
         Button { duplicate(entry) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
         Button { beginRename(entry) } label: { Label("Rename", systemImage: "pencil") }
         Button { moveItems = [entry.url] } label: { Label("Move…", systemImage: "folder") }
-        Button(role: .destructive) { delete(entry) } label: { Label("Delete", systemImage: "trash") }
+        Button { copyItems = [entry.url] } label: { Label("Copy to…", systemImage: "doc.on.doc") }
+        Button { infoTarget = entry } label: { Label("Info", systemImage: "info.circle") }
+        Button(role: .destructive) { delete(entry) } label: { Label("Move to Trash", systemImage: "trash") }
     }
 
     // MARK: Selection
 
     private var selectionBar: some View {
-        HStack(spacing: 32) {
-            ShareLink(items: Array(selection)) {
-                Label("Share", systemImage: "square.and.arrow.up").foregroundColor(.white)
-            }
-            Button { moveItems = Array(selection) } label: {
-                Label("Move", systemImage: "folder").foregroundColor(.white)
-            }
-            Button { zipSelected() } label: {
-                Label("Zip", systemImage: "doc.zipper").foregroundColor(.white)
-            }
-            Button(role: .destructive) { confirmDelete = true } label: {
-                Label("Delete", systemImage: "trash").foregroundColor(LibraryTheme.danger)
-            }
+        HStack(spacing: 10) {
+            ShareLink(items: Array(selection)) { dockIcon("square.and.arrow.up", .white) }
+                .accessibilityLabel("Share")
+            Button { moveItems = Array(selection) } label: { dockIcon("folder", .white) }
+                .accessibilityLabel("Move")
+            Button { copyItems = Array(selection) } label: { dockIcon("doc.on.doc", .white) }
+                .accessibilityLabel("Copy")
+            Button { zipSelected() } label: { dockIcon("doc.zipper", .white) }
+                .accessibilityLabel("Zip")
+            Button(role: .destructive) { confirmDelete = true } label: { dockIcon("trash", LibraryTheme.danger) }
+                .accessibilityLabel("Delete")
         }
-        .labelStyle(.iconOnly)
-        .font(.system(size: 20, weight: .medium))
-        .padding(.horizontal, 32).padding(.vertical, 16)
+        .padding(8)
         .background(Capsule().fill(LibraryTheme.bar))
         .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
         .opacity(selection.isEmpty ? 0.5 : 1)
         .disabled(selection.isEmpty)
         .padding(.bottom, 8)
+    }
+
+    private func dockIcon(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 19, weight: .medium))
+            .foregroundColor(color)
+            .frame(width: 52, height: 48)
+            .background(Capsule().fill(Color.white.opacity(0.07)))
     }
 
     private func toggle(_ e: LibraryEntry) {
@@ -715,19 +1224,68 @@ struct LibraryFolderView: View {
     }
 
     private func deleteSelected() {
-        for u in selection {
-            do { try FileManager.default.removeItem(at: u) }
-            catch { errorText = error.localizedDescription }
-        }
+        let urls = Array(selection)
         exitSelection()
-        reload()
+        moveToTrash(urls)
     }
 
     // MARK: Actions
 
     private func reload() {
         entries = LibraryStore.entries(in: url)
+        let dir = url
+        let dirs = entries.filter(\.isDirectory).map(\.url)
+        Task {
+            let size = await Task.detached(priority: .utility) { LibraryStore.footprint(of: dir) }.value
+            let counts = await Task.detached(priority: .utility) { LibraryStore.childCounts(dirs) }.value
+            footprint = size
+            childCounts = counts
+        }
+        if isRoot {
+            Task.detached(priority: .background) { LibraryTrash.purgeExpired() }
+            LibraryFolderPrefs.prune()
+            Task { freeBytes = await Task.detached(priority: .utility) { LibraryStore.freeSpace() }.value }
+        }
         selection = selection.filter { s in entries.contains { $0.url == s } }
+    }
+
+    // MARK: Device <-> Cloud
+
+    /// Gauge tap. Gauge/header react at once; the rows slide out, swap, and stagger back in.
+    private func switchSource(_ new: LibrarySource) {
+        guard !selecting else { return }
+        if new == source {
+            if new == .device { showStorage = true }      // tapping the active Device side opens Storage, as before
+            return
+        }
+        outDX = new == .cloud ? -44 : 44
+        withAnimation(.smooth(duration: 0.45)) { source = new }
+        withAnimation(.easeIn(duration: 0.18)) { rowsOut = true }
+        switchTask?.cancel()
+        switchTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(190))
+            guard !Task.isCancelled else { return }        // a newer tap finishes the swap
+            entranceX = -outDX                             // new rows arrive from the opposite side
+            entranceOn = true
+            withAnimation(.smooth(duration: 0.4)) { contentSource = new; rowsOut = false }
+            try? await Task.sleep(for: .milliseconds(900))
+            entranceOn = false
+        }
+    }
+
+    private func syncCloud() async {
+        guard isRoot, driveAuth.isSignedIn else { return }
+        if source == .cloud { await driveRoot.load() }
+        await drive.refreshQuota()
+    }
+
+    private func openDrive(_ item: DriveItem) {
+        if item.isFolder {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onOpenDrive?(DriveRoute(trail: [DriveCrumb(id: item.id, name: item.name)]))
+        } else if item.downloadable {
+            driveUI.download(item)
+        }
     }
 
     private func beginRename(_ e: LibraryEntry) { renameTarget = e; renameText = e.name }
@@ -791,9 +1349,64 @@ struct LibraryFolderView: View {
         }
     }
 
-    private func delete(_ e: LibraryEntry) {
-        do { try FileManager.default.removeItem(at: e.url); reload() }
-        catch { errorText = error.localizedDescription }
+    /// Copies `items` into `destDir`. Name clashes get "name 2" style suffixes, so nothing is overwritten.
+    private func copy(_ items: [URL], to destDir: URL) {
+        let pairs: [(URL, URL)] = items.map { src in
+            let isDir = (try? src.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let dst = LibraryStore.uniqueURL(destDir.appendingPathComponent(src.lastPathComponent, isDirectory: isDir))
+            return (src, dst)
+        }
+        if selecting { exitSelection() }
+        guard !pairs.isEmpty else { return }
+        runBusy(pairs.count == 1 ? "Copying…" : "Copying \(pairs.count) items…") {
+            for (src, dst) in pairs { try FileManager.default.copyItem(at: src, to: dst) }
+        }
+    }
+
+    private func delete(_ e: LibraryEntry) { moveToTrash([e.url]) }
+
+    /// Soft delete: items go to Documents/.Trash and can be undone for a few seconds (or restored from Trash).
+    private func moveToTrash(_ urls: [URL]) {
+        var done: [LibraryTrashItem] = []
+        for u in urls {
+            do { done.append(try LibraryTrash.trash(u)) }
+            catch { errorText = error.localizedDescription }
+        }
+        hits.removeAll { h in urls.contains(h.url) }
+        reload()
+        guard !done.isEmpty else { return }
+        undoItems = done
+        undoToken += 1
+        let token = undoToken
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if undoToken == token { undoItems = [] }
+        }
+    }
+
+    private func undoTrash() {
+        for item in undoItems {
+            do { try LibraryTrash.restore(item) }
+            catch { errorText = error.localizedDescription }
+        }
+        undoItems = []
+        reload()
+        if isSearching { Task { await runSearch() } }
+    }
+
+    private var undoToast: some View {
+        HStack(spacing: 14) {
+            Text(undoItems.count == 1 ? "Moved \(undoItems[0].name) to Trash" : "Moved \(undoItems.count) items to Trash")
+                .font(.system(size: 14, weight: .medium)).foregroundColor(.white).lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Undo") { undoTrash() }
+                .font(.system(size: 14, weight: .bold)).foregroundColor(LibraryTheme.accentSoft)
+        }
+        .padding(.horizontal, 18).frame(height: 52)
+        .background(Capsule().fill(LibraryTheme.bar))
+        .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
+        .padding(.horizontal, 20).padding(.bottom, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     private func createFolder() {
@@ -825,7 +1438,10 @@ struct LibraryFolderView: View {
 /// being moved (and therefore their descendants) are hidden so a folder can't
 /// be moved into itself.
 struct LibraryMovePicker: View {
+    enum Mode { case move, copy }
+
     let items: [URL]
+    let mode: Mode
     let onMove: ([URL], URL) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -835,8 +1451,9 @@ struct LibraryMovePicker: View {
     @State private var newFolderName = ""
     @State private var errorText: String?
 
-    init(items: [URL], startAt: URL, onMove: @escaping ([URL], URL) -> Void) {
+    init(items: [URL], startAt: URL, mode: Mode = .move, onMove: @escaping ([URL], URL) -> Void) {
         self.items = items
+        self.mode = mode
         self.onMove = onMove
         _current = State(initialValue: startAt)
     }
@@ -851,7 +1468,7 @@ struct LibraryMovePicker: View {
 
     /// Disabled when every item already lives in the folder being viewed.
     private var canMoveHere: Bool {
-        items.contains { !Self.same($0.deletingLastPathComponent(), current) }
+        mode == .copy || items.contains { !Self.same($0.deletingLastPathComponent(), current) }
     }
 
     var body: some View {
@@ -888,7 +1505,7 @@ struct LibraryMovePicker: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
-            .libraryBackground()
+            .libraryScreenBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -907,7 +1524,7 @@ struct LibraryMovePicker: View {
                     onMove(items, current)
                     dismiss()
                 } label: {
-                    Text("Move \(items.count == 1 ? "Item" : "\(items.count) Items") Here")
+                    Text("\(mode == .copy ? "Copy" : "Move") \(items.count == 1 ? "Item" : "\(items.count) Items") Here")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)

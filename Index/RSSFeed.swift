@@ -92,11 +92,24 @@ final class RSSFeedEngine: ObservableObject {
     // MARK: Feed management
 
     func addFeed(_ input: String) async throws {
-        let url = try Self.normalize(input)
-        if feeds.contains(where: { $0.url.absoluteString.caseInsensitiveCompare(url.absoluteString) == .orderedSame }) {
+        let candidates = try Self.candidates(for: input)
+        if feeds.contains(where: { f in
+            candidates.contains { f.url.absoluteString.caseInsensitiveCompare($0.absoluteString) == .orderedSame }
+        }) {
             throw RSSError.duplicate
         }
-        let parsed = try await Self.fetch(url)
+        // An explicit scheme is used as typed. With none, try https first, then http.
+        var lastError: Error = RSSError.notAFeed
+        var resolved: (url: URL, parsed: RSSParsedFeed)?
+        for candidate in candidates {
+            do {
+                resolved = (candidate, try await Self.fetch(candidate))
+                break
+            } catch {
+                lastError = error
+            }
+        }
+        guard let (url, parsed) = resolved else { throw lastError }
         let feed = RSSFeed(url: url, title: parsed.title.isEmpty ? (url.host ?? url.absoluteString) : parsed.title)
         feeds.append(feed)
         saveFeeds()
@@ -153,6 +166,13 @@ final class RSSFeedEngine: ObservableObject {
     func removeFeed(_ feed: RSSFeed) {
         feeds.removeAll { $0.id == feed.id }
         saveFeeds()
+        // Deleting the source also clears its articles from the Inbox,
+        // otherwise they linger and the delete looks like it did nothing.
+        InboxStore.shared.removeRSSItems(feedID: feed.id, feedTitle: feed.title)
+        // And the FeedFry copy, if this feed came from "Generate from Website".
+        FeedStore.shared.savedFeeds.removeAll {
+            $0.sourceURL.caseInsensitiveCompare(feed.url.absoluteString) == .orderedSame
+        }
     }
 
     // MARK: Refresh
@@ -250,14 +270,27 @@ final class RSSFeedEngine: ObservableObject {
         return item
     }
 
-    nonisolated static func normalize(_ input: String) throws -> URL {
+    /// URLs to try for what the user typed. A scheme they typed is kept as-is
+    /// (no forced https). Without one (or with feed://), https is tried first
+    /// and then http.
+    nonisolated static func candidates(for input: String) throws -> [URL] {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.lowercased().hasPrefix("feed://") { s = "https://" + String(s.dropFirst(7)) }
-        if !s.contains("://") { s = "https://" + s }
-        guard let url = URL(string: s),
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              url.host != nil else { throw RSSError.invalidURL }
-        return url
+        if s.lowercased().hasPrefix("feed://") { s = String(s.dropFirst(7)) }
+
+        let raw: [String] = s.contains("://") ? [s] : ["https://" + s, "http://" + s]
+        let urls: [URL] = raw.compactMap { str in
+            guard let url = URL(string: str),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  url.host != nil else { return nil }
+            return url
+        }
+        guard !urls.isEmpty else { throw RSSError.invalidURL }
+        return urls
+    }
+
+    /// First candidate (used where only a single URL is needed, e.g. Drive merge).
+    nonisolated static func normalize(_ input: String) throws -> URL {
+        try candidates(for: input)[0]
     }
 
     nonisolated static func fetch(_ url: URL) async throws -> RSSParsedFeed {
@@ -491,6 +524,8 @@ struct RSSFeedsSheet: View {
     @State private var isAdding = false
     @State private var errorText: String?
     @State private var resultText: String?
+    @State private var showFeedFry = false
+    @State private var feedToDelete: RSSFeed?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -509,6 +544,10 @@ struct RSSFeedsSheet: View {
 
             addRow.padding(.horizontal, 16)
 
+            feedFryButton
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
             if let errorText {
                 Text(errorText)
                     .font(.system(size: 12))
@@ -525,6 +564,67 @@ struct RSSFeedsSheet: View {
         .background(Color(white: 0.08).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showFeedFry) {
+            AddFeedView { feed in addFromFeedFry(feed) }
+        }
+        .alert(
+            "Delete Feed?",
+            isPresented: Binding(get: { feedToDelete != nil }, set: { if !$0 { feedToDelete = nil } }),
+            presenting: feedToDelete
+        ) { feed in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                withAnimation { engine.removeFeed(feed) }
+            }
+        } message: { feed in
+            Text("Removes \(feed.title) and its articles from the Inbox.")
+        }
+    }
+
+    private var feedFryButton: some View {
+        Button {
+            showFeedFry = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Generate from Website")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text("No feed URL? FeedFry builds one from any page.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.gray)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.gray.opacity(0.5))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// FeedFry produced a feed URL (native, autodiscovered, or feedfry.com/rss/…);
+    /// subscribe the Inbox engine to it so articles flow into the Inbox.
+    private func addFromFeedFry(_ feed: FeedFryFeed) {
+        errorText = nil
+        resultText = nil
+        Task {
+            do {
+                try await engine.addFeed(feed.sourceURL)
+                resultText = "Added \(feed.title)"
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
     }
 
     private var addRow: some View {
@@ -578,9 +678,16 @@ struct RSSFeedsSheet: View {
                 .listRowBackground(Color.white.opacity(0.05))
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
-                        withAnimation { engine.removeFeed(feed) }
+                        feedToDelete = feed
                     } label: {
                         Label("Delete", systemImage: "trash")
+                    }
+                }
+                .contextMenu {
+                    Button(role: .destructive) {
+                        feedToDelete = feed
+                    } label: {
+                        Label("Delete Feed", systemImage: "trash")
                     }
                 }
             }

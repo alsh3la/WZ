@@ -103,6 +103,14 @@ final class TMDBStore: ObservableObject {
         return "https://image.tmdb.org/t/p/w300" + path
     }
 
+    /// Episode title from TMDB, if that season is already loaded.
+    func episodeName(showKey: String, imdbID: String?, season: Int, episode: Int) -> String? {
+        guard let id = showIDs[resolveKey(showKey, imdbID)],
+              let name = seasons["\(id)|\(season)"]?[episode]?.name,
+              !name.isEmpty else { return nil }
+        return name
+    }
+
     /// Makes sure the show is resolved and `season`'s episode list is loaded (memory → disk → network).
     func loadSeason(showKey: String, title: String, imdbID: String?, season: Int) async {
         guard hasKey else { return }

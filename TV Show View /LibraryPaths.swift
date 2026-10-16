@@ -195,6 +195,30 @@ private struct LibraryFolderLevelView: View {
     @State private var rows: [Row] = []
     @State private var loaded = false
 
+    /// Rels in this level that can still be selected (not already in the library).
+    private var selectableRels: [String] {
+        var result: [String] = []
+        for row in rows where !existing.contains(row.rel) {
+            result.append(row.rel)
+        }
+        return result
+    }
+
+    private var allSelected: Bool {
+        let rels = selectableRels
+        guard !rels.isEmpty else { return false }
+        return rels.allSatisfy { selected.contains($0) }
+    }
+
+    private func toggleAll() {
+        let rels = Set(selectableRels)
+        if allSelected {
+            selected.subtract(rels)
+        } else {
+            selected.formUnion(rels)
+        }
+    }
+
     var body: some View {
         List {
             if loaded && rows.isEmpty {
@@ -222,6 +246,10 @@ private struct LibraryFolderLevelView: View {
                     }
                 }
             }
+            ToolbarItem(placement: .bottomBar) {
+                Button(allSelected ? "Deselect All" : "Select All") { toggleAll() }
+                    .disabled(selectableRels.isEmpty)
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button(selected.isEmpty ? "Add" : "Add (\(selected.count))") { onConfirm() }
                     .fontWeight(.semibold)
@@ -240,21 +268,30 @@ private struct LibraryFolderLevelView: View {
             } label: {
                 Image(systemName: added || isOn ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 22))
-                    .foregroundColor(added ? .white.opacity(0.25) : (isOn ? .blue : .white.opacity(0.4)))
+                    .foregroundColor(added ? .white.opacity(0.25) : (isOn ? MediaStyle.accent : .white.opacity(0.4)))
             }
             .buttonStyle(.borderless)
             .disabled(added)
 
             NavigationLink(value: row.url) {
                 HStack {
-                    Image(systemName: "folder.fill").foregroundColor(Color(red: 0.478, green: 0.686, blue: 0.988))
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(MediaStyle.soft)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MediaStyle.tile))
                     Text(row.url.lastPathComponent).foregroundColor(.white).lineLimit(1)
                     Spacer()
                     if added {
-                        Text("Added").font(.caption).foregroundColor(.white.opacity(0.35))
+                        Text("Added")
+                            .font(.caption.weight(.semibold)).foregroundColor(.white.opacity(0.35))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.white.opacity(0.08)))
                     } else if row.videoCount > 0 {
                         Text("\(row.videoCount) video\(row.videoCount == 1 ? "" : "s")")
-                            .font(.caption).foregroundColor(.white.opacity(0.45))
+                            .font(.caption.weight(.semibold)).foregroundColor(MediaStyle.soft)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(MediaStyle.accent.opacity(0.18)))
                     }
                 }
             }
@@ -323,7 +360,11 @@ private struct LibraryRootLevelView: View {
                 ForEach(rows, id: \.self) { url in
                     NavigationLink(value: url) {
                         HStack {
-                            Image(systemName: "folder.fill").foregroundColor(Color(red: 0.478, green: 0.686, blue: 0.988))
+                            Image(systemName: "folder.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(MediaStyle.soft)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MediaStyle.tile))
                             Text(url.lastPathComponent).foregroundColor(.white).lineLimit(1)
                         }
                     }

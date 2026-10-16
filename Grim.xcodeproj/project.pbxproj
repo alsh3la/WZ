@@ -30,6 +30,9 @@
 		5310F0A830807AAE0038990C /* SocialPlatform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0A730807AAE0038990C /* SocialPlatform.swift */; };
 		5310F0AA30807B370038990C /* SharedInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0A930807B370038990C /* SharedInbox.swift */; };
 		5310F0AC30807B8F0038990C /* SharedInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0A930807B370038990C /* SharedInbox.swift */; };
+		5310F0AF3080A58F0038990C /* FeedFryRSSView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0AE3080A58F0038990C /* FeedFryRSSView.swift */; };
+		5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0B73080D8FA0038990C /* AccentTheme.swift */; };
+		5310F0BA3080E0050038990C /* texteditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0B93080E0050038990C /* texteditor.swift */; };
 		532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */; };
 		537DBD1C307E62140024134B /* VideoGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD19307E62140024134B /* VideoGridView.swift */; };
 		537DBD1D307E62140024134B /* VideoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD1A307E62140024134B /* VideoViewController.swift */; };
@@ -50,6 +53,7 @@
 		537DBD3E307E62380024134B /* PhotoExportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD30307E62380024134B /* PhotoExportModels.swift */; };
 		537DBD3F307E62380024134B /* ZipExportEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD34307E62380024134B /* ZipExportEngine.swift */; };
 		537DBD40307E62380024134B /* PhotoExportViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD32307E62380024134B /* PhotoExportViewModel.swift */; };
+		538FBF993082010F005AFCAB /* DriveCrumb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FBF983082010F005AFCAB /* DriveCrumb.swift */; };
 		58233B19535556AED11152EB /* Subtitlepickerviewcontroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFEF17192337497144EBE3DE /* Subtitlepickerviewcontroller.swift */; };
 		5BFE12189E71ABDA08A6EACA /* EngineSourceConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86614D355AB2E938D8C1B639 /* EngineSourceConfig.swift */; };
 		60D1DBE214A7E4FB523382E0 /* CobaltDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C4777E8EEAEF3CB463873A /* CobaltDirectory.swift */; };
@@ -177,6 +181,9 @@
 		5310F0A730807AAE0038990C /* SocialPlatform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialPlatform.swift; sourceTree = "<group>"; };
 		5310F0A930807B370038990C /* SharedInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedInbox.swift; sourceTree = "<group>"; };
 		5310F0AD30807C220038990C /* Wz.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Wz.entitlements; sourceTree = "<group>"; };
+		5310F0AE3080A58F0038990C /* FeedFryRSSView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedFryRSSView.swift; sourceTree = "<group>"; };
+		5310F0B73080D8FA0038990C /* AccentTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccentTheme.swift; sourceTree = "<group>"; };
+		5310F0B93080E0050038990C /* texteditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = texteditor.swift; sourceTree = "<group>"; };
 		532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileImageCropView.swift; sourceTree = "<group>"; };
 		537DBD18307E62140024134B /* VideoActionPopup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoActionPopup.swift; sourceTree = "<group>"; };
 		537DBD19307E62140024134B /* VideoGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoGridView.swift; sourceTree = "<group>"; };
@@ -198,6 +205,7 @@
 		537DBD33307E62380024134B /* PhotoLibraryExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryExportService.swift; sourceTree = "<group>"; };
 		537DBD34307E62380024134B /* ZipExportEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipExportEngine.swift; sourceTree = "<group>"; };
 		537DBD44307E66BC0024134B /* Grim-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Grim-Info.plist"; sourceTree = "<group>"; };
+		538FBF983082010F005AFCAB /* DriveCrumb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveCrumb.swift; sourceTree = "<group>"; };
 		5D2C7D3B9EA169FAC85FB682 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
 		5F4B5F38ACA7AA96064DFAF4 /* LibraryAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAction.swift; sourceTree = "<group>"; };
 		6339344AC2A289FE83975EF0 /* LyricsCorrectorHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsCorrectorHostView.swift; sourceTree = "<group>"; };
@@ -268,6 +276,16 @@
 			path = ShareExtension;
 			sourceTree = "<group>";
 		};
+		5310F0B23080CF050038990C /* Password Manager */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "Password Manager";
+			sourceTree = "<group>";
+		};
+		5310F0BB3081DFDF0038990C /* Main View */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "Main View";
+			sourceTree = "<group>";
+		};
 		532B948E308001D700EB43D5 /* Inspector */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Inspector;
@@ -281,6 +299,11 @@
 		537DBD41307E62510024134B /* TV Show View  */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "TV Show View ";
+			sourceTree = "<group>";
+		};
+		538FBF9A30820AF9005AFCAB /* TitleBar */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TitleBar;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -451,6 +474,8 @@
 		57B74F32AA5C118FB1858E37 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				538FBF9A30820AF9005AFCAB /* TitleBar */,
+				5310F0B73080D8FA0038990C /* AccentTheme.swift */,
 				6FBE47A0C3D1F3183AE9DAE5 /* AppSettingsStore.swift */,
 				0CA603DB683188EE7A3964BD /* AppSettingsStore+Export.swift */,
 				E35AAFE7EF4A5F386F83C6CE /* MeMenuViewModifiers.swift */,
@@ -486,6 +511,7 @@
 		A79A1C62C6A79362EE51511F /* Index */ = {
 			isa = PBXGroup;
 			children = (
+				5310F0AE3080A58F0038990C /* FeedFryRSSView.swift */,
 				5D2C7D3B9EA169FAC85FB682 /* InboxView.swift */,
 				9F3B49B59B9D965DC8BABE14 /* RSSArticleContent.swift */,
 				3344D6E156884D6C93F9C417 /* RSSFeed.swift */,
@@ -513,6 +539,7 @@
 		D0728623AFB1BE5F4E5E63AD /* CLOUD */ = {
 			isa = PBXGroup;
 			children = (
+				538FBF983082010F005AFCAB /* DriveCrumb.swift */,
 				528AFBF45826D328251B4374 /* DriveItem.swift */,
 				D3473899D259D697E4582FEC /* DriveSyncTarget.swift */,
 				FA607BDC598E2B001C738C90 /* GoogleKeychain.swift */,
@@ -523,6 +550,7 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				5310F0B23080CF050038990C /* Password Manager */,
 				532B949F308004E000EB43D5 /* RSExtension */,
 				532B948E308001D700EB43D5 /* Inspector */,
 				DE573F874F40074FED1883AB /* BrowserDownloadDelegate.swift */,
@@ -566,7 +594,9 @@
 		E7B50E638E7374DAD096A936 /* FileManager */ = {
 			isa = PBXGroup;
 			children = (
+				5310F0BB3081DFDF0038990C /* Main View */,
 				22FA85C5BDCF24015296A2FF /* FileManager.swift */,
+				5310F0B93080E0050038990C /* texteditor.swift */,
 				5F4B5F38ACA7AA96064DFAF4 /* LibraryAction.swift */,
 				2EC4E6B26B26817A42BD73AA /* LibraryTheme.swift */,
 				A3FF8F23B579F1B4065D7BDE /* LibraryZip.swift */,
@@ -601,9 +631,9 @@
 			productReference = 5310F092308075A00038990C /* ShareExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
-		CBE624AA1D80DA0E6742D588 /* Wz */ = {
+		CBE624AA1D80DA0E6742D588 /* Grim */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4DDB2383658A6F52042A4360 /* Build configuration list for PBXNativeTarget "Wz" */;
+			buildConfigurationList = 4DDB2383658A6F52042A4360 /* Build configuration list for PBXNativeTarget "Grim" */;
 			buildPhases = (
 				44BC668646158AD06A1B423B /* [CP] Check Pods Manifest.lock */,
 				910136BB12B24A11C0DAC66F /* Sources */,
@@ -618,11 +648,14 @@
 				5310F09B308075A00038990C /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				5310F0B23080CF050038990C /* Password Manager */,
+				5310F0BB3081DFDF0038990C /* Main View */,
 				532B948E308001D700EB43D5 /* Inspector */,
 				532B949F308004E000EB43D5 /* RSExtension */,
 				537DBD41307E62510024134B /* TV Show View  */,
+				538FBF9A30820AF9005AFCAB /* TitleBar */,
 			);
-			name = Wz;
+			name = Grim;
 			packageProductDependencies = (
 				2F6C9B53BEC5157FE4859D70 /* ZIPFoundation */,
 				1157B0766FFD325917693320 /* Yams */,
@@ -666,7 +699,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				CBE624AA1D80DA0E6742D588 /* Wz */,
+				CBE624AA1D80DA0E6742D588 /* Grim */,
 				5310F091308075A00038990C /* ShareExtension */,
 			);
 		};
@@ -774,6 +807,7 @@
 				E829E436948D527FD15A84AB /* DS.swift in Sources */,
 				9916003A14E83611701725DD /* DownloadHistory.swift in Sources */,
 				532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */,
+				5310F0BA3080E0050038990C /* texteditor.swift in Sources */,
 				B6586969108BDEAF8D0F39A8 /* DownloadManagerView.swift in Sources */,
 				5310F0A6308077F00038990C /* IncomingURLRouter.swift in Sources */,
 				613B7CC1EBE0EAEC292E23B1 /* DriveItem.swift in Sources */,
@@ -782,6 +816,7 @@
 				5BFE12189E71ABDA08A6EACA /* EngineSourceConfig.swift in Sources */,
 				FC2BDC928807588ABE2436C1 /* FileManager.swift in Sources */,
 				90ECF5BD7E7BA4E657FA708D /* FocusTimerView.swift in Sources */,
+				5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */,
 				17C185EFE41D47CDB96C45C3 /* GameHubSection.swift in Sources */,
 				3CF69E4459CFDDB706828C45 /* GitHub.swift in Sources */,
 				F2CD1551599904444E608CCD /* GoogleKeychain.swift in Sources */,
@@ -808,6 +843,7 @@
 				CF51F35E2925EB67CAE33915 /* PlayerView.swift in Sources */,
 				E76743D0209A480D64F4A19B /* RSMiniTerminalViewController.swift in Sources */,
 				D2312A89CA412AF6E76851D5 /* RSSArticleContent.swift in Sources */,
+				5310F0AF3080A58F0038990C /* FeedFryRSSView.swift in Sources */,
 				B8CC414AE883548E6A757672 /* RSSFeed.swift in Sources */,
 				BDCB31E4D40516BE239D9A5A /* ResumePlaybackOverlayView.swift in Sources */,
 				5310F0A830807AAE0038990C /* SocialPlatform.swift in Sources */,
@@ -826,6 +862,7 @@
 				537DBD3C307E62380024134B /* ExportHistoryService.swift in Sources */,
 				537DBD3D307E62380024134B /* ExportHistoryViewModel.swift in Sources */,
 				5310F0AA30807B370038990C /* SharedInbox.swift in Sources */,
+				538FBF993082010F005AFCAB /* DriveCrumb.swift in Sources */,
 				537DBD3E307E62380024134B /* PhotoExportModels.swift in Sources */,
 				537DBD3F307E62380024134B /* ZipExportEngine.swift in Sources */,
 				537DBD40307E62380024134B /* PhotoExportViewModel.swift in Sources */,
@@ -880,7 +917,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0;
+				MARKETING_VERSION = 4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grrim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -978,7 +1015,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0;
+				MARKETING_VERSION = 4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grrim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1110,7 +1147,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		4DDB2383658A6F52042A4360 /* Build configuration list for PBXNativeTarget "Wz" */ = {
+		4DDB2383658A6F52042A4360 /* Build configuration list for PBXNativeTarget "Grim" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				34534CFE28B45DAB51BAA8BA /* Debug */,

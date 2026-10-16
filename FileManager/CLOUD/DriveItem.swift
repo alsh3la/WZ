@@ -14,6 +14,7 @@ struct DriveItem: Identifiable, Decodable, Hashable {
     let mimeType: String
     let size: String?
     let modifiedTime: String?
+    let thumbnailLink: String?
 
     var isFolder: Bool { mimeType == "application/vnd.google-apps.folder" }
     var isGoogleDoc: Bool { mimeType.hasPrefix("application/vnd.google-apps.") && !isFolder }
@@ -52,7 +53,7 @@ struct DriveItem: Identifiable, Decodable, Hashable {
 enum GoogleDriveAPI {
     private static let base = "https://www.googleapis.com/drive/v3"
 
-    private static func check(_ resp: URLResponse, data: Data? = nil) throws {
+    static func check(_ resp: URLResponse, data: Data? = nil) throws {
         guard let http = resp as? HTTPURLResponse else { throw GoogleAuthError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
             var msg = "Drive error (HTTP \(http.statusCode))"
@@ -63,7 +64,7 @@ enum GoogleDriveAPI {
         }
     }
 
-    private static func request(_ url: URL) async throws -> URLRequest {
+    static func request(_ url: URL) async throws -> URLRequest {
         var r = URLRequest(url: url)
         r.setValue("Bearer \(try await GoogleAuth.shared.validToken())", forHTTPHeaderField: "Authorization")
         return r
@@ -77,7 +78,7 @@ enum GoogleDriveAPI {
             var c = URLComponents(string: base + "/files")!
             var q: [URLQueryItem] = [
                 .init(name: "q", value: "'\(parent)' in parents and trashed = false"),
-                .init(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime)"),
+                .init(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink)"),
                 .init(name: "orderBy", value: "folder,name"),
                 .init(name: "pageSize", value: "1000"),
                 .init(name: "supportsAllDrives", value: "true"),
