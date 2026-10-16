@@ -314,6 +314,7 @@ struct RSSFeedReaderView: View {
 
             Menu {
                 if let url = webURL ?? articleURL {
+                    Button { openInAppBrowser(url) } label: { Label("Open in Browser", systemImage: "safari.fill") }
                     Button { openURL(url) } label: { Label("Open in Safari", systemImage: "safari") }
                     Button { showShare = true } label: { Label("Share", systemImage: "square.and.arrow.up") }
                     Button { UIPasteboard.general.string = url.absoluteString } label: {
@@ -424,6 +425,19 @@ struct RSSFeedReaderView: View {
                     .foregroundColor(.gray)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: Open in app browser
+
+    /// Closes the reader sheet, then hands the link to the Browser tab
+    /// (IncomingURLRouter -> BrowserViewModel opens it in a new tab and
+    /// MainAppView switches to the Browser tab).
+    private func openInAppBrowser(_ url: URL) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            IncomingURLRouter.shared.openInBrowser(url)
         }
     }
 

@@ -54,6 +54,8 @@
 		537DBD3F307E62380024134B /* ZipExportEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD34307E62380024134B /* ZipExportEngine.swift */; };
 		537DBD40307E62380024134B /* PhotoExportViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD32307E62380024134B /* PhotoExportViewModel.swift */; };
 		538FBF993082010F005AFCAB /* DriveCrumb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FBF983082010F005AFCAB /* DriveCrumb.swift */; };
+		538FC01230822186005AFCAB /* BrowserSuggestionKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FC01130822186005AFCAB /* BrowserSuggestionKind.swift */; };
+		538FC01430822350005AFCAB /* BrowserTabStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FC01330822350005AFCAB /* BrowserTabStore.swift */; };
 		58233B19535556AED11152EB /* Subtitlepickerviewcontroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFEF17192337497144EBE3DE /* Subtitlepickerviewcontroller.swift */; };
 		5BFE12189E71ABDA08A6EACA /* EngineSourceConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86614D355AB2E938D8C1B639 /* EngineSourceConfig.swift */; };
 		60D1DBE214A7E4FB523382E0 /* CobaltDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C4777E8EEAEF3CB463873A /* CobaltDirectory.swift */; };
@@ -206,6 +208,8 @@
 		537DBD34307E62380024134B /* ZipExportEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipExportEngine.swift; sourceTree = "<group>"; };
 		537DBD44307E66BC0024134B /* Grim-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Grim-Info.plist"; sourceTree = "<group>"; };
 		538FBF983082010F005AFCAB /* DriveCrumb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveCrumb.swift; sourceTree = "<group>"; };
+		538FC01130822186005AFCAB /* BrowserSuggestionKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSuggestionKind.swift; sourceTree = "<group>"; };
+		538FC01330822350005AFCAB /* BrowserTabStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTabStore.swift; sourceTree = "<group>"; };
 		5D2C7D3B9EA169FAC85FB682 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
 		5F4B5F38ACA7AA96064DFAF4 /* LibraryAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAction.swift; sourceTree = "<group>"; };
 		6339344AC2A289FE83975EF0 /* LyricsCorrectorHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsCorrectorHostView.swift; sourceTree = "<group>"; };
@@ -550,6 +554,8 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				538FC01330822350005AFCAB /* BrowserTabStore.swift */,
+				538FC01130822186005AFCAB /* BrowserSuggestionKind.swift */,
 				5310F0B23080CF050038990C /* Password Manager */,
 				532B949F308004E000EB43D5 /* RSExtension */,
 				532B948E308001D700EB43D5 /* Inspector */,
@@ -808,6 +814,7 @@
 				9916003A14E83611701725DD /* DownloadHistory.swift in Sources */,
 				532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */,
 				5310F0BA3080E0050038990C /* texteditor.swift in Sources */,
+				538FC01230822186005AFCAB /* BrowserSuggestionKind.swift in Sources */,
 				B6586969108BDEAF8D0F39A8 /* DownloadManagerView.swift in Sources */,
 				5310F0A6308077F00038990C /* IncomingURLRouter.swift in Sources */,
 				613B7CC1EBE0EAEC292E23B1 /* DriveItem.swift in Sources */,
@@ -883,6 +890,7 @@
 				D818B711CF793112698186A8 /* WeaponLoadoutService.swift in Sources */,
 				76DFC895B1B36A2B5C105078 /* WeaponRosterStore.swift in Sources */,
 				8AF1090D66EA723675309468 /* WebBrowserLoadoutScanner.swift in Sources */,
+				538FC01430822350005AFCAB /* BrowserTabStore.swift in Sources */,
 				2BD681785F6938E27A72E2BE /* GrimApp.swift in Sources */,
 				2C97AE420F8E64EB23C3DBE3 /* xx.swift in Sources */,
 			);
@@ -917,7 +925,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0;
+				MARKETING_VERSION = 4.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grrim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1015,7 +1023,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0;
+				MARKETING_VERSION = 4.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grrim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";

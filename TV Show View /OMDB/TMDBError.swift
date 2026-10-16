@@ -1,14 +1,8 @@
 //
 //  TMDBError.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 14/10/2026.
-//
-
-
-//
-//  TMDB.swift
-//  Wz
 //
 //  TMDB client for episode thumbnails (stills).
 //  Get a free key at https://www.themoviedb.org/settings/api

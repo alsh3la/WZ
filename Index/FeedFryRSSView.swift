@@ -656,7 +656,7 @@ struct AddFeedView: View {
                 VStack(spacing: 24) {
                     // Header illustration
                     VStack(spacing: 12) {
-                        Image(systemName: "radiowaves.forward")
+                        Image(systemName: "dot.radiowaves.forward")
                             .font(.system(size: 40, weight: .light))
                             .foregroundStyle(FeedFryDesign.accent)
 

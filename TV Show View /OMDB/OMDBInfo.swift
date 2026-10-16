@@ -1,14 +1,8 @@
 //
 //  OMDBInfo.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 13/10/2026.
-//
-
-
-//
-//  OMDBService.swift
-//  Wz
 //
 //  OMDB client + caching for posters / movie & TV info.
 //  • OMDBInfo        – decoded OMDB response

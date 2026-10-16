@@ -8,7 +8,7 @@
 
 //
 //  PasswordTransfer.swift
-//  Wz
+//  Grim
 //
 //  Export & import for the Password Manager (PasswordManager.swift).
 //

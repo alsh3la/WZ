@@ -27,9 +27,11 @@ import Foundation
 final class MultipartDownload: ObservableObject, Identifiable {
     let id = UUID()
     let sourceURL: URL
-    let suggestedFilename: String
-    let destinationURL: URL
+    @Published var suggestedFilename: String
+    @Published var destinationURL: URL
     let dateStarted: Date = Date()
+    /// UA / Referer / Cookie captured from the web view so the re-fetch looks like the page's own request.
+    var requestHeaders: [String: String] = [:]
 
     @Published var totalBytes: Int64 = 0
     @Published var parts: [PartProgress] = []
@@ -39,6 +41,9 @@ final class MultipartDownload: ObservableObject, Identifiable {
     /// Used internally by the engine's 1-second sampling timer to compute
     /// bytes/sec deltas. Not published — it's bookkeeping, not UI state.
     var lastSampledBytes: Int64 = 0
+
+    /// True when WKWebView (not the engine) is writing the file: no pause/resume.
+    var isLocal: Bool = false
 
     struct PartProgress: Identifiable {
         let id = UUID()
@@ -80,8 +85,12 @@ final class MultipartDownload: ObservableObject, Identifiable {
         parts.count > 1
     }
 
+    /// Mean of the last 3 one-second samples: a single stalled sample no longer
+    /// shows 0 B/s or sends the ETA to infinity.
     var currentSpeed: Double {
-        speedHistory.last ?? 0
+        let recent = speedHistory.suffix(3)
+        guard !recent.isEmpty else { return 0 }
+        return recent.reduce(0, +) / Double(recent.count)
     }
 
     var averageSpeed: Double {
@@ -118,7 +127,13 @@ final class BlobStore {
     /// Returns a collision-free destination path for a given filename,
     /// appending "-1", "-2", etc. if a file with that name already exists.
     func reservePath(for filename: String) -> URL {
-        let cleanName: String = filename.isEmpty ? "download-\(UUID().uuidString.prefix(6))" : filename
+        // Strip path separators etc. (a name like "a/b" or "/" used to resolve to the folder itself).
+        let illegal = CharacterSet(charactersIn: "/\\:?*\"<>|").union(.controlCharacters)
+        var safe = filename.components(separatedBy: illegal).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if safe == "." || safe == ".." { safe = "" }
+        if safe.count > 120 { safe = String(safe.suffix(120)) }
+        let cleanName: String = safe.isEmpty ? "download-\(UUID().uuidString.prefix(6))" : safe
         let baseName: String = (cleanName as NSString).deletingPathExtension
         let ext: String = (cleanName as NSString).pathExtension
 
@@ -158,6 +173,11 @@ extension Notification.Name {
 
 final class MultipartDownloadEngine: NSObject, ObservableObject {
     @Published var downloads: [MultipartDownload] = []
+
+    /// Set by the browser. Called (on the main thread) when the server refuses our own
+    /// re-fetch (401/403/429/451) or answers with a web page instead of the file, so WebKit
+    /// can try with its own cookies / TLS stack. `referer` is the page the link came from.
+    var webFallback: ((_ url: URL, _ referer: String?) -> Void)?
 
     private var session: URLSession!
     private let blobStore = BlobStore.shared
@@ -216,7 +236,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
 
     /// Entry point: hand it a URL, it figures out whether the server
     /// supports parallel ranged downloads and does the right thing.
-    func enqueue(url: URL, suggestedFilename: String? = nil) {
+    func enqueue(url: URL, suggestedFilename: String? = nil, headers: [String: String] = [:]) {
         // The browser can fire the same download more than once (e.g. both
         // navigationAction and navigationResponse paths, or a retry tap).
         // Every call used to become its own download: reservePath() only
@@ -233,10 +253,10 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         enqueueLock.unlock()
         guard !isRepeat else { return }
 
-        Task { await start(url: url, filenameHint: suggestedFilename) }
+        Task { await start(url: url, filenameHint: suggestedFilename, headers: headers) }
     }
 
-    private func start(url: URL, filenameHint: String?) async {
+    private func start(url: URL, filenameHint: String?, headers: [String: String]) async {
         // Same URL already in flight (or paused)? Don't start a second copy.
         let alreadyActive: Bool = await MainActor.run {
             downloads.contains { d in
@@ -252,10 +272,20 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         let filename: String = filenameHint ?? url.lastPathComponent
         let destination: URL = blobStore.reservePath(for: filename)
         let download = MultipartDownload(sourceURL: url, suggestedFilename: filename, destinationURL: destination)
+        download.requestHeaders = headers
 
         await MainActor.run { downloads.insert(download, at: 0) }
 
-        let probeResult = await probe(url: url)
+        let probeResult = await probe(url: url, headers: headers)
+
+        // No name from the browser: prefer the server's Content-Disposition over the URL tail.
+        if filenameHint == nil, let name = probeResult.filename, !name.isEmpty {
+            let better = blobStore.reservePath(for: name)
+            await MainActor.run {
+                download.suggestedFilename = better.lastPathComponent
+                download.destinationURL = better
+            }
+        }
 
         guard probeResult.supportsRanges, let total = probeResult.totalBytes, total > 0 else {
             await beginSingleStream(download: download, totalHint: probeResult.totalBytes)
@@ -267,7 +297,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
             download.state = .downloading
         }
 
-        prepareSparseFile(at: destination, size: total)
+        prepareSparseFile(at: download.destinationURL, size: total)
 
         let ranges: [ClosedRange<Int64>] = splitRanges(total: total, parts: partCount)
         await MainActor.run {
@@ -286,38 +316,57 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// Checks whether the server supports byte-range requests. Tries HEAD
     /// first (cheap, no body); some servers block HEAD, so it falls back
     /// to a 1-byte ranged GET and reads the Content-Range response.
-    private func probe(url: URL) async -> (supportsRanges: Bool, totalBytes: Int64?) {
+    private func applyHeaders(_ headers: [String: String], to request: inout URLRequest) {
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        // Content-Length is the encoded size; a gzip'd body would overrun the preallocated ranges.
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    }
+
+    private func dispositionName(_ http: HTTPURLResponse) -> String? {
+        let cd = (http.value(forHTTPHeaderField: "Content-Disposition") ?? "").lowercased()
+        return cd.contains("filename") ? http.suggestedFilename : nil
+    }
+
+    private func probe(url: URL, headers: [String: String]) async -> (supportsRanges: Bool, totalBytes: Int64?, filename: String?) {
+        var filename: String?
         var headRequest = URLRequest(url: url)
         headRequest.httpMethod = "HEAD"
+        applyHeaders(headers, to: &headRequest)
 
         if let result = try? await URLSession.shared.data(for: headRequest),
-           let http = result.1 as? HTTPURLResponse {
+           let http = result.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+            filename = dispositionName(http)
             let acceptsRanges: Bool = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased().contains("bytes")
             let length: Int64? = http.value(forHTTPHeaderField: "Content-Length").flatMap { Int64($0) }
             if acceptsRanges, let length = length, length > 0 {
-                return (true, length)
+                return (true, length, filename)
             }
             if length != nil {
-                return (false, length)
+                return (false, length, filename)
             }
         }
 
         var rangedRequest = URLRequest(url: url)
+        applyHeaders(headers, to: &rangedRequest)
         rangedRequest.setValue("bytes=0-1", forHTTPHeaderField: "Range")
 
-        if let result = try? await URLSession.shared.data(for: rangedRequest),
-           let http = result.1 as? HTTPURLResponse {
+        // bytes(for:) hands back headers first; cancel so a server that ignores
+        // Range doesn't stream the whole file into memory just to be probed.
+        if let (bytes, response) = try? await URLSession.shared.bytes(for: rangedRequest),
+           let http = response as? HTTPURLResponse {
+            defer { bytes.task.cancel() }
+            filename = filename ?? dispositionName(http)
             if http.statusCode == 206,
                let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
                let totalString = contentRange.split(separator: "/").last,
                let total = Int64(totalString) {
-                return (true, total)
+                return (true, total, filename)
             }
             let length: Int64? = http.value(forHTTPHeaderField: "Content-Length").flatMap { Int64($0) }
-            return (false, length)
+            return (false, length, filename)
         }
 
-        return (false, nil)
+        return (false, nil, filename)
     }
 
     private func splitRanges(total: Int64, parts: Int) -> [ClosedRange<Int64>] {
@@ -352,6 +401,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
 
     private func beginPart(download: MultipartDownload, index: Int, range: ClosedRange<Int64>) {
         var request = URLRequest(url: download.sourceURL)
+        applyHeaders(download.requestHeaders, to: &request)
         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
 
         guard let fileHandle = FileHandle(forWritingAtPath: download.destinationURL.path) else {
@@ -373,6 +423,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         guard resumeOffset <= part.rangeEnd else { return }
 
         var request = URLRequest(url: download.sourceURL)
+        applyHeaders(download.requestHeaders, to: &request)
         request.setValue("bytes=\(resumeOffset)-\(part.rangeEnd)", forHTTPHeaderField: "Range")
 
         guard let fileHandle = FileHandle(forWritingAtPath: download.destinationURL.path) else {
@@ -405,9 +456,90 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
             return
         }
 
-        let task = session.dataTask(with: download.sourceURL)
+        var request = URLRequest(url: download.sourceURL)
+        applyHeaders(download.requestHeaders, to: &request)
+        let task = session.dataTask(with: request)
         activeTasks[task.taskIdentifier] = PartContext(download: download, partIndex: 0, fileHandle: fileHandle, task: task)
         task.resume()
+    }
+
+    /// True when this URL is already being downloaded (by the engine or by WebKit) or was
+    /// started seconds ago. Used to drop the second copy when a page fires the same download twice.
+    func hasRecentDownload(of url: URL) -> Bool {
+        let now = Date()
+        return downloads.contains { d in
+            guard d.sourceURL == url else { return false }
+            switch d.state {
+            case .probing, .downloading, .unsupportedFallback, .paused: return true
+            case .completed: return now.timeIntervalSince(d.dateStarted) < 10
+            case .failed: return false
+            }
+        }
+    }
+
+    // MARK: Rejecting bad responses
+
+    /// Stops a download whose response can't be trusted, removes the partial file and either
+    /// hands the link to WebKit (`retryInWebKit`) or marks it failed with a readable reason.
+    /// Several parts can be rejected at the same moment; only the first one acts.
+    private func rejectDownload(_ download: MultipartDownload, reason: String, retryInWebKit: Bool) {
+        for c in activeTasks.values where c.download.id == download.id { c.task.cancel() }
+        Task { @MainActor in
+            guard self.downloads.contains(where: { $0.id == download.id }) else { return }
+            if case .failed = download.state { return }
+            if download.state == .completed { return }
+            try? FileManager.default.removeItem(at: download.destinationURL)   // sparse / partial file
+            if retryInWebKit, let fallback = self.webFallback {
+                let url = download.sourceURL
+                let referer = download.requestHeaders["Referer"]
+                self.remove(download)
+                fallback(url, referer)
+            } else {
+                download.state = .failed(reason)
+            }
+        }
+    }
+
+    private static let pageExtensions: Set<String> = ["html", "htm", "xhtml", "shtml", "php", "asp", "aspx", "jsp"]
+
+    /// True when the server sent an HTML page but the file we asked for isn't one.
+    static func isUnexpectedWebPage(_ http: HTTPURLResponse, filename: String) -> Bool {
+        let mime = (http.mimeType ?? "").lowercased()
+        guard mime == "text/html" || mime == "application/xhtml+xml" else { return false }
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return !pageExtensions.contains(ext)
+    }
+
+    static func describe(httpStatus code: Int) -> String {
+        switch code {
+        case 200:      return "The server ignored the byte-range request (HTTP 200)"
+        case 401:      return "Login required (HTTP 401)"
+        case 403:      return "Access denied by the server (HTTP 403)"
+        case 404:      return "File not found (HTTP 404)"
+        case 410:      return "This link has expired (HTTP 410)"
+        case 416:      return "The server rejected the byte range (HTTP 416)"
+        case 429:      return "Too many requests, try again later (HTTP 429)"
+        case 500...599: return "Server error (HTTP \(code))"
+        default:       return "Server replied HTTP \(code)"
+        }
+    }
+
+    static func describe(error: Error) -> String {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return error.localizedDescription }
+        switch ns.code {
+        case NSURLErrorNotConnectedToInternet:      return "No internet connection"
+        case NSURLErrorTimedOut:                    return "The connection timed out"
+        case NSURLErrorNetworkConnectionLost:       return "The connection was lost"
+        case NSURLErrorCannotFindHost,
+             NSURLErrorDNSLookupFailed:             return "Couldn't find the server"
+        case NSURLErrorCannotConnectToHost:         return "Couldn't connect to the server"
+        case NSURLErrorSecureConnectionFailed,
+             NSURLErrorServerCertificateUntrusted,
+             NSURLErrorServerCertificateHasBadDate,
+             NSURLErrorServerCertificateHasUnknownRoot: return "Secure connection failed"
+        default:                                    return error.localizedDescription
+        }
     }
 
     // MARK: Control
@@ -416,7 +548,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// progress — each part keeps its bytesReceived so resume() can pick
     /// up exactly where it left off.
     func pause(_ download: MultipartDownload) {
-        guard download.state == .downloading || download.state == .unsupportedFallback else { return }
+        guard download.state == .downloading || download.state == .unsupportedFallback, !download.isLocal else { return }
         let matching = activeTasks.values.filter { $0.download.id == download.id }
         for context in matching {
             context.task.cancel()
@@ -471,6 +603,24 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        // Reject error pages / ignored Range headers instead of writing them into the file.
+        // (A 200 answer to a ranged part would write the WHOLE file at that part's offset.)
+        if let context = activeTasks[dataTask.taskIdentifier], let http = response as? HTTPURLResponse {
+            let download = context.download
+            let code = http.statusCode
+            let statusOK = download.isMultipart ? code == 206 : (200..<300).contains(code)
+            // Many hosts answer 200 + a tiny HTML "link expired / access denied" page.
+            let looksLikePage = Self.isUnexpectedWebPage(http, filename: download.suggestedFilename)
+            if !statusOK || looksLikePage {
+                let reason = statusOK
+                    ? "The server sent a web page instead of the file (the link may have expired or need a login)"
+                    : Self.describe(httpStatus: code)
+                let retryInWebKit = looksLikePage || [401, 403, 429, 451].contains(code)
+                rejectDownload(download, reason: reason, retryInWebKit: retryInWebKit)
+                completionHandler(.cancel)
+                return
+            }
+        }
         if let context = activeTasks[dataTask.taskIdentifier],
            context.download.totalBytes == 0,
            let http = response as? HTTPURLResponse,
@@ -506,6 +656,11 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
         context.fileHandle.closeFile()
         activeTasks.removeValue(forKey: task.taskIdentifier)
 
+        // One broken part makes the whole file unusable: stop the other parts too.
+        if let error = error, (error as NSError).code != NSURLErrorCancelled {
+            for c in activeTasks.values where c.download.id == context.download.id { c.task.cancel() }
+        }
+
         let download = context.download
         let partIndex = context.partIndex
         let blobStore = self.blobStore
@@ -519,7 +674,9 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
                     // continue from here. Nothing further to do.
                     return
                 }
-                download.state = .failed(error.localizedDescription)
+                if case .failed = download.state { return }   // another part already reported it
+                try? FileManager.default.removeItem(at: download.destinationURL)
+                download.state = .failed(Self.describe(error: error))
                 return
             }
 
@@ -530,6 +687,18 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
 
             let allComplete: Bool = download.parts.allSatisfy { $0.isComplete }
             if allComplete {
+                let onDisk: Int64 = (try? FileManager.default.attributesOfItem(atPath: download.destinationURL.path)[.size] as? Int64) ?? 0
+                if onDisk == 0 {
+                    try? FileManager.default.removeItem(at: download.destinationURL)
+                    download.state = .failed("The server sent an empty file")
+                    return
+                }
+                if !download.isMultipart {
+                    // Single stream: the real size is only known now (the header may be missing or compressed).
+                    download.totalBytes = onDisk
+                    download.parts = [MultipartDownload.PartProgress(index: 0, rangeStart: 0, rangeEnd: onDisk - 1,
+                                                                     bytesReceived: onDisk, isComplete: true)]
+                }
                 download.state = .completed
                 blobStore.registerCompleted(download)
             }

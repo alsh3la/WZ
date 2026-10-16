@@ -8,7 +8,7 @@
 
 //
 //  BrowserTab.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 29/07/2026.
 //
@@ -27,7 +27,8 @@ import SwiftUI
 // MARK: - Tab Model
 
 struct BrowserTab: Identifiable, Equatable {
-    let id: UUID = UUID()
+    /// Persisted across launches so each tab finds its saved thumbnail and state.
+    var id: UUID = UUID()
     var url: URL? = nil
     var addressText: String = "https://Google.com"
     /// Private tab: no history, no persisted cookies/cache, cookies never
@@ -37,6 +38,9 @@ struct BrowserTab: Identifiable, Equatable {
     var snapshot: UIImage? = nil
     /// Small in-memory site icon. Never written to disk.
     var favicon: UIImage? = nil
+    /// WKWebView.interactionState (history, scroll, form data). Held in memory only
+    /// for private tabs; normal tabs keep theirs on disk (BrowserTabStore).
+    var interactionData: Data? = nil
 
     /// What to show on the tab card — the page's host if it's loaded one,
     /// otherwise the raw address text so a fresh/blank tab isn't unlabeled.
@@ -63,8 +67,14 @@ struct BrowserTabsView: View {
     @Binding var isPresented: Bool
     /// Which group the grid is showing (normal vs private).
     @State private var showPrivate: Bool
+    /// Tab the user just tapped: it zooms up and the rest recede before the grid closes.
+    @State private var openingID: BrowserTab.ID?
+    /// Flips on first appearance so the cards rise in one after another.
+    @State private var appeared = false
 
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
+    // Two big columns so the thumbnails read like Safari's tab cards.
+    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+    private let spring = Animation.spring(response: 0.42, dampingFraction: 0.82)
     private static let violet = Color(red: 0.62, green: 0.5, blue: 0.98)
 
     init(viewModel: BrowserViewModel, isPresented: Binding<Bool>) {
@@ -90,21 +100,36 @@ struct BrowserTabsView: View {
                 } else {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 14) {
-                            ForEach(visibleTabs) { tab in
+                            ForEach(Array(visibleTabs.enumerated()), id: \.element.id) { index, tab in
                                 BrowserTabCard(
                                     tab: tab,
                                     isActive: tab.id == viewModel.activeTabID,
-                                    onSelect: {
-                                        viewModel.switchTo(tab.id)
-                                        isPresented = false
-                                    },
+                                    isOpening: openingID == tab.id,
+                                    othersOpening: openingID != nil && openingID != tab.id,
+                                    onSelect: { open(tab) },
                                     onClose: {
-                                        viewModel.closeTab(tab.id)
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        withAnimation(spring) { viewModel.closeTab(tab.id) }
                                     }
+                                )
+                                .transition(.asymmetric(
+                                    insertion: .scale(scale: 0.8).combined(with: .opacity),
+                                    removal: .scale(scale: 0.6).combined(with: .opacity)
+                                ))
+                                // Entrance: rise + scale + fade, staggered by position (capped).
+                                .opacity(appeared ? 1 : 0)
+                                .scaleEffect(appeared ? 1 : 0.88)
+                                .offset(y: appeared ? 0 : 36)
+                                .animation(
+                                    .spring(response: 0.5, dampingFraction: 0.82)
+                                        .delay(0.08 + Double(min(index, 8)) * 0.045),
+                                    value: appeared
                                 )
                             }
                         }
                         .padding(16)
+                        // Grid reflows smoothly when tabs are added, closed or filtered.
+                        .animation(spring, value: visibleTabs.map(\.id))
                     }
                 }
             }
@@ -125,8 +150,10 @@ struct BrowserTabsView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        viewModel.newTab(incognito: showPrivate)
-                        isPresented = false
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(spring) { viewModel.newTab(incognito: showPrivate) }
+                        // Let the new card pop into the grid before the grid closes.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { isPresented = false }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -139,9 +166,23 @@ struct BrowserTabsView: View {
                     }
                 }
             }
-            .onAppear { viewModel.captureActiveSnapshot() }
+            .onAppear {
+                viewModel.captureActiveSnapshot()
+                appeared = true
+            }
         }
         .preferredColorScheme(.dark)
+    }
+
+    /// Zoom the tapped card, fade the others, then switch tab and close the grid.
+    private func open(_ tab: BrowserTab) {
+        guard openingID == nil else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) { openingID = tab.id }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            viewModel.switchTo(tab.id)
+            isPresented = false
+        }
     }
 
     private var emptyState: some View {
@@ -166,6 +207,8 @@ struct BrowserTabsView: View {
 private struct BrowserTabCard: View {
     let tab: BrowserTab
     let isActive: Bool
+    var isOpening: Bool = false
+    var othersOpening: Bool = false
     let onSelect: () -> Void
     let onClose: () -> Void
 
@@ -214,8 +257,13 @@ private struct BrowserTabCard: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(borderGradient, lineWidth: isActive ? 2 : 1)
         )
+        .shadow(color: isActive ? Self.cyan.opacity(0.28) : .clear, radius: 12, y: 4)
+        .scaleEffect(isOpening ? 1.08 : (othersOpening ? 0.93 : 1))
+        .opacity(othersOpening ? 0.35 : 1)
+        .zIndex(isOpening ? 1 : 0)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isActive)
     }
 
     private var thumbnail: some View {
@@ -237,7 +285,9 @@ private struct BrowserTabCard: View {
                     .foregroundColor(tab.isIncognito ? Self.violet.opacity(0.5) : .white.opacity(0.22))
             }
         }
-        .frame(height: 100)
+        // Tall portrait card (about 3:4) instead of the old 100pt strip.
+        .frame(maxWidth: .infinity)
+        .aspectRatio(0.78, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 

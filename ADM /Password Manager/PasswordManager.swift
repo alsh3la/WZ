@@ -1,6 +1,6 @@
 //
 //  PasswordManager.swift
-//  Wz
+//  Grim
 //
 //  Local password vault.
 //  • PasswordEntry      – one saved login
@@ -9,10 +9,6 @@
 //  • PasswordGenerator  – random password generator
 //  • SecureClipboard    – copies with a 30 second expiry, local-only
 //  • PasswordManagerView – presented from the Browser tab's long-press menu (MainTab.swift)
-//
-//  Info.plist: add NSFaceIDUsageDescription so Face ID can be used
-//  (without it iOS falls back to the device passcode).
-//
 
 import SwiftUI
 import UIKit

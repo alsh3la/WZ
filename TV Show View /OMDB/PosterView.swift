@@ -1,14 +1,9 @@
 //
 //  PosterView.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 13/10/2026.
 //
-
-
-//
-//  OMDBViews.swift
-//  Wz
 //
 //  UI for OMDB data:
 //  • PosterView        – cached poster with icon fallback

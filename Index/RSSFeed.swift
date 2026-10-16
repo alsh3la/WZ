@@ -163,6 +163,29 @@ final class RSSFeedEngine: ObservableObject {
         return added
     }
 
+    /// Gives a feed your own name. The name is kept across refreshes (a refresh only
+    /// fills the title when it is empty) and is synced like any other feed field.
+    /// Already-saved Inbox articles are updated too, since their subtitle starts with it.
+    func renameFeed(_ feed: RSSFeed, to newTitle: String) {
+        let cleaned = newTitle
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !cleaned.isEmpty, let i = feeds.firstIndex(where: { $0.id == feed.id }) else { return }
+        let title = String(cleaned.prefix(80))
+        let old = feeds[i].title
+        guard title != old else { return }
+        feeds[i].title = title
+        saveFeeds()
+        InboxStore.shared.renameRSSItems(feedID: feed.id, from: old, to: title)
+    }
+
+    /// Puts back the name the feed itself publishes (falls back to the host when offline).
+    func resetFeedTitle(_ feed: RSSFeed) async {
+        let published = (try? await Self.fetch(feed.url))?.title ?? ""
+        renameFeed(feed, to: published.isEmpty ? (feed.url.host ?? feed.url.absoluteString) : published)
+    }
+
     func removeFeed(_ feed: RSSFeed) {
         feeds.removeAll { $0.id == feed.id }
         saveFeeds()
@@ -211,7 +234,8 @@ final class RSSFeedEngine: ObservableObject {
             }
             let fresh = parsed.articles.filter { !seenSet.contains(key(feed, $0)) }
             for a in fresh { markSeen(key(feed, a)) }
-            batch += fresh.prefix(perRefreshCap).map { makeItem($0, feed: feed) }
+            let current = feeds.first(where: { $0.id == feed.id }) ?? feed   // may have been renamed mid-refresh
+            batch += fresh.prefix(perRefreshCap).map { makeItem($0, feed: current) }
         }
 
         saveSeen()
@@ -514,6 +538,210 @@ struct RSSSafariView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
+// MARK: - Favicons
+
+/// Fetches and caches one small icon per main domain (feeds.example.com and
+/// blog.example.com share example.com's icon). Order: the page's own <link rel="icon"> /
+/// apple-touch-icon, then /favicon.ico. Icons are cached in memory and in Caches, so they
+/// load instantly next time; failures are retried after an hour.
+actor FaviconStore {
+    static let shared = FaviconStore()
+
+    private final class Box: @unchecked Sendable { let cache = NSCache<NSString, UIImage>() }
+    nonisolated private let box = Box()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var failed: [String: Date] = [:]
+    private let retryAfter: TimeInterval = 3600
+
+    private static let folder: URL = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FeedIcons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    nonisolated private static func file(for domain: String) -> URL {
+        folder.appendingPathComponent(domain).appendingPathExtension("png")
+    }
+
+    /// "feeds.example.com" -> "example.com", "news.bbc.co.uk" -> "bbc.co.uk", "www." ignored.
+    nonisolated static func mainDomain(of host: String?) -> String? {
+        guard var h = host?.lowercased(), !h.isEmpty else { return nil }
+        if h.hasPrefix("www.") { h.removeFirst(4) }
+        let parts = h.split(separator: ".").map(String.init)
+        if parts.count <= 2 || parts.allSatisfy({ Int($0) != nil }) { return h }   // localhost, IPs, example.com
+        let secondLevel: Set<String> = ["co", "com", "org", "net", "gov", "edu", "ac"]
+        let keep = (parts[parts.count - 1].count == 2 && secondLevel.contains(parts[parts.count - 2])) ? 3 : 2
+        return parts.suffix(keep).joined(separator: ".")
+    }
+
+    /// Instant lookup for views (no disk, no network).
+    nonisolated func cachedInMemory(for url: URL) -> UIImage? {
+        guard let domain = Self.mainDomain(of: url.host) else { return nil }
+        return box.cache.object(forKey: domain as NSString)
+    }
+
+    func icon(for url: URL) async -> UIImage? {
+        guard let host = url.host?.lowercased(), let domain = Self.mainDomain(of: host) else { return nil }
+        if let hit = box.cache.object(forKey: domain as NSString) { return hit }
+        if let disk = UIImage(contentsOfFile: Self.file(for: domain).path) {
+            box.cache.setObject(disk, forKey: domain as NSString)
+            return disk
+        }
+        if let running = inFlight[domain] { return await running.value }
+        if let when = failed[domain], Date().timeIntervalSince(when) < retryAfter { return nil }
+
+        let bareHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let hosts = bareHost == domain ? [domain] : [domain, bareHost]   // main domain first
+        let task = Task<UIImage?, Never> { await Self.fetch(hosts: hosts) }
+        inFlight[domain] = task
+        let image = await task.value
+        inFlight[domain] = nil
+
+        if let image {
+            failed[domain] = nil
+            box.cache.setObject(image, forKey: domain as NSString)
+            if let data = image.pngData() { try? data.write(to: Self.file(for: domain), options: .atomic) }
+        } else {
+            failed[domain] = Date()
+        }
+        return image
+    }
+
+    // MARK: Network
+
+    nonisolated private static func fetch(hosts: [String]) async -> UIImage? {
+        for host in hosts {
+            if let image = await fetchIcon(host: host) { return normalized(image) }
+        }
+        return nil
+    }
+
+    nonisolated private static func fetchIcon(host: String) async -> UIImage? {
+        guard let origin = URL(string: "https://\(host)/") else { return nil }
+        var candidates: [URL] = []
+        if let (data, response) = await get(origin) {
+            let html = String(data: data.prefix(400_000), encoding: .utf8)
+                ?? String(data: data.prefix(400_000), encoding: .isoLatin1) ?? ""
+            candidates += iconLinks(in: html, base: response.url ?? origin)
+        }
+        if let ico = URL(string: "https://\(host)/favicon.ico") { candidates.append(ico) }
+
+        var seen = Set<URL>()
+        for url in candidates where seen.insert(url).inserted {
+            if seen.count > 4 { break }
+            if let (data, _) = await get(url), data.count <= 2_000_000,
+               let image = UIImage(data: data), image.size.width >= 8, image.size.height >= 8 {
+                return image
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func get(_ url: URL) async -> (Data, URLResponse)? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+                         forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return nil }
+        return (data, response)
+    }
+
+    // MARK: HTML parsing
+
+    /// Icon URLs declared by the page, largest first. SVG and mask icons are skipped (UIImage can't draw them).
+    nonisolated private static func iconLinks(in html: String, base: URL) -> [URL] {
+        guard let tags = try? NSRegularExpression(pattern: "<link\\b[^>]*>", options: [.caseInsensitive]) else { return [] }
+        let ns = html as NSString
+        var scored: [(score: Int, url: URL)] = []
+        for match in tags.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            let tag = ns.substring(with: match.range)
+            let rel = attribute("rel", in: tag)?.lowercased() ?? ""
+            guard rel.contains("icon"), !rel.contains("mask"),
+                  let href = attribute("href", in: tag)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let url = URL(string: href, relativeTo: base)?.absoluteURL,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.pathExtension.lowercased() != "svg" else { continue }
+            var score = attribute("sizes", in: tag)
+                .flatMap { $0.lowercased().split(separator: "x").first }
+                .flatMap { Int($0) } ?? 16
+            if rel.contains("apple-touch-icon") { score = max(score, 180) }
+            scored.append((score, url))
+        }
+        return scored.sorted { $0.score > $1.score }.map(\.url)
+    }
+
+    nonisolated private static func attribute(_ name: String, in tag: String) -> String? {
+        let pattern = "\\b\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let m = regex.firstMatch(in: tag, range: NSRange(location: 0, length: (tag as NSString).length)) else { return nil }
+        for group in 1...2 where m.range(at: group).location != NSNotFound {
+            return (tag as NSString).substring(with: m.range(at: group))
+        }
+        return nil
+    }
+
+    /// 32pt square (64px on 2x), aspect-fit, transparency kept.
+    nonisolated private static func normalized(_ image: UIImage) -> UIImage {
+        let side: CGFloat = 32
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let ratio = min(side / image.size.width, side / image.size.height)
+        let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+        let origin = CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            image.draw(in: CGRect(origin: origin, size: size))
+        }
+    }
+}
+
+/// Site icon with a letter fallback while it loads (or when the site has none).
+struct FeedFaviconView: View {
+    let url: URL
+    var size: CGFloat = 28
+    var showsBackground = true
+    @State private var image: UIImage?
+
+    init(url: URL, size: CGFloat = 28, showsBackground: Bool = true) {
+        self.url = url
+        self.size = size
+        self.showsBackground = showsBackground
+        _image = State(initialValue: FaviconStore.shared.cachedInMemory(for: url))
+    }
+
+    private var letter: String {
+        String((FaviconStore.mainDomain(of: url.host) ?? "?").first ?? "?").uppercased()
+    }
+
+    var body: some View {
+        ZStack {
+            if showsBackground {
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+            }
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(showsBackground ? size * 0.14 : 0)
+                    .transition(.opacity)
+            } else {
+                Text(letter)
+                    .font(.system(size: size * 0.5, weight: .bold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
+        .animation(.easeOut(duration: 0.2), value: image != nil)
+        .task(id: FaviconStore.mainDomain(of: url.host) ?? "") {
+            image = await FaviconStore.shared.icon(for: url)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Feeds sheet
 
 struct RSSFeedsSheet: View {
@@ -526,6 +754,9 @@ struct RSSFeedsSheet: View {
     @State private var resultText: String?
     @State private var showFeedFry = false
     @State private var feedToDelete: RSSFeed?
+    @State private var feedToRename: RSSFeed?
+    @State private var renameText = ""
+    @State private var copiedFeedID: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -664,26 +895,65 @@ struct RSSFeedsSheet: View {
     private var feedList: some View {
         List {
             ForEach(engine.feeds) { feed in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(feed.title)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    Text(feed.url.absoluteString)
-                        .font(.system(size: 11))
-                        .foregroundColor(.gray)
-                        .lineLimit(1)
+                HStack(spacing: 10) {
+                    FeedFaviconView(url: feed.url, size: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(feed.title)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(feed.url.absoluteString)
+                            .font(.system(size: 11))
+                            .foregroundColor(.gray)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Button { copyURL(feed) } label: {
+                        Image(systemName: copiedFeedID == feed.id ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(copiedFeedID == feed.id ? .green : .white.opacity(0.55))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Copy feed URL")
+                    Button { startRename(feed) } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.55))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Rename \(feed.title)")
                 }
                 .padding(.vertical, 2)
                 .listRowBackground(Color.white.opacity(0.05))
+                .swipeActions(edge: .leading) {
+                    Button { copyURL(feed) } label: {
+                        Label("Copy URL", systemImage: "doc.on.doc")
+                    }
+                    .tint(.gray)
+                }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
                         feedToDelete = feed
                     } label: {
                         Label("Delete", systemImage: "trash")
                     }
+                    Button { startRename(feed) } label: {
+                        Label("Rename", systemImage: "pencil")
+                    }
+                    .tint(.blue)
                 }
                 .contextMenu {
+                    Button { copyURL(feed) } label: {
+                        Label("Copy Feed URL", systemImage: "doc.on.doc")
+                    }
+                    Button { startRename(feed) } label: {
+                        Label("Rename Feed", systemImage: "pencil")
+                    }
                     Button(role: .destructive) {
                         feedToDelete = feed
                     } label: {
@@ -694,6 +964,33 @@ struct RSSFeedsSheet: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        // Attached to the list (not the sheet root) so it can't clash with the Delete alert.
+        .alert(
+            "Rename Feed",
+            isPresented: Binding(get: { feedToRename != nil }, set: { if !$0 { feedToRename = nil } }),
+            presenting: feedToRename
+        ) { feed in
+            TextField("Feed name", text: $renameText)
+            Button("Save") { engine.renameFeed(feed, to: renameText) }
+            Button("Reset to Original") { Task { await engine.resetFeedTitle(feed) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { feed in
+            Text(feed.url.host ?? feed.url.absoluteString)
+        }
+    }
+
+    private func startRename(_ feed: RSSFeed) {
+        renameText = feed.title
+        feedToRename = feed
+    }
+
+    private func copyURL(_ feed: RSSFeed) {
+        UIPasteboard.general.string = feed.url.absoluteString
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation { copiedFeedID = feed.id }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            withAnimation { if copiedFeedID == feed.id { copiedFeedID = nil } }
+        }
     }
 
     private var emptyState: some View {

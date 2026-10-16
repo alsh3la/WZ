@@ -1,6 +1,6 @@
 //
 //  BrowserSettingsView.swift
-//  Wz
+//  Grim
 //
 //  Settings for the in-app browser: ad blocker (pop-ups, redirects, click
 //  ads), history, bookmarks (with folders + HTML import), cleaner, desktop
@@ -13,6 +13,7 @@
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
+import QuickLook
 
 // MARK: - Notification
 
@@ -108,6 +109,7 @@ final class BrowserSettingsStore: ObservableObject {
     @Published var saveHistory: Bool { didSet { defaults.set(saveHistory, forKey: "bs.saveHistory") } }
     @Published var extensionEnabled: Bool { didSet { defaults.set(extensionEnabled, forKey: "bs.extension") } }
     @Published var hideInspector: Bool { didSet { defaults.set(hideInspector, forKey: "bs.hideInspector") } }
+    @Published var webKitFirstDownloads: Bool { didSet { defaults.set(webKitFirstDownloads, forKey: "bs.webkitFirst") } }
     @Published var history: [BrowserHistoryEntry] { didSet { save(history, key: "bs.history") } }
     @Published var bookmarks: [BookmarkNode] { didSet { save(bookmarks, key: "bs.bookmarkTree") } }
 
@@ -119,6 +121,7 @@ final class BrowserSettingsStore: ObservableObject {
         javaScriptEnabled = d.object(forKey: "bs.js") as? Bool ?? true
         saveHistory = d.object(forKey: "bs.saveHistory") as? Bool ?? true
         hideInspector = d.object(forKey: "bs.hideInspector") as? Bool ?? false
+        webKitFirstDownloads = d.object(forKey: "bs.webkitFirst") as? Bool ?? false
         extensionEnabled = d.object(forKey: "bs.extension") as? Bool ?? false
         history = Self.load(key: "bs.history")
 
@@ -367,9 +370,18 @@ enum AdBlocker {
               return ADS.some(function (d) { return h === d || h.endsWith('.' + d); });
             } catch (e) { return false; }
           }
-          window.open = function () { return null; };
+          var realOpen = window.open;
+          window.open = function (u) {
+            try { if (u && /^(blob|data):/i.test(String(u))) return realOpen.apply(window, arguments); } catch (e) {}
+            return null;
+          };
           var realClick = HTMLAnchorElement.prototype.click;
           HTMLAnchorElement.prototype.click = function () {
+            // <a download href=blob:...> (often with target=_blank) is a file save, not a pop-under.
+            if (this.hasAttribute('download') || /^(blob|data):/i.test(this.href)) {
+              if (this.target === '_blank') this.removeAttribute('target');
+              return realClick.apply(this, arguments);
+            }
             if (this.target === '_blank' || isAd(this.href)) return;
             return realClick.apply(this, arguments);
           };
@@ -386,7 +398,7 @@ enum AdBlocker {
           function block(e) {
             var t = e.target;
             var a = t && t.closest ? t.closest('a[href]') : null;
-            if (a && (isAd(a.href) || (a.target === '_blank' && !a.isConnected))) {
+            if (a && !a.hasAttribute('download') && (isAd(a.href) || (a.target === '_blank' && !a.isConnected))) {
               e.preventDefault(); e.stopImmediatePropagation(); return;
             }
             if (isOverlay(t)) {
@@ -401,9 +413,23 @@ enum AdBlocker {
         """#.replacingOccurrences(of: "__DOMAINS__", with: domains)
     }
 
+    /// Pages often call URL.revokeObjectURL right after a.click(); WKDownload fetches the
+    /// blob asynchronously and then finds it gone. Keep blob URLs alive for a minute.
+    /// Installed even when the ad blocker is off.
+    private static let blobKeepAliveScript = #"""
+    (function () {
+      if (window.__rsBlobKeep) return; window.__rsBlobKeep = true;
+      var real = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = function (u) { setTimeout(function () { try { real(u); } catch (e) {} }, 60000); };
+    })();
+    """#
+
     static func apply(to controller: WKUserContentController, enabled: Bool) async {
         controller.removeAllContentRuleLists()
         controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: blobKeepAliveScript,
+                                              injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: false))
         guard enabled else { return }
         controller.addUserScript(WKUserScript(source: guardScript(),
                                               injectionTime: .atDocumentStart,
@@ -447,6 +473,10 @@ enum BrowserCleaner {
             HTTPCookieStorage.shared.cookies?.forEach { HTTPCookieStorage.shared.deleteCookie($0) }
         }
         if options.history { BrowserSettingsStore.shared.clearHistory() }
+        // Saved tab state holds scroll, history and typed form data.
+        if options.siteData || options.cookies { BrowserTabStore.clearStates() }
+        // Forget which hosts were switched to WebKit-only downloads.
+        if options.siteData { WebKitOnlyHosts.clear() }
     }
 }
 
@@ -874,6 +904,12 @@ struct BrowserSettingsView: View {
                 detail: "Hides the floating DevTools button and turns inspection off",
                 isOn: $store.hideInspector
             )
+            BSDivider()
+            BSToggleRow(
+                title: "Compatible Downloads",
+                detail: "Use the browser's own download. Fixes blocked links, but no 4-part speedup",
+                isOn: $store.webKitFirstDownloads
+            )
         }
     }
 
@@ -911,6 +947,17 @@ struct BrowserSettingsView: View {
             } label: {
                 BSNavRow(symbol: "bookmark.fill", color: BS.purple, title: "Bookmarks",
                          subtitle: "\(marks) bookmark\(marks == 1 ? "" : "s") · \(folders) folder\(folders == 1 ? "" : "s")")
+            }
+            .buttonStyle(BSRowButtonStyle())
+
+            BSDivider()
+
+            NavigationLink {
+                BrowserDownloadsPage(engine: viewModel.engine)
+            } label: {
+                let count = BlobStore.shared.listFiles().count
+                BSNavRow(symbol: "arrow.down.circle.fill", color: Color(red: 0.42, green: 0.85, blue: 0.55),
+                         title: "Downloads", subtitle: count == 1 ? "1 file" : "\(count) files")
             }
             .buttonStyle(BSRowButtonStyle())
 
@@ -1138,9 +1185,14 @@ private struct BrowserHistoryPage: View {
 
 // MARK: - Bookmarks Page (recursive: one page per folder)
 
-private struct BrowserBookmarksPage: View {
+struct BrowserBookmarksPage: View {
     let folderID: UUID?
     let onOpen: (URL) -> Void
+
+    init(folderID: UUID?, onOpen: @escaping (URL) -> Void) {
+        self.folderID = folderID
+        self.onOpen = onOpen
+    }
 
     @ObservedObject private var store = BrowserSettingsStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -1306,6 +1358,202 @@ private struct BrowserBookmarksPage: View {
             store.add(BookmarkNode(title: name), to: folderID)
         case .rename(let id):
             store.rename(id: id, to: name)
+        }
+    }
+}
+
+
+// MARK: - Downloads Page
+
+/// Files saved by the browser (Documents/Downloads) plus anything still downloading.
+private struct BrowserDownloadsPage: View {
+    @ObservedObject var engine: MultipartDownloadEngine
+    @Environment(\.dismiss) private var dismiss
+
+    private struct FileItem: Identifiable {
+        let url: URL
+        let size: Int64
+        let date: Date
+        var id: URL { url }
+    }
+
+    @State private var files: [FileItem] = []
+    @State private var preview: URL?
+    @State private var deleteTarget: FileItem?
+    @State private var confirmDeleteAll = false
+
+    private var active: [MultipartDownload] { engine.downloads.filter { $0.state != .completed } }
+
+    var body: some View {
+        BSScreen(
+            eyebrow: "BROWSER · DOWNLOADS",
+            title: "Downloads",
+            onBack: { dismiss() },
+            trailing: {
+                if !files.isEmpty {
+                    Button("Delete All") { confirmDeleteAll = true }
+                        .font(.system(size: 17))
+                        .foregroundColor(BS.red)
+                }
+            },
+            content: {
+                if !active.isEmpty {
+                    BSSection(title: "In Progress") {
+                        ForEach(Array(active.enumerated()), id: \.element.id) { index, download in
+                            if index > 0 { BSDivider() }
+                            BSActiveDownloadRow(download: download, engine: engine, onChange: reload)
+                        }
+                    }
+                }
+
+                if files.isEmpty && active.isEmpty {
+                    BSEmpty(symbol: "arrow.down.circle.fill", text: "No downloads yet")
+                } else if !files.isEmpty {
+                    BSSection(title: "Files", footer: "Tap to preview. Press and hold for more.") {
+                        ForEach(Array(files.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { BSDivider() }
+                            fileRow(item)
+                        }
+                    }
+                }
+            }
+        )
+        .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: .blobStoreDidAddFile)) { _ in reload() }
+        .onChange(of: engine.downloads.count) { _, _ in reload() }
+        .quickLookPreview($preview)
+        .confirmationDialog(
+            "Delete \"\(deleteTarget?.url.lastPathComponent ?? "file")\"?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete File", role: .destructive) {
+                if let target = deleteTarget { BlobStore.shared.delete(target.url); reload() }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Delete all downloaded files?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
+            Button("Delete All", role: .destructive) {
+                files.forEach { BlobStore.shared.delete($0.url) }
+                reload()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func fileRow(_ item: FileItem) -> some View {
+        let category = DownloadCategory.infer(fromURL: item.url.lastPathComponent)
+        return HStack(spacing: 0) {
+            Button { preview = item.url } label: {
+                HStack(spacing: 12) {
+                    BSIconTile(symbol: category.icon, color: category.accent, side: 38)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.url.lastPathComponent)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text("\(Format.size(Double(item.size))) · \(item.date.formatted(.relative(presentation: .named)))")
+                            .font(.system(size: 12))
+                            .foregroundColor(BS.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 14)
+                .padding(.vertical, 10)
+            }
+            .buttonStyle(BSRowButtonStyle())
+
+            ShareLink(item: item.url) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    .frame(width: 48, height: 48)
+            }
+        }
+        .contextMenu {
+            ShareLink(item: item.url) { Label("Share", systemImage: "square.and.arrow.up") }
+            Button(role: .destructive) { deleteTarget = item } label: { Label("Delete", systemImage: "trash") }
+        }
+    }
+
+    private func reload() {
+        // Skip files that are still being written.
+        let busy = Set(active.map { $0.destinationURL })
+        files = BlobStore.shared.listFiles()
+            .filter { !busy.contains($0) }
+            .map { url in
+                let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                return FileItem(url: url, size: Int64(v?.fileSize ?? 0), date: v?.contentModificationDate ?? .distantPast)
+            }
+            .sorted { $0.date > $1.date }
+    }
+}
+
+private struct BSActiveDownloadRow: View {
+    @ObservedObject var download: MultipartDownload
+    let engine: MultipartDownloadEngine
+    let onChange: () -> Void
+
+    private var isPaused: Bool { download.state == .paused }
+    private var canPause: Bool { (download.state == .downloading || download.state == .unsupportedFallback || isPaused) && !download.isLocal }
+
+    private var status: String {
+        let pct = Format.percent(download.progress)
+        switch download.state {
+        case .probing: return "Checking server…"
+        case .downloading, .unsupportedFallback: return "\(pct) · \(Format.speed(download.currentSpeed)) · ETA \(Format.eta(download.etaSeconds))"
+        case .paused: return "Paused · \(pct)"
+        case .failed(let message): return message
+        case .completed: return "Done"
+        }
+    }
+
+    var body: some View {
+        let category = DownloadCategory.infer(fromURL: download.suggestedFilename)
+        HStack(spacing: 12) {
+            BSIconTile(symbol: category.icon, color: category.accent, side: 38)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(download.suggestedFilename)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                if case .failed = download.state {
+                    Text(status).font(.system(size: 12)).foregroundColor(BS.red).lineLimit(2)
+                } else {
+                    ProgressView(value: min(max(download.progress, 0), 1)).tint(BS.link)
+                    Text(status).font(.system(size: 11, design: .monospaced)).foregroundColor(BS.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+
+            if canPause {
+                Button { engine.togglePause(download) } label: {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(BS.link)
+                        .frame(width: 36, height: 36)
+                }
+            }
+            Button {
+                engine.remove(download)
+                BlobStore.shared.delete(download.destinationURL)   // partial file
+                onChange()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(BS.tertiary)
+                    .frame(width: 36, height: 36)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .contextMenu {
+            if ["http", "https"].contains(download.sourceURL.scheme?.lowercased() ?? "") {
+                Button { UIPasteboard.general.string = download.sourceURL.absoluteString } label: {
+                    Label("Copy Link", systemImage: "link")
+                }
+            }
         }
     }
 }
