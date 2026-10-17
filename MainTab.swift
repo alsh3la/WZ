@@ -150,6 +150,7 @@ struct MainAppView: View {
     @State private var showWatchMenu = false
     @State private var showBrowserMenu = false      // long-press menu on the Browser icon
     @State private var showPasswordManager = false  // PasswordManager.swift
+    @AppStorage("watch.showsStreaming") private var watchShowsStreaming = false  // Watch tab shows the add-on streaming UI (StreamingRootView.swift)
     @AppStorage("watch.showsJellyfin") private var watchShowsJellyfin = false  // Watch tab shows Jellyfin instead of Movies / TV Shows (JellyfinSetupView.swift)
     @ObservedObject private var sharedRouter = IncomingURLRouter.shared
     @State private var cobaltRequest: CobaltRequest?  // Cobalt sheet opened from a shared social link
@@ -208,7 +209,9 @@ struct MainAppView: View {
                         // NavigationStack and doesn't inherit the tab bar's safe-area inset.
                         // Jellyfin (chosen in the same long-press menu) takes over this tab:
                         // first-time setup form, then the streaming library.
-                        if watchShowsJellyfin {
+                        if watchShowsStreaming {
+                            StreamingRootView(bottomInset: tabBarHeight)
+                        } else if watchShowsJellyfin {
                             JellyfinEntryView(embedded: true, bottomInset: tabBarHeight)
                         } else {
                             MediaLibraryView(bottomInset: tabBarHeight)
@@ -581,7 +584,7 @@ struct MainAppView: View {
             GeometryReader { proxy in
                 let rect = proxy[anchor]
                 let width: CGFloat = 170
-                let height: CGFloat = 44 * 3 + 20
+                let height: CGFloat = 44 * 4 + 30
                 let x = min(max(rect.midX, width / 2 + 16), proxy.size.width - width / 2 - 16)
 
                 ZStack {
@@ -592,6 +595,7 @@ struct MainAppView: View {
                         .transition(.opacity)
 
                     VStack(spacing: 10) {
+                        streamingOption()
                         jellyfinOption()
                         watchOption(.movie)
                         watchOption(.tvShow)
@@ -604,12 +608,59 @@ struct MainAppView: View {
         }
     }
 
+    /// Top entry of the Watch menu (above Jellyfin). Switches the Watch tab to the
+    /// add-on streaming UI: Discover, catalogs, details, player.
+    private func streamingOption() -> some View {
+        let selected = watchShowsStreaming
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            watchShowsStreaming = true
+            closeWatchMenu()
+            if selectedTab != .tvShows {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "puzzlepiece.extension.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Color(red: 0.62, green: 0.45, blue: 1.0))
+                Text("Streaming")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                }
+            }
+            .foregroundColor(selected ? .white : .white.opacity(0.9))
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.11, green: 0.11, blue: 0.12))
+                    .overlay(Capsule().fill(Color.white.opacity(selected ? 0.14 : 0)))
+                    .overlay(
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+            )
+        }
+        .buttonStyle(TabPressStyle())
+    }
+
     /// Top entry of the Watch menu. Switches the Watch tab to Jellyfin: the
     /// setup form the first time (no saved server), the library afterwards.
     private func jellyfinOption() -> some View {
-        let selected = watchShowsJellyfin
+        let selected = watchShowsJellyfin && !watchShowsStreaming
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            watchShowsStreaming = false
             watchShowsJellyfin = true
             closeWatchMenu()
             if selectedTab != .tvShows {
@@ -655,11 +706,12 @@ struct MainAppView: View {
     }
 
     private func watchOption(_ kind: MediaKind) -> some View {
-        let selected = !watchShowsJellyfin && libraryKindRaw == kind.rawValue
+        let selected = !watchShowsJellyfin && !watchShowsStreaming && libraryKindRaw == kind.rawValue
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             libraryKindRaw = kind.rawValue
             watchShowsJellyfin = false   // back from Jellyfin to the local library
+            watchShowsStreaming = false
             closeWatchMenu()
             if selectedTab != .tvShows {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }

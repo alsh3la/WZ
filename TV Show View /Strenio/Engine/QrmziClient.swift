@@ -1,0 +1,243 @@
+//
+//  QrmziClient.swift
+//  Grim
+//
+//  Created by rs on 17/10/2026.
+//
+
+
+//  QrmziClient.swift
+//  Multi-addon front for AddonClient. PlaybackEngine expects this type
+//  (it was missing from ADD_on.zip), so it is written here from the engine's
+//  call sites: streams(for:) and invalidateStreams(for:).
+//
+
+import Foundation
+
+public typealias QrmziError = AddonError
+
+public actor QrmziClient {
+    public static let shared = QrmziClient()
+
+    private struct Saved: Codable { var url: URL; var enabled: Bool }
+
+    private struct Loaded: Sendable {
+        let url: URL
+        let enabled: Bool
+        let client: AddonClient
+        let manifest: AddonManifest?
+    }
+
+    private let defaults: UserDefaults
+    private let storageKey: String
+    private var saved: [Saved]
+    private var clients: [URL: AddonClient] = [:]
+    private var byManifestID: [String: AddonClient] = [:]
+
+    public init(defaults: UserDefaults = .standard, key: String = "qrmzi.addons.v1") {
+        self.defaults = defaults
+        self.storageKey = key
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([Saved].self, from: data) {
+            saved = decoded
+        } else {
+            saved = []
+        }
+    }
+
+    // MARK: Add-ons
+
+    public func addons() async -> [AddonInfo] {
+        await loadAll().map { l in
+            let m = l.manifest
+            return AddonInfo(
+                id: m?.id ?? l.url.absoluteString, name: m?.name ?? l.url.host ?? "Add-on",
+                version: m?.version, description: m?.description, logo: .lenient(m?.logo),
+                manifestURL: l.url, enabled: l.enabled, isLoaded: m != nil,
+                resources: m?.resources.map(\.name) ?? [], types: m?.types ?? []
+            )
+        }
+    }
+
+    /// Accepts https://, stremio:// or a bare host path; appends /manifest.json when missing.
+    public func addAddon(from text: String) async throws {
+        let url = try Self.normalize(text)
+        if saved.contains(where: { $0.url == url }) { throw AddonError.alreadyInstalled }
+        let candidate = AddonClient(manifestURL: url)
+        let manifest = try await candidate.manifest(refresh: true)
+        guard !manifest.resources.isEmpty else { throw AddonError.invalidManifest("It provides no resources.") }
+        if manifest.behaviorHints?.configurationRequired == true { throw AddonError.needsConfiguration(manifest.name) }
+        guard !saved.contains(where: { $0.url == url }) else { return }
+        clients[url] = candidate
+        saved.append(Saved(url: url, enabled: true))
+        persist()
+    }
+
+    public func removeAddon(manifestURL: URL) {
+        saved.removeAll { $0.url == manifestURL }
+        clients[manifestURL] = nil
+        byManifestID[manifestURL.absoluteString] = nil
+        persist()
+    }
+
+    public func setEnabled(_ enabled: Bool, manifestURL: URL) {
+        guard let i = saved.firstIndex(where: { $0.url == manifestURL }) else { return }
+        saved[i].enabled = enabled
+        persist()
+    }
+
+    // MARK: Catalogs
+
+    /// Catalogs that can be listed without a query.
+    public func catalogs() async -> [CatalogRef] { await refs { $0.isBrowsable } }
+
+    public func items(in ref: CatalogRef, skip: Int = 0, genre: String? = nil) async throws -> [CatalogItem] {
+        guard let c = await client(forAddonID: ref.addonID) else { throw AddonError.notFound }
+        return try await c.catalog(type: ref.type, id: ref.catalogID, skip: skip, genre: genre)
+    }
+
+    /// Searches up to 12 search-capable catalogs in parallel; results keep addon order, deduplicated.
+    public func search(_ query: String) async -> [CatalogItem] {
+        var jobs: [(AddonClient, String, String)] = []
+        for l in await loadAll() where l.enabled {
+            for cat in l.manifest?.catalogs ?? [] where cat.supportsSearch { jobs.append((l.client, cat.type, cat.id)) }
+        }
+        jobs = Array(jobs.prefix(12))
+        var results = [[CatalogItem]](repeating: [], count: jobs.count)
+        await withTaskGroup(of: (Int, [CatalogItem]).self) { group in
+            for (i, job) in jobs.enumerated() {
+                group.addTask { (i, (try? await job.0.catalog(type: job.1, id: job.2, search: query)) ?? []) }
+            }
+            for await (i, items) in group { results[i] = items }
+        }
+        var seen = Set<String>()
+        return results.flatMap { $0 }.filter { seen.insert("\($0.type)|\($0.itemID)").inserted }
+    }
+
+    // MARK: Detail and streams
+
+    public func detail(for item: CatalogItem) async throws -> MediaDetail {
+        var lastError: Error = AddonError.notFound
+        var tried = Set<String>()
+        if let c = await client(forAddonID: item.addonID) {
+            tried.insert(item.addonID)
+            do { return try await c.detail(type: item.type, id: item.itemID) }
+            catch {
+                lastError = error
+                // The title's own add-on serves meta for it but failed: report that, don't open another add-on's title.
+                let servesMeta = (try? await c.manifest())?.supports("meta", type: item.type, id: item.itemID) ?? false
+                if servesMeta { throw error }
+            }
+        }
+        for l in await loadAll() where l.enabled {
+            guard let m = l.manifest, !tried.contains(l.url.absoluteString), m.supports("meta", type: item.type, id: item.itemID) else { continue }
+            do { return try await l.client.detail(type: item.type, id: item.itemID) } catch { lastError = error }
+        }
+        throw lastError
+    }
+
+    /// Streams from every enabled addon that serves this id. Played by VLC, so every container is kept.
+    public func streams(for episode: Episode) async throws -> [StreamSource] {
+        let capable = await loadAll().filter {
+            $0.enabled && ($0.manifest?.supports("stream", type: episode.type, id: episode.id) ?? false)
+        }
+        guard !capable.isEmpty else { throw AddonError.noStreams }
+        var buckets = [[StreamSource]](repeating: [], count: capable.count)
+        await withTaskGroup(of: (Int, [StreamSource]).self) { group in
+            for (i, l) in capable.enumerated() {
+                let c = l.client
+                group.addTask { (i, (try? await c.streams(type: episode.type, id: episode.id))?.sources ?? []) }
+            }
+            for await (i, list) in group { buckets[i] = list }
+        }
+        var seen = Set<String>()
+        let all = buckets.flatMap { $0 }.filter { seen.insert($0.id).inserted }
+        let result = all   // VLC plays mkv / avi / webm too, so nothing is dropped
+        guard !result.isEmpty else { throw AddonError.noStreams }
+        return result
+    }
+
+    /// Subtitles from every enabled add-on that offers the `subtitles` resource for this id.
+    public func subtitles(for episode: Episode) async -> [Subtitle] {
+        let capable = await loadAll().filter {
+            $0.enabled && ($0.manifest?.supports("subtitles", type: episode.type, id: episode.id) ?? false)
+        }
+        guard !capable.isEmpty else { return [] }
+        var buckets = [[Subtitle]](repeating: [], count: capable.count)
+        await withTaskGroup(of: (Int, [Subtitle]).self) { group in
+            for (i, l) in capable.enumerated() {
+                let c = l.client
+                group.addTask { (i, (try? await c.subtitles(type: episode.type, id: episode.id)) ?? []) }
+            }
+            for await (i, list) in group { buckets[i] = list }
+        }
+        var seen = Set<String>()
+        return buckets.flatMap { $0 }.filter { seen.insert($0.id).inserted }
+    }
+
+    public func invalidateStreams(for episode: Episode) async {
+        for c in clients.values { await c.invalidateStreams(type: episode.type, id: episode.id) }
+    }
+
+    // MARK: Internals
+
+    private func client(for url: URL) -> AddonClient {
+        if let c = clients[url] { return c }
+        let c = AddonClient(manifestURL: url)
+        clients[url] = c
+        return c
+    }
+
+    private func client(forAddonID id: String) async -> AddonClient? {
+        if let c = byManifestID[id] { return c }
+        _ = await loadAll()
+        return byManifestID[id]
+    }
+
+    private func loadAll() async -> [Loaded] {
+        let pairs = saved.map { ($0, client(for: $0.url)) }
+        var slots = [Loaded?](repeating: nil, count: pairs.count)
+        await withTaskGroup(of: (Int, AddonManifest?).self) { group in
+            for (i, pair) in pairs.enumerated() {
+                let c = pair.1
+                group.addTask { (i, try? await c.manifest()) }
+            }
+            for await (i, m) in group {
+                slots[i] = Loaded(url: pairs[i].0.url, enabled: pairs[i].0.enabled, client: pairs[i].1, manifest: m)
+            }
+        }
+        let loaded = slots.compactMap { $0 }
+        for l in loaded where l.manifest != nil { byManifestID[l.url.absoluteString] = l.client }
+        return loaded
+    }
+
+    private func refs(where include: (AddonManifest.Catalog) -> Bool) async -> [CatalogRef] {
+        var out: [CatalogRef] = []
+        for l in await loadAll() where l.enabled {
+            guard let m = l.manifest else { continue }
+            for cat in m.catalogs ?? [] where include(cat) {
+                out.append(CatalogRef(addonID: l.url.absoluteString, addonName: m.name, type: cat.type, catalogID: cat.id,
+                                      title: cat.name ?? cat.id, supportsSearch: cat.supportsSearch,
+                                      supportsSkip: cat.supportsSkip, genres: cat.genres))
+            }
+        }
+        return out
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: storageKey) }
+    }
+
+    static func normalize(_ text: String) throws -> URL {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("stremio://") { s = "https://" + String(s.dropFirst("stremio://".count)) }
+        if !s.contains("://") { s = "https://" + s }
+        guard var comps = URLComponents(string: s), let host = comps.host, !host.isEmpty,
+              ["http", "https"].contains(comps.scheme?.lowercased() ?? "") else { throw AddonError.badURL }
+        if !comps.path.lowercased().hasSuffix("manifest.json") {
+            comps.path = (comps.path.hasSuffix("/") ? comps.path : comps.path + "/") + "manifest.json"
+        }
+        guard let url = comps.url else { throw AddonError.badURL }
+        return url
+    }
+}

@@ -1,0 +1,156 @@
+//
+//  ContinueEntry.swift
+//  Grim
+//
+//  Created by rs on 17/10/2026.
+//
+
+
+//
+//  ContinueWatching.swift
+//  Recently watched titles (persisted), and the "Continue Watching" rail on Discover.
+//
+
+import SwiftUI
+
+struct ContinueEntry: Codable, Identifiable, Hashable {
+    /// Same as `CatalogItem.id`.
+    var id: String
+    var itemID: String
+    var type: String
+    var name: String
+    var poster: URL?
+    /// The episode's still. Optional so entries saved before this field existed still decode.
+    var thumbnail: URL?
+    var addonID: String
+    var addonName: String
+    /// The episode to resume, or (when `upNext`) the next one waiting.
+    var episodeID: String
+    var season: Int
+    var number: Int
+    var single: Bool     // a movie / title without episodes
+    var upNext: Bool     // the previous episode is finished
+    var updated: Date
+
+    var catalogItem: CatalogItem {
+        CatalogItem(itemID: itemID, type: type, name: name, poster: poster, addonID: addonID, addonName: addonName)
+    }
+
+    /// Best image for the vertical card: the poster, then the episode still. nil shows the first-letter placeholder.
+    var cardImage: URL? { poster ?? thumbnail }
+}
+
+@MainActor
+@Observable
+final class ContinueStore {
+    private(set) var entries: [ContinueEntry] = []
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let key: String
+
+    init(defaults: UserDefaults = .standard, key: String = "qrmzi.continue.v1") {
+        self.defaults = defaults
+        self.key = key
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([ContinueEntry].self, from: data) {
+            entries = decoded.sorted { $0.updated > $1.updated }
+        }
+    }
+
+    func record(_ entry: ContinueEntry) {
+        entries.removeAll { $0.id == entry.id }
+        entries.insert(entry, at: 0)
+        if entries.count > 20 { entries = Array(entries.prefix(20)) }
+        persist()
+    }
+
+    func remove(_ id: String) {
+        entries.removeAll { $0.id == id }
+        persist()
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
+    }
+}
+
+struct ContinueRail: View {
+    @Environment(StreamingHub.self) private var hub
+    let entries: [ContinueEntry]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Continue Watching")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(entries) { entry in
+                        NavigationLink(value: entry.catalogItem) { ContinueCard(entry: entry) }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { hub.history.remove(entry.id) } label: {
+                                    Label("Remove from Continue Watching", systemImage: "xmark.circle")
+                                }
+                            }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+}
+
+private struct ContinueCard: View {
+    @Environment(StreamingHub.self) private var hub
+    let entry: ContinueEntry
+
+    private static let width: CGFloat = 118
+
+    var body: some View {
+        let _ = hub.progressVersion
+        let progress = hub.engine.progress.entry(for: entry.episodeID)
+        let ratio = (!entry.upNext ? progress.map { $0.duration > 0 ? min($0.position / $0.duration, 1) : 0 } : nil) ?? 0
+
+        VStack(alignment: .leading, spacing: 8) {
+            // PosterImage shows the first letter of the title when the URL is nil or fails to load.
+            PosterImage(url: entry.cardImage, title: entry.name)
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay(alignment: .bottom) {
+                    if ratio > 0 {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.black.opacity(0.5))
+                                Rectangle().fill(BS.link).frame(width: geo.size.width * ratio)
+                            }
+                        }
+                        .frame(height: 4)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+            Text(entry.name)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Text(subtitle(progress))
+                .font(.system(size: 11))
+                .foregroundColor(BS.tertiary)
+                .lineLimit(1)
+        }
+        .frame(width: Self.width)
+        .contentShape(Rectangle())
+    }
+
+    private func subtitle(_ progress: ProgressStore.Entry?) -> String {
+        var bits: [String] = []
+        if entry.upNext { bits.append("Up next") }
+        if !entry.single { bits.append("S\(entry.season) · E\(entry.number)") }
+        if !entry.upNext, let p = progress, p.duration > p.position {
+            bits.append("\(max(Int((p.duration - p.position) / 60), 1)) min left")
+        }
+        return bits.joined(separator: " · ")
+    }
+}

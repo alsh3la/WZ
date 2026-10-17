@@ -1,0 +1,368 @@
+import Foundation
+
+/// Generic Stremio addon client: works with any spec-compliant addon manifest.
+public actor AddonClient {
+    public nonisolated let manifestURL: URL
+    public nonisolated let baseURL: URL
+
+    private let session: URLSession
+    private let requestTimeout: TimeInterval
+    private let streamTimeout: TimeInterval
+    private var cachedManifest: AddonManifest?
+    private var failure: (at: Date, error: Error)?   // short back-off so a dead add-on can't stall every call
+    private var catalogCache = TTLCache<[CatalogItem]>(ttl: 600)
+    private var detailCache = TTLCache<MediaDetail>(ttl: 900)
+    private var streamCache = TTLCache<StreamFetch>(ttl: 600) // signed URLs usually live for hours
+    private var subtitleCache = TTLCache<[Subtitle]>(ttl: 900)
+
+    public init(manifestURL: URL, requestTimeout: TimeInterval = 20, streamTimeout: TimeInterval = 45) {
+        self.manifestURL = manifestURL
+        self.baseURL = manifestURL.deletingLastPathComponent()
+        self.requestTimeout = requestTimeout
+        self.streamTimeout = streamTimeout
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(configuration: cfg)
+    }
+
+    // MARK: Manifest
+
+    public func manifest(refresh: Bool = false) async throws -> AddonManifest {
+        if !refresh, let cachedManifest { return cachedManifest }
+        if !refresh, let failure, Date().timeIntervalSince(failure.at) < 30 { throw failure.error }
+        do {
+            let m: AddonManifest = try await fetch(manifestURL, timeout: requestTimeout, retries: 1)
+            cachedManifest = m
+            failure = nil
+            return m
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let e as URLError where e.code == .cancelled {
+            throw e   // cancelled by the caller, not the add-on's fault
+        } catch is DecodingError {
+            failure = (Date(), AddonError.notAnAddon)
+            throw AddonError.notAnAddon
+        } catch {
+            failure = (Date(), error)
+            throw error
+        }
+    }
+
+    // MARK: Catalog
+
+    /// `skip` is an item offset; `search`/`genre` only work on catalogs that declare them.
+    public func catalog(type: String, id: String, skip: Int = 0, search: String? = nil, genre: String? = nil) async throws -> [CatalogItem] {
+        let m = try await manifest()
+        let path = Self.catalogPath(type: type, id: id, skip: skip, search: search, genre: genre)
+        if let hit = catalogCache.get(path) { return hit }
+
+        let dto: CatalogDTO = try await fetch(url(path), timeout: requestTimeout, retries: 1)
+        let items = (dto.metas ?? []).compactMap { m2 -> CatalogItem? in
+            guard let name = m2.name, !name.isEmpty else { return nil }
+            return CatalogItem(itemID: m2.id, type: m2.type ?? type, name: name,
+                               poster: .lenient(m2.poster), addonID: manifestURL.absoluteString, addonName: m.name)
+        }
+        catalogCache.set(path, items)
+        return items
+    }
+
+    // MARK: Detail
+
+    public func detail(type: String, id: String) async throws -> MediaDetail {
+        let m = try await manifest()
+        let key = "\(type)/\(id)"
+        if let hit = detailCache.get(key) { return hit }
+
+        let dto: MetaDTO = try await fetch(url("meta/\(Self.seg(type))/\(Self.seg(id)).json"), timeout: requestTimeout, retries: 1)
+        guard let meta = dto.meta else { throw AddonError.notFound }
+        let mediaType = meta.type ?? type
+
+        var episodes = (meta.videos ?? []).enumerated().map { index, v in
+            Episode(
+                id: v.id, mediaID: meta.id, type: mediaType,
+                title: v.title ?? v.name ?? "Episode \(v.episode ?? index + 1)",
+                season: v.season ?? 1, number: v.episode ?? index + 1,
+                thumbnail: .lenient(v.thumbnail), overview: v.overview
+            )
+        }
+        .sorted { a, b in
+            let sa = a.season == 0 ? Int.max : a.season   // specials last
+            let sb = b.season == 0 ? Int.max : b.season
+            return (sa, a.number) < (sb, b.number)
+        }
+        if episodes.isEmpty { // movies, or addons without a video list
+            episodes = [Episode(id: meta.id, mediaID: meta.id, type: mediaType, title: meta.name ?? "Play",
+                                season: 1, number: 1, thumbnail: .lenient(meta.background ?? meta.poster), overview: nil)]
+        }
+
+        let detail = MediaDetail(
+            itemID: meta.id, type: mediaType, name: meta.name ?? "",
+            overview: meta.description ?? "", poster: .lenient(meta.poster), background: .lenient(meta.background),
+            genres: meta.genres ?? [], releaseInfo: meta.releaseInfo, episodes: episodes, addonID: manifestURL.absoluteString
+        )
+        detailCache.set(key, detail)
+        return detail
+    }
+
+    // MARK: Streams
+
+    public struct StreamFetch: Sendable {
+        public let sources: [StreamSource]
+        /// Torrent / YouTube entries (`infoHash`, `ytId`) that need a streaming server.
+        public let unsupported: Int
+        /// Browser-only entries (`externalUrl`).
+        public let external: Int
+    }
+
+    public func streams(type: String, id: String) async throws -> StreamFetch {
+        let m = try await manifest()
+        let key = "\(type)/\(id)"
+        if let hit = streamCache.get(key) { return hit }
+
+        let dto: StreamsDTO = try await fetch(url("stream/\(Self.seg(type))/\(Self.seg(id)).json"), timeout: streamTimeout, retries: 0)
+        var sources: [StreamSource] = []
+        var unsupported = 0, external = 0
+        for case let s? in (dto.streams ?? []).map(\.value) {
+            if let source = StreamSource.make(from: s, addonID: manifestURL.absoluteString, addonName: m.name, base: baseURL) {
+                sources.append(source)
+            } else if s.infoHash != nil || s.ytId != nil {
+                unsupported += 1
+            } else if s.externalUrl != nil {
+                external += 1
+            }
+        }
+        let result = StreamFetch(sources: sources, unsupported: unsupported, external: external)
+        if !sources.isEmpty { streamCache.set(key, result) }
+        return result
+    }
+
+    public func invalidateStreams(type: String, id: String) { streamCache.remove("\(type)/\(id)") }
+
+    // MARK: Subtitles
+
+    /// Stremio `subtitles` resource: GET /subtitles/{type}/{videoId}.json -> { subtitles: [{ url, lang }] }.
+    public func subtitles(type: String, id: String) async throws -> [Subtitle] {
+        _ = try await manifest()
+        let key = "\(type)/\(id)"
+        if let hit = subtitleCache.get(key) { return hit }
+
+        let dto: SubtitlesDTO = try await fetch(url("subtitles/\(Self.seg(type))/\(Self.seg(id)).json"), timeout: requestTimeout, retries: 0)
+        var seen = Set<String>()
+        let list = (dto.subtitles ?? []).compactMap(\.value).compactMap { s -> Subtitle? in
+            guard let u = URL.lenient(s.url), ["http", "https"].contains(u.scheme?.lowercased() ?? ""),
+                  seen.insert(u.absoluteString).inserted else { return nil }
+            return Subtitle(language: s.lang ?? "und", url: u)
+        }
+        if !list.isEmpty { subtitleCache.set(key, list) }
+        return list
+    }
+
+    // MARK: Paths
+
+    // `CharacterSet.alphanumerics` is NOT usable here: it contains every Unicode letter,
+    // so Arabic (or any non-ASCII) text would pass through unencoded.
+    private static let unreserved = CharacterSet(charactersIn:
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    /// One path component, e.g. an id like "tt0944947:1:1" -> "tt0944947%3A1%3A1".
+    static func seg(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? s
+    }
+
+    /// Stremio extras: `key=value&key=value` with values URL-encoded, as the last path segment.
+    static func catalogPath(type: String, id: String, skip: Int, search: String?, genre: String?) -> String {
+        var parts: [String] = []
+        if let g = genre, !g.isEmpty { parts.append("genre=\(seg(g))") }
+        if let q = search?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty { parts.append("search=\(seg(q))") }
+        if skip > 0 { parts.append("skip=\(skip)") }
+        let base = "catalog/\(seg(type))/\(seg(id))"
+        return parts.isEmpty ? "\(base).json" : "\(base)/\(parts.joined(separator: "&")).json"
+    }
+
+    private func url(_ path: String) throws -> URL {
+        var base = baseURL.absoluteString
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let u = URL(string: base + "/" + path) else { throw AddonError.badURL }
+        return u
+    }
+
+    // MARK: Transport
+
+    private func fetch<T: Decodable>(_ url: URL, timeout: TimeInterval, retries: Int) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await session.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    throw AddonError.http(http.statusCode)
+                }
+                return try JSONDecoder().decode(T.self, from: data)
+            } catch let error as URLError where attempt < retries
+                && [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
+                attempt += 1
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        }
+    }
+}
+
+// MARK: - Wire format
+
+struct CatalogDTO: Decodable {
+    struct Meta: Decodable {
+        let id: String
+        let type: String?
+        let name: String?
+        let poster: String?
+    }
+    let metas: [Meta]?
+}
+
+struct MetaDTO: Decodable {
+    struct Video: Decodable {
+        let id: String
+        let title: String?
+        let name: String?
+        let season: Int?
+        let episode: Int?
+        let thumbnail: String?
+        let overview: String?
+    }
+    struct Meta: Decodable {
+        let id: String
+        let type: String?
+        let name: String?
+        let poster: String?
+        let background: String?
+        let description: String?
+        let genres: [String]?
+        let releaseInfo: String?
+        let videos: [Video]?
+    }
+    let meta: Meta?
+}
+
+/// Decodes to nil instead of failing, so one odd stream entry can't discard the whole list.
+struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+struct StreamDTO: Decodable {
+    struct Sub: Decodable { let url: String?; let lang: String? }
+    struct Hints: Decodable {
+        struct Proxy: Decodable { let request: [String: String]? }
+        let proxyHeaders: Proxy?
+    }
+    let name: String?
+    let title: String?
+    let description: String?
+    let url: String?
+    let externalUrl: String?
+    let ytId: String?
+    let infoHash: String?
+    let subtitles: [Sub]?
+    let behaviorHints: Hints?
+}
+
+struct SubtitlesDTO: Decodable {
+    let subtitles: [Lossy<StreamDTO.Sub>]?
+}
+
+struct StreamsDTO: Decodable {
+    let streams: [Lossy<StreamDTO>]?
+}
+
+// MARK: - Stream parsing
+
+extension StreamSource {
+    private static let unplayable: Set<String> = ["mkv", "avi", "wmv", "flv", "webm", "ogv", "ogg", "m2ts"]
+    private static let qualityRegex = try? NSRegularExpression(pattern: #"(?i)\b(2160|1440|1080|720|576|480|360)p\b|\b(4k)\b"#)
+
+    private static let audioLanguages = [
+        "English", "Arabic", "Hindi", "French", "Spanish", "German", "Italian", "Japanese", "Korean", "Russian",
+        "Turkish", "Portuguese", "Chinese", "Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Urdu",
+        "Persian", "Dutch", "Polish", "Thai", "Indonesian",
+    ]
+    private static let audioTags: [(pattern: String, label: String)] = [
+        ("dual[ ._-]?audio", "Dual Audio"), ("multi[ ._-]?(audio|lang\\w*)", "Multi Audio"),
+        ("atmos", "Atmos"), ("truehd", "TrueHD"), ("dts", "DTS"), ("(ddp|dd\\+|e-?ac-?3)", "DD+"),
+        ("(dd|ac-?3)", "DD"), ("aac", "AAC"), ("opus", "Opus"), ("[257]\\.[01]", "$0"),
+    ]
+
+    /// Audio hints the add-on put in the stream text: languages ("English subs" is ignored), tracks, codec, channels.
+    static func parseAudio(_ text: String) -> String? {
+        func has(_ pattern: String) -> String? {
+            guard let r = text.range(of: "(?i)\\b" + pattern + "(?![A-Za-z0-9])", options: .regularExpression) else { return nil }
+            return String(text[r])
+        }
+        var parts: [String] = []
+        for lang in audioLanguages where has(lang + "(?![ ._-]*(sub|cc))") != nil { parts.append(lang) }
+        for tag in audioTags {
+            guard let hit = has(tag.pattern) else { continue }
+            parts.append(tag.label == "$0" ? hit : tag.label)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    static func parseQuality(_ text: String) -> Int? {
+        guard let re = qualityRegex else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let m = re.firstMatch(in: text, range: range) else { return nil }
+        if m.range(at: 2).location != NSNotFound { return 2160 }
+        if let r = Range(m.range(at: 1), in: text) { return Int(text[r]) }
+        return nil
+    }
+
+    /// nil for anything that isn't a plain http(s) URL (torrents, YouTube ids, browser-only links).
+    static func make(from d: StreamDTO, addonID: String, addonName: String, base: URL) -> StreamSource? {
+        guard let url = URL.lenient(d.url), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+
+        func firstLine(_ s: String?) -> String? {
+            s?.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) }
+        }
+        let server = [firstLine(d.title), firstLine(d.name), Optional(addonName)]
+            .compactMap { $0 }.first { !$0.isEmpty }?
+            .replacingOccurrences(of: " (proxy)", with: "") ?? addonName
+
+        let ext = url.pathExtension.lowercased()
+        let relayed = url.host == base.host && url.path.hasPrefix("/hls/")
+        let kind: Kind = ext == "m3u8" || url.absoluteString.lowercased().contains(".m3u8") ? .hls : (relayed ? .relayed : .direct)
+
+        let text = [d.title, d.description, d.name].compactMap { $0 }.joined(separator: " ")
+        let subs = (d.subtitles ?? []).compactMap { s -> Subtitle? in
+            guard let u = URL.lenient(s.url) else { return nil }
+            return Subtitle(language: s.lang ?? "und", url: u)
+        }
+
+        return StreamSource(
+            addonID: addonID, addonName: addonName, server: server,
+            detail: d.description ?? d.title, kind: kind, url: url,
+            headers: d.behaviorHints?.proxyHeaders?.request ?? [:],
+            subtitles: subs, quality: parseQuality(text),
+            avFriendly: !unplayable.contains(ext),
+            audio: parseAudio(text)
+        )
+    }
+}
+
+// MARK: - Tiny TTL cache (actor-confined)
+
+struct TTLCache<Value> {
+    let ttl: TimeInterval
+    private var store: [String: (stamp: Date, value: Value)] = [:]
+
+    init(ttl: TimeInterval) { self.ttl = ttl }
+
+    mutating func get(_ key: String) -> Value? {
+        guard let entry = store[key] else { return nil }
+        if Date().timeIntervalSince(entry.stamp) < ttl { return entry.value }
+        store[key] = nil
+        return nil
+    }
+
+    mutating func set(_ key: String, _ value: Value) { store[key] = (Date(), value) }
+    mutating func remove(_ key: String) { store[key] = nil }
+}
