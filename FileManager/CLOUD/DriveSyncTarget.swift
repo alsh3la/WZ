@@ -10,12 +10,14 @@ import Combine
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue
     var id: String { rawValue }
 
     var folder: String {
         switch self {
         case .watchHistory: return "Watch History"
+        case .streamAddons: return "Stream Add-ons"
+        case .streamContinue: return "Stream Continue Watching"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -27,6 +29,8 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     var fileName: String {
         switch self {
         case .watchHistory: return "watch-history.json"
+        case .streamAddons: return "stream-addons.json"
+        case .streamContinue: return "stream-continue.json"
         case .rssFeeds: return "rss-feeds.json"
         case .bookmarks: return "bookmarks.json"
         case .history: return "history.json"
@@ -37,7 +41,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var mime: String {
         switch self {
-        case .watchHistory: return "application/json"
+        case .watchHistory, .streamAddons, .streamContinue: return "application/json"
         case .bookmarks, .history, .rssFeeds: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
@@ -46,6 +50,8 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .watchHistory: return "Watch History"
+        case .streamAddons: return "Stream Add-ons"
+        case .streamContinue: return "Stream Continue Watching"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -57,6 +63,8 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .watchHistory: return "play.rectangle.on.rectangle"
+        case .streamAddons: return "puzzlepiece.extension"
+        case .streamContinue: return "play.circle"
         case .rssFeeds: return "dot.radiowaves.left.and.right"
         case .bookmarks: return "bookmark"
         case .history: return "clock.arrow.circlepath"
@@ -239,6 +247,7 @@ final class DriveSyncEngine: ObservableObject {
     private let interval: TimeInterval = 24 * 60 * 60
     private var syncFolderID: String?
     private var historyCancellable: AnyCancellable?
+    private var streamCancellable: AnyCancellable?
 
     private init() {
         Self.installDefaultHooks()
@@ -255,6 +264,17 @@ final class DriveSyncEngine: ObservableObject {
             enabled.insert(.watchHistory)
             UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
         }
+        // Existing installs: switch the two stream targets on once.
+        if !UserDefaults.standard.bool(forKey: "DriveSync.streamTargetsAdded") {
+            UserDefaults.standard.set(true, forKey: "DriveSync.streamTargetsAdded")
+            enabled.insert(.streamAddons)
+            enabled.insert(.streamContinue)
+            UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+        }
+        // Stream player closed / add-ons changed: back up ~1 min later.
+        streamCancellable = NotificationCenter.default.publisher(for: .streamSyncDirty)
+            .debounce(for: .seconds(60), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in Task { await self?.syncStreamInBackground() } }
         // Back up watch progress ~1 min after playback activity stops (not only every 24 h).
         historyCancellable = PlaybackProgressStore.shared.$revision
             .dropFirst()
@@ -270,6 +290,17 @@ final class DriveSyncEngine: ObservableObject {
         defer { busy = false }
         do { try await autoSyncTarget(.watchHistory) }
         catch { status[.watchHistory] = error.localizedDescription }
+    }
+
+    /// Pull (merge) + push for the stream add-ons and stream Continue Watching. Silent unless it fails.
+    private func syncStreamInBackground() async {
+        guard autoSyncEnabled, !busy, GoogleAuth.shared.isSignedIn else { return }
+        busy = true
+        defer { busy = false }
+        for t in [DriveSyncTarget.streamAddons, .streamContinue] where enabled.contains(t) {
+            do { try await autoSyncTarget(t) }
+            catch { status[t] = error.localizedDescription }
+        }
     }
 
     /// Bookmarks (full folder tree) and history <-> BrowserSettingsStore.
@@ -340,7 +371,7 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history, .rssFeeds, .watchHistory:
+        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue:
             try await tolerantPull()
             try await push(t)
         case .userName:
@@ -392,6 +423,10 @@ final class DriveSyncEngine: ObservableObject {
         switch t {
         case .watchHistory:
             return try PlaybackProgressStore.shared.exportHistory()
+        case .streamAddons:
+            return try await StreamDriveSync.exportAddons()
+        case .streamContinue:
+            return try StreamDriveSync.exportContinue()
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -428,6 +463,10 @@ final class DriveSyncEngine: ObservableObject {
         switch t {
         case .watchHistory:
             try PlaybackProgressStore.shared.mergeHistory(data)
+        case .streamAddons:
+            try await StreamDriveSync.mergeAddons(data)
+        case .streamContinue:
+            try StreamDriveSync.mergeContinue(data)
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:

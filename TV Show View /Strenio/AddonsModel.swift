@@ -95,7 +95,12 @@ struct AddonsManagerView: View {
             installedSection
         }
         .task { await model.load() }
-        .onDisappear { if model.didChange { hub.catalogVersion += 1 } }
+        .onDisappear {
+            if model.didChange {
+                hub.catalogVersion += 1
+                NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+            }
+        }
         .confirmationDialog(
             "Remove \"\(removeTarget?.name ?? "add-on")\"?",
             isPresented: Binding(get: { removeTarget != nil }, set: { if !$0 { removeTarget = nil } }),

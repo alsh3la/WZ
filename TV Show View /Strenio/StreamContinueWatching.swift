@@ -64,6 +64,18 @@ final class ContinueStore {
         persist()
     }
 
+    /// Merges entries from another device: per title the most recently updated one wins.
+    func merge(_ remote: [ContinueEntry]) {
+        var byID: [String: ContinueEntry] = [:]
+        for e in entries { byID[e.id] = e }
+        for r in remote {
+            if let l = byID[r.id], l.updated >= r.updated { continue }
+            byID[r.id] = r
+        }
+        entries = Array(byID.values.sorted { $0.updated > $1.updated }.prefix(20))
+        persist()
+    }
+
     func remove(_ id: String) {
         entries.removeAll { $0.id == id }
         persist()

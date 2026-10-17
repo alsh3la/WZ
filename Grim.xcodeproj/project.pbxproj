@@ -39,6 +39,7 @@
 		5377B8F23082E4B200F2DE8B /* MusicTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F13082E4B100F2DE8B /* MusicTags.swift */; };
 		5377B8F43082E5D600F2DE8B /* MusicOnline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F33082E5D600F2DE8B /* MusicOnline.swift */; };
 		5377B8F8308308F400F2DE8B /* BookmarkNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F7308308F400F2DE8B /* BookmarkNode.swift */; };
+		5377B94530834DD900F2DE8B /* StreamDriveSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B94430834DD900F2DE8B /* StreamDriveSync.swift */; };
 		537DBD1C307E62140024134B /* VideoGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD19307E62140024134B /* VideoGridView.swift */; };
 		537DBD1D307E62140024134B /* VideoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD1A307E62140024134B /* VideoViewController.swift */; };
 		537DBD1E307E62140024134B /* VideoActionPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD18307E62140024134B /* VideoActionPopup.swift */; };
@@ -202,6 +203,7 @@
 		5377B8F13082E4B100F2DE8B /* MusicTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTags.swift; sourceTree = "<group>"; };
 		5377B8F33082E5D600F2DE8B /* MusicOnline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicOnline.swift; sourceTree = "<group>"; };
 		5377B8F7308308F400F2DE8B /* BookmarkNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarkNode.swift; sourceTree = "<group>"; };
+		5377B94430834DD900F2DE8B /* StreamDriveSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamDriveSync.swift; sourceTree = "<group>"; };
 		537DBD18307E62140024134B /* VideoActionPopup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoActionPopup.swift; sourceTree = "<group>"; };
 		537DBD19307E62140024134B /* VideoGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoGridView.swift; sourceTree = "<group>"; };
 		537DBD1A307E62140024134B /* VideoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoViewController.swift; sourceTree = "<group>"; };
@@ -576,6 +578,7 @@
 		D0728623AFB1BE5F4E5E63AD /* CLOUD */ = {
 			isa = PBXGroup;
 			children = (
+				5377B94430834DD900F2DE8B /* StreamDriveSync.swift */,
 				538FBF983082010F005AFCAB /* LibraryDriveBrowser.swift */,
 				528AFBF45826D328251B4374 /* DriveItem.swift */,
 				D3473899D259D697E4582FEC /* DriveSyncTarget.swift */,
@@ -898,6 +901,7 @@
 				B8CC414AE883548E6A757672 /* RSSFeed.swift in Sources */,
 				BDCB31E4D40516BE239D9A5A /* ResumePlaybackOverlayView.swift in Sources */,
 				5310F0A830807AAE0038990C /* SocialPlatform.swift in Sources */,
+				5377B94530834DD900F2DE8B /* StreamDriveSync.swift in Sources */,
 				110797384AD48AB9917BE3D3 /* ReverseImageSearchCore.swift in Sources */,
 				C12FD5B54EEB02283CFE55FB /* ReverseImageSearchScreens.swift in Sources */,
 				F131E7699E426168C82EA121 /* ReverseImageSearchViewController.swift in Sources */,

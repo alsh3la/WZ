@@ -50,6 +50,13 @@ final class StreamingHub {
         engine.stop()
         showPlayer = false
         progressVersion += 1
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+    }
+
+    /// Called after Drive sync merged data in, so rails and rows refresh.
+    func didSync(addons: Bool) {
+        progressVersion += 1
+        if addons { catalogVersion += 1 }
     }
 
     /// Latest partly-watched episode (resume), else the first unwatched one, else the first.

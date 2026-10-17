@@ -48,6 +48,32 @@ public final class ProgressStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Copy of every entry, for Drive sync.
+    public func snapshot() -> [String: Entry] {
+        lock.lock(); defer { lock.unlock() }
+        return entries
+    }
+
+    /// Merges entries from another device: the newer one wins, "watched" is never lost.
+    public func merge(_ remote: [String: Entry]) {
+        lock.lock()
+        for (id, r) in remote {
+            if let l = entries[id] {
+                if r.updated > l.updated {
+                    var n = r
+                    n.watched = r.watched || l.watched
+                    entries[id] = n
+                } else if r.watched, !l.watched {
+                    entries[id]?.watched = true
+                }
+            } else {
+                entries[id] = r
+            }
+        }
+        persistLocked()
+        lock.unlock()
+    }
+
     public func markWatched(_ id: String) {
         lock.lock()
         var e = entries[id] ?? Entry(position: 0, duration: 0, watched: true, updated: Date())

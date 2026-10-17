@@ -73,6 +73,25 @@ public actor QrmziClient {
         persist()
     }
 
+    /// Installed add-ons (manifest link + on/off), for Drive sync.
+    public func exportAddons() throws -> Data {
+        guard !saved.isEmpty else { throw DriveSyncError.nothingToUpload("Stream Add-ons") }
+        return try JSONEncoder().encode(saved)
+    }
+
+    /// Adds add-ons that exist on Drive but not here; local ones and their on/off state are kept.
+    /// Returns true when something was added.
+    public func mergeAddons(from data: Data) throws -> Bool {
+        let remote = try JSONDecoder().decode([Saved].self, from: data)
+        var changed = false
+        for r in remote where !saved.contains(where: { $0.url == r.url }) {
+            saved.append(r)
+            changed = true
+        }
+        if changed { persist() }
+        return changed
+    }
+
     public func removeAddon(manifestURL: URL) {
         saved.removeAll { $0.url == manifestURL }
         clients[manifestURL] = nil
