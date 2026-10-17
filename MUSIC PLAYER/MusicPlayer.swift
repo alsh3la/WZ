@@ -274,6 +274,8 @@ struct MusicView: View {
                 } label: {
                     Label("Play", systemImage: "play.fill")
                         .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundColor(.white)
                         .padding(.horizontal, 22).padding(.vertical, 11)
                         .background(Capsule().fill(LibraryTheme.accent))
@@ -281,6 +283,8 @@ struct MusicView: View {
                 Button { player.playShuffled(shown) } label: {
                     Label("Shuffle", systemImage: "shuffle")
                         .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundColor(.white)
                         .padding(.horizontal, 22).padding(.vertical, 11)
                         .background(Capsule().fill(LibraryTheme.card))

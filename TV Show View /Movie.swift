@@ -242,11 +242,10 @@ struct MoviesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             MediaHeader(eyebrow: "WATCH · FILMS", title: "Movies", subtitle: headerSubtitle) {
-                if !store.folders.isEmpty {
-                    MediaCircleButton(symbol: "arrow.clockwise") { store.rescan() }
-                }
-                MediaCircleButton(symbol: omdb.hasKey ? "key.fill" : "key") { showKey = true }
-                MediaCircleButton(symbol: "folder.badge.plus", filled: true) { requestAdd() }
+                MediaMoreMenu(hasFolders: !store.folders.isEmpty, hasKey: omdb.hasKey,
+                              onRefresh: { store.rescan() },
+                              onKey: { showKey = true },
+                              onAdd: { requestAdd() })
             }
             .padding(.horizontal, 20)
             .padding(.top, topPadding)
@@ -320,9 +319,10 @@ struct MoviesView: View {
                 HStack(spacing: 12) {
                     ForEach(continueMovies) { movie in
                         let info = omdb.info(for: movie.omdbKey)
-                        ContinueWatchingCard(
+                        MediaContinueCompactCard(
                             posterURL: info?.posterURL,
                             title: info?.title ?? movie.title,
+                            chip: "Resume",
                             subtitle: "\(Int(progress.progress(for: movie.url) * 100))% watched",
                             progress: progress.progress(for: movie.url),
                             symbol: "film.fill"

@@ -38,6 +38,7 @@
 		5377B8F03082DFB800F2DE8B /* MusicLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8EF3082DFB800F2DE8B /* MusicLyrics.swift */; };
 		5377B8F23082E4B200F2DE8B /* MusicTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F13082E4B100F2DE8B /* MusicTags.swift */; };
 		5377B8F43082E5D600F2DE8B /* MusicOnline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F33082E5D600F2DE8B /* MusicOnline.swift */; };
+		5377B8F8308308F400F2DE8B /* BookmarkNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F7308308F400F2DE8B /* BookmarkNode.swift */; };
 		537DBD1C307E62140024134B /* VideoGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD19307E62140024134B /* VideoGridView.swift */; };
 		537DBD1D307E62140024134B /* VideoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD1A307E62140024134B /* VideoViewController.swift */; };
 		537DBD1E307E62140024134B /* VideoActionPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537DBD18307E62140024134B /* VideoActionPopup.swift */; };
@@ -200,6 +201,7 @@
 		5377B8EF3082DFB800F2DE8B /* MusicLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLyrics.swift; sourceTree = "<group>"; };
 		5377B8F13082E4B100F2DE8B /* MusicTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTags.swift; sourceTree = "<group>"; };
 		5377B8F33082E5D600F2DE8B /* MusicOnline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicOnline.swift; sourceTree = "<group>"; };
+		5377B8F7308308F400F2DE8B /* BookmarkNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarkNode.swift; sourceTree = "<group>"; };
 		537DBD18307E62140024134B /* VideoActionPopup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoActionPopup.swift; sourceTree = "<group>"; };
 		537DBD19307E62140024134B /* VideoGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoGridView.swift; sourceTree = "<group>"; };
 		537DBD1A307E62140024134B /* VideoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoViewController.swift; sourceTree = "<group>"; };
@@ -580,6 +582,7 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				5377B8F7308308F400F2DE8B /* BookmarkNode.swift */,
 				538FC01330822350005AFCAB /* BrowserTabStore.swift */,
 				538FC01130822186005AFCAB /* BrowserSuggestionKind.swift */,
 				5310F0B23080CF050038990C /* Password Manager */,
@@ -817,6 +820,7 @@
 			files = (
 				F5EDA0EDD6D6F243E76D0E40 /* AppHeaderTheme.swift in Sources */,
 				E8EC7828D5D7FE66CC2EC817 /* AppSettingsStore+Export.swift in Sources */,
+				5377B8F8308308F400F2DE8B /* BookmarkNode.swift in Sources */,
 				537DBD25307E62230024134B /* TwitterViewController.swift in Sources */,
 				537DBD26307E62230024134B /* TweetCell.swift in Sources */,
 				537DBD27307E62230024134B /* UserProfileView.swift in Sources */,
@@ -951,7 +955,6 @@
 				CODE_SIGN_ENTITLEMENTS = Wz.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = T3ZV3S73YS;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -961,7 +964,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.4;
+				MARKETING_VERSION = 4.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grrim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1049,7 +1052,6 @@
 				CODE_SIGN_ENTITLEMENTS = Wz.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = T3ZV3S73YS;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1059,7 +1061,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.4;
+				MARKETING_VERSION = 4.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grrim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";

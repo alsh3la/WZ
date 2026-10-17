@@ -5,15 +5,17 @@
 //
 
 import SwiftUI
+import Combine
 
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory
     var id: String { rawValue }
 
     var folder: String {
         switch self {
+        case .watchHistory: return "Watch History"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -24,6 +26,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var fileName: String {
         switch self {
+        case .watchHistory: return "watch-history.json"
         case .rssFeeds: return "rss-feeds.json"
         case .bookmarks: return "bookmarks.json"
         case .history: return "history.json"
@@ -34,6 +37,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var mime: String {
         switch self {
+        case .watchHistory: return "application/json"
         case .bookmarks, .history, .rssFeeds: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
@@ -41,6 +45,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var title: String {
         switch self {
+        case .watchHistory: return "Watch History"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -51,6 +56,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
+        case .watchHistory: return "play.rectangle.on.rectangle"
         case .rssFeeds: return "dot.radiowaves.left.and.right"
         case .bookmarks: return "bookmark"
         case .history: return "clock.arrow.circlepath"
@@ -232,6 +238,7 @@ final class DriveSyncEngine: ObservableObject {
     private let lastSyncKey = "DriveSync.lastSync"
     private let interval: TimeInterval = 24 * 60 * 60
     private var syncFolderID: String?
+    private var historyCancellable: AnyCancellable?
 
     private init() {
         Self.installDefaultHooks()
@@ -242,6 +249,27 @@ final class DriveSyncEngine: ObservableObject {
         } else {
             enabled = Set(DriveSyncTarget.allCases)
         }
+        // Existing installs saved their list before Watch History existed: switch it on once.
+        if !UserDefaults.standard.bool(forKey: "DriveSync.watchHistoryAdded") {
+            UserDefaults.standard.set(true, forKey: "DriveSync.watchHistoryAdded")
+            enabled.insert(.watchHistory)
+            UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+        }
+        // Back up watch progress ~1 min after playback activity stops (not only every 24 h).
+        historyCancellable = PlaybackProgressStore.shared.$revision
+            .dropFirst()
+            .debounce(for: .seconds(60), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in Task { await self?.syncWatchHistoryInBackground() } }
+    }
+
+    /// Pull (merge) + push for Watch History only. Silent unless it fails.
+    private func syncWatchHistoryInBackground() async {
+        guard autoSyncEnabled, enabled.contains(.watchHistory), !busy,
+              GoogleAuth.shared.isSignedIn else { return }
+        busy = true
+        defer { busy = false }
+        do { try await autoSyncTarget(.watchHistory) }
+        catch { status[.watchHistory] = error.localizedDescription }
     }
 
     /// Bookmarks (full folder tree) and history <-> BrowserSettingsStore.
@@ -312,7 +340,7 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history, .rssFeeds:
+        case .bookmarks, .history, .rssFeeds, .watchHistory:
             try await tolerantPull()
             try await push(t)
         case .userName:
@@ -362,6 +390,8 @@ final class DriveSyncEngine: ObservableObject {
 
     private func payload(_ t: DriveSyncTarget) async throws -> Data {
         switch t {
+        case .watchHistory:
+            return try PlaybackProgressStore.shared.exportHistory()
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -396,6 +426,8 @@ final class DriveSyncEngine: ObservableObject {
             throw DriveSyncError.nothingOnDrive(t.title)
         }
         switch t {
+        case .watchHistory:
+            try PlaybackProgressStore.shared.mergeHistory(data)
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:

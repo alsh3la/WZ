@@ -650,6 +650,22 @@ final class BrowserViewModel: ObservableObject {
 
 struct WebView: UIViewRepresentable {
     @ObservedObject var viewModel: BrowserViewModel
+    @Environment(\.colorScheme) private var colorScheme   // re-runs updateUIView when the theme changes
+
+    /// The device's real light/dark setting (a window or SwiftUI override doesn't affect UIScreen's traits).
+    private static var systemStyle: UIUserInterfaceStyle {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?
+            .screen.traitCollection.userInterfaceStyle ?? .unspecified
+    }
+
+    /// Pins the web view to the system theme; this is what flips `prefers-color-scheme`
+    /// for Google, YouTube and every other site that supports dark mode.
+    @MainActor static func syncSystemTheme(_ webView: WKWebView) {
+        let style = systemStyle
+        webView.overrideUserInterfaceStyle = style
+        webView.underPageBackgroundColor = style == .dark ? .black : .white
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -662,6 +678,12 @@ struct WebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        Self.syncSystemTheme(webView)
+        context.coordinator.themeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak webView] _ in
+            guard let webView else { return }
+            MainActor.assumeIsolated { WebView.syncSystemTheme(webView) }
+        }
 
         // Records real finger touches so script-driven navigations that
         // happen with no recent touch can be told apart from user clicks.
@@ -707,13 +729,17 @@ struct WebView: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        _ = colorScheme
+        Self.syncSystemTheme(uiView)
+    }
 
     /// The web view is now rebuilt when switching between normal and private
     /// tabs, so its KVO observer must be removed before it deallocates.
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.removeObserver(coordinator, forKeyPath: #keyPath(WKWebView.estimatedProgress))
         coordinator.scrollSub = nil
+        if let o = coordinator.themeObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -736,6 +762,7 @@ struct WebView: UIViewRepresentable {
         /// Method of the latest main-frame request; POST-driven downloads can't be re-fetched.
         var lastMethod = "GET"
         var scrollSub: AnyCancellable?
+        var themeObserver: NSObjectProtocol?
         private var lastScrollY: CGFloat = 0
 
         func handleScroll(_ sv: UIScrollView) {

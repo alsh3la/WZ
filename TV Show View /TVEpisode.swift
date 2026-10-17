@@ -450,11 +450,10 @@ struct TVShowsView: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
                 MediaHeader(eyebrow: "WATCH · SERIES", title: "TV Shows", subtitle: headerSubtitle) {
-                    if !store.folders.isEmpty {
-                        MediaCircleButton(symbol: "arrow.clockwise") { store.rescan() }
-                    }
-                    MediaCircleButton(symbol: omdb.hasKey ? "key.fill" : "key") { showKey = true }
-                    MediaCircleButton(symbol: "folder.badge.plus", filled: true) { requestAdd() }
+                    MediaMoreMenu(hasFolders: !store.folders.isEmpty, hasKey: omdb.hasKey,
+                                  onRefresh: { store.rescan() },
+                                  onKey: { showKey = true },
+                                  onAdd: { requestAdd() })
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, topPadding)
@@ -532,10 +531,11 @@ struct TVShowsView: View {
                 HStack(spacing: 12) {
                     ForEach(continueEntries) { entry in
                         let info = omdb.info(for: entry.show.omdbKey)
-                        ContinueWatchingCard(
+                        MediaContinueCompactCard(
                             posterURL: info?.posterURL,
                             title: info?.title ?? entry.show.title,
-                            subtitle: "\(entry.up.buttonTitle) · \(entry.up.episode.code)",
+                            chip: entry.up.buttonTitle,
+                            subtitle: entry.up.episode.code,
                             progress: entry.up.progress,
                             symbol: "tv.fill"
                         ) { play(entry.up.episode, in: entry.show) }
@@ -729,7 +729,17 @@ struct TVShowDetailView: View {
                         .padding(.bottom, 4)
 
                     if let up = show.nextUp(using: progress) {
-                        playButton(up)
+                        TVNextUpHero(
+                            up: up,
+                            episodeTitle: tmdb.episodeName(showKey: show.omdbKey, imdbID: info?.imdbIDText,
+                                                           season: up.episode.season, episode: up.episode.episode),
+                            stillURL: tmdb.stillURL(showKey: show.omdbKey, imdbID: info?.imdbIDText,
+                                                    season: up.episode.season, episode: up.episode.episode)
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            if show.seasons.contains(up.episode.season) { select(up.episode.season) }
+                            play(up.episode)
+                        }
                     }
 
                     OMDBInfoCard(title: show.title,
@@ -774,44 +784,6 @@ struct TVShowDetailView: View {
 
     private var thumbTaskID: String {
         "\(activeSeason ?? -1)|\(tmdb.generation)|\(info?.imdbIDText ?? "")"
-    }
-
-    // MARK: Play button
-
-    private func playButton(_ up: TVNextUp) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if show.seasons.contains(up.episode.season) { select(up.episode.season) }
-            play(up.episode)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "play.fill").font(.system(size: 18, weight: .bold))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(up.buttonTitle)
-                        .font(.system(size: 17, weight: .bold, design: .rounded))
-                    Text(up.progress > 0
-                         ? "\(up.episode.code) · \(Int(up.progress * 100))% watched"
-                         : up.episode.code)
-                        .font(.system(size: 12, weight: .medium))
-                        .opacity(0.85)
-                }
-                Spacer()
-            }
-            .foregroundColor(.white)
-            .padding(.horizontal, 18)
-            .frame(height: 58)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(colors: [MediaStyle.accent, MediaStyle.accent.opacity(0.7)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-            )
-            .overlay(alignment: .bottom) {
-                if up.progress > 0 {
-                    MediaProgressBar(value: up.progress, height: 3).padding(.horizontal, 18).padding(.bottom, 6)
-                }
-            }
-        }
-        .buttonStyle(MediaPressStyle())
     }
 
     // MARK: Seasons

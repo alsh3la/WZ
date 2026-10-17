@@ -17,7 +17,7 @@
 //  • PosterFill / MediaPoster / MediaBackdrop – poster loading with shimmer
 //  • MediaHeader, MediaKindSwitcher, MediaControlsBar – header, Movies|TV pill,
 //    search + sort + list/grid controls
-//  • ContinueWatchingCard, MediaEmptyState, MediaSkeletonGrid, badges
+//  • MediaEmptyState, MediaSkeletonGrid, badges
 //
 
 import SwiftUI
@@ -112,11 +112,82 @@ final class PlaybackProgressStore: ObservableObject {
         revision += 1
     }
 
+    fileprivate func historySnapshot(positions: [String: Float]) -> [WatchHistoryRecord] {
+        watched.union(played.keys).union(positions.keys)
+            .filter { !$0.contains("://") }          // files outside Documents have no portable path
+            .sorted()
+            .map { WatchHistoryRecord(path: $0, watched: watched.contains($0),
+                                      lastPlayed: played[$0] ?? 0, position: positions[$0]) }
+    }
+
+    fileprivate func applyHistory(_ records: [WatchHistoryRecord]) -> Int {
+        let d = UserDefaults.standard
+        var changed = 0
+        for r in records where !r.path.isEmpty {
+            let key = "vlc_pos_" + LibraryPaths.url(forRelative: r.path).absoluteString
+            var touched = false
+            if r.watched, !watched.contains(r.path) {
+                watched.insert(r.path)
+                d.removeObject(forKey: key)
+                touched = true
+            }
+            if r.lastPlayed > (played[r.path] ?? 0) {
+                played[r.path] = r.lastPlayed
+                if !watched.contains(r.path), let p = r.position { d.set(p, forKey: key) }
+                touched = true
+            }
+            if touched { changed += 1 }
+        }
+        if changed > 0 { persist() }
+        return changed
+    }
+
     private func persist() {
         let d = UserDefaults.standard
         d.set(Array(watched), forKey: watchedKey)
         d.set(played, forKey: playedKey)
         revision += 1
+    }
+}
+
+// MARK: - Watch history sync (Drive)
+
+/// One file's history, keyed by Documents-relative path so it survives container-path changes
+/// and works across devices.
+struct WatchHistoryRecord: Codable, Equatable {
+    var path: String
+    var watched: Bool
+    var lastPlayed: Double      // seconds since 1970, 0 = never
+    var position: Float?        // resume point 0.01…0.99, nil = none
+}
+
+struct WatchHistoryFile: Codable {
+    var version = 1
+    var exportedAt = Date().timeIntervalSince1970
+    var records: [WatchHistoryRecord]
+}
+
+extension PlaybackProgressStore {
+    /// Every watched mark, last-played time and resume point as JSON (Movies and TV together).
+    func exportHistory() throws -> Data {
+        var positions: [String: Float] = [:]
+        for (key, value) in UserDefaults.standard.dictionaryRepresentation() where key.hasPrefix("vlc_pos_") {
+            guard let url = URL(string: String(key.dropFirst(8))),
+                  let p = (value as? NSNumber)?.floatValue, p > 0.01, p < 0.99 else { continue }
+            let rel = LibraryPaths.relativePath(for: url)
+            if !rel.isEmpty { positions[rel] = p }
+        }
+        let records = historySnapshot(positions: positions)
+        guard !records.isEmpty else { throw DriveSyncError.nothingToUpload("Watch History") }
+        return try JSONEncoder().encode(WatchHistoryFile(records: records))
+    }
+
+    /// Merge, never replace: watched is a union, the newer last-played time wins, and its resume
+    /// point is adopted only when the file isn't already watched. Returns how many files changed.
+    @discardableResult
+    func mergeHistory(_ data: Data) throws -> Int {
+        let file = try JSONDecoder().decode(WatchHistoryFile.self, from: data)
+        return applyHistory(file.records)
     }
 }
 
@@ -326,6 +397,31 @@ struct MediaCircleButton: View {
     }
 }
 
+/// "⋯" menu that replaces the separate Refresh / API Key / Add buttons in the library headers.
+struct MediaMoreMenu: View {
+    var hasFolders: Bool
+    var hasKey: Bool
+    let onRefresh: () -> Void
+    let onKey: () -> Void
+    let onAdd: () -> Void
+
+    var body: some View {
+        Menu {
+            if hasFolders {
+                Button(action: onRefresh) { Label("Refresh", systemImage: "arrow.clockwise") }
+            }
+            Button(action: onKey) { Label("API Key", systemImage: hasKey ? "key.fill" : "key") }
+            Button(action: onAdd) { Label("Add to Library", systemImage: "folder.badge.plus") }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.white.opacity(0.12)))
+        }
+    }
+}
+
 // MARK: - Header
 
 struct MediaHeader<Actions: View>: View {
@@ -497,57 +593,6 @@ struct MediaControlsBar: View {
             .contentTransition(.symbolEffect(.replace))
             .frame(width: 40, height: 40)
             .background(Circle().fill(Color.white.opacity(0.08)))
-    }
-}
-
-// MARK: - Continue Watching card
-
-struct ContinueWatchingCard: View {
-    let posterURL: String?
-    let title: String
-    let subtitle: String
-    /// 0 = "up next" (no bar), otherwise 0…1.
-    let progress: Float
-    let symbol: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack(alignment: .bottomLeading) {
-                PosterFill(urlString: posterURL, symbol: symbol, alignment: .top)
-
-                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .center, endPoint: .bottom)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.7))
-                        .lineLimit(1)
-                    if progress > 0 {
-                        MediaProgressBar(value: progress).padding(.top, 4)
-                    }
-                }
-                .padding(12)
-            }
-            .frame(width: 232, height: 132)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(alignment: .topTrailing) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(MediaStyle.accent))
-                    .padding(10)
-            }
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(MediaStyle.stroke, lineWidth: 0.5))
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(MediaPressStyle())
     }
 }
 
