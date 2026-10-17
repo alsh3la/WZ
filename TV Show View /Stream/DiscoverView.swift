@@ -53,18 +53,31 @@ struct DiscoverView: View {
                     .minimumScaleFactor(0.5)
             }
             Spacer()
-            Button { showAddons = true } label: {
-                Image(systemName: "puzzlepiece.extension.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(BS.secondary)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(BS.cardFill))
-                    .overlay(Circle().stroke(BS.cardStroke, lineWidth: 1))
+            HStack(spacing: 10) {
+                NavigationLink(value: LibraryRoute()) {
+                    headerIcon("heart.fill", tinted: !hub.favorites.entries.isEmpty)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("My Private Library")
+
+                Button { showAddons = true } label: {
+                    headerIcon("puzzlepiece.extension.fill", tinted: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add-ons")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add-ons")
         }
         .padding(.horizontal, 16)
+    }
+
+    /// Round header button; the library heart picks up the accent color once it has titles.
+    private func headerIcon(_ symbol: String, tinted: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundColor(tinted ? AccentThemeManager.shared.current.soft : BS.secondary)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(BS.cardFill))
+            .overlay(Circle().stroke(BS.cardStroke, lineWidth: 1))
     }
 
     private var searchField: some View {

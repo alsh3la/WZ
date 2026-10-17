@@ -624,7 +624,7 @@ struct MainAppView: View {
                 Image(systemName: "puzzlepiece.extension.fill")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(Color(red: 0.62, green: 0.45, blue: 1.0))
-                Text("Streaming")
+                Text("Stream")
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
                 Spacer(minLength: 0)
                 if selected {

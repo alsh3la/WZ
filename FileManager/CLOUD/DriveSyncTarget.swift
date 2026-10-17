@@ -407,6 +407,7 @@ final class DriveSyncEngine: ObservableObject {
             if upload { try await push(t) } else { try await pull(t) }
             let time = Date().formatted(date: .omitted, time: .shortened)
             status[t] = (upload ? "Uploaded " : "Downloaded ") + time
+            if !upload, let note = StreamDriveSync.takeNote(t) { status[t] = note + " · " + time }
         } catch {
             status[t] = error.localizedDescription
         }

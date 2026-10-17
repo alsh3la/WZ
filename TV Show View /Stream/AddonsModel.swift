@@ -95,6 +95,9 @@ struct AddonsManagerView: View {
             installedSection
         }
         .task { await model.load() }
+        .onReceive(NotificationCenter.default.publisher(for: .streamAddonsImported)) { _ in
+            Task { await model.load() }
+        }
         .onDisappear {
             if model.didChange {
                 hub.catalogVersion += 1

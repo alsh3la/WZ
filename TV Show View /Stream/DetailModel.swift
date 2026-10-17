@@ -7,7 +7,8 @@
 
 
 //  MediaDetailView.swift
-//  Title page: backdrop, meta, Play / Resume, overview, season picker, episodes.
+//  Title page: backdrop, meta, action dock (Resume / Favorite / Restart), overview,
+//  season picker, episodes. The dock itself lives in DetailActionDock.swift.
 //
 
 import SwiftUI
@@ -51,6 +52,8 @@ struct MediaDetailView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Color.clear.frame(height: 190)
                     titleBlock
+                    // Until the dock is available (it needs the episode list), the heart is still reachable.
+                    if detail == nil { favoritePill }
                     switch model.phase {
                     case .loading: ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 30)
                     case .failed(let message): failure(message)
@@ -65,6 +68,7 @@ struct MediaDetailView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
+        .swipeBack()
         .task {
             await model.load(item, client: hub.client)
             if let d = detail, selectedSeason == nil { selectedSeason = hub.target(for: d).episode.season }
@@ -111,6 +115,25 @@ struct MediaDetailView: View {
         }
     }
 
+    // MARK: Favorite
+
+    /// Keeps `item.id` (so the Library entry matches the catalog entry) but prefers the
+    /// fuller name / poster once the detail has loaded.
+    private var favoriteItem: CatalogItem {
+        CatalogItem(itemID: item.itemID, type: item.type,
+                    name: detail?.name ?? item.name,
+                    poster: detail?.poster ?? item.poster,
+                    addonID: item.addonID, addonName: item.addonName)
+    }
+
+    private func toggleFavorite() {
+        hub.favorites.toggle(favoriteItem)
+    }
+
+    private var favoritePill: some View {
+        FavoritePill(isOn: hub.favorites.contains(item.id), action: toggleFavorite)
+    }
+
     private func failure(_ message: String) -> some View {
         VStack(spacing: 12) {
             Text(message).font(.system(size: 14)).foregroundColor(BS.red).multilineTextAlignment(.center)
@@ -123,13 +146,13 @@ struct MediaDetailView: View {
 
     @ViewBuilder
     private func loaded(_ d: MediaDetail) -> some View {
-        let _ = hub.progressVersion   // refresh Play / Resume after the player closes
+        let _ = hub.progressVersion   // refresh Resume after the player closes
         if d.itemID != item.itemID {   // the add-on answered for a different id than we asked for
             Text("The add-on returned “\(d.itemID)” for the requested “\(item.itemID)”.")
                 .font(.system(size: 12))
                 .foregroundColor(.orange)
         }
-        playButton(d)
+        actionDock(d)
         if !d.overview.isEmpty {
             Text(d.overview)
                 .font(.system(size: 15))
@@ -139,23 +162,40 @@ struct MediaDetailView: View {
         if d.episodes.count > 1 { episodes(d) }
     }
 
-    private func playButton(_ d: MediaDetail) -> some View {
+    // MARK: Action dock
+
+    private func actionDock(_ d: MediaDetail) -> some View {
         let target = hub.target(for: d)
+        let ep = target.episode
+        let entry = hub.engine.progress.entry(for: ep.id)
         let single = d.episodes.count == 1
-        let tag = single ? "" : " S\(target.episode.season) · E\(target.episode.number)"
-        return Button { hub.play(target.episode, in: d) } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "play.fill")
-                Text((target.resuming ? "Resume" : "Play") + tag)
-            }
-            .font(.system(size: 17, weight: .bold, design: .rounded))
-            .foregroundColor(.black)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(LinearGradient(colors: AppHeaderTheme.eyebrowGradient, startPoint: .leading, endPoint: .trailing))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+        var ratio = 0.0
+        if target.resuming, let e = entry, e.duration > 0 { ratio = min(e.position / e.duration, 1) }
+
+        let headline = single
+            ? (target.resuming ? "Pick up where you left off" : "Watch now")
+            : "S\(ep.season) · E\(ep.number)"
+
+        var bits: [String] = []
+        if !single { bits.append(ep.title) }
+        if target.resuming, let e = entry, e.duration > e.position {
+            bits.append("\(max(Int((e.duration - e.position) / 60), 1)) min left")
         }
-        .buttonStyle(.plain)
+
+        return DetailActionDock(
+            resuming: target.resuming,
+            headline: headline,
+            subline: bits.isEmpty ? nil : bits.joined(separator: " · "),
+            ratio: ratio,
+            isFavorite: hub.favorites.contains(item.id),
+            onPlay: { hub.play(ep, in: d) },
+            onRestart: {
+                hub.engine.progress.clear(ep.id)   // forget the saved position, then start from 0
+                hub.play(ep, in: d)
+            },
+            onToggleFavorite: toggleFavorite
+        )
     }
 
     private func episodes(_ d: MediaDetail) -> some View {

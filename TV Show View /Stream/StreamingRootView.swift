@@ -7,7 +7,7 @@
 
 
 //  StreamingRootView.swift
-//  Entry point for the streaming UI: Discover → catalog / detail → player,
+//  Entry point for the streaming UI: Discover → catalog / detail / library → player,
 //  plus the Add-ons manager sheet.
 //
 
@@ -37,6 +37,7 @@ struct StreamingRootView: View {
             DiscoverView(showAddons: $showAddons)
                 .navigationDestination(for: CatalogItem.self) { MediaDetailView(item: $0) }
                 .navigationDestination(for: CatalogRef.self) { CatalogGridView(ref: $0) }
+                .navigationDestination(for: LibraryRoute.self) { _ in PrivateLibraryView() }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: bottomInset) }
         .environment(hub)

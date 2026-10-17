@@ -85,6 +85,7 @@ struct CatalogGridView: View {
                 BSEmpty(symbol: "film", text: "Nothing here")
             }
         }
+        .swipeBack()
         .task { if pager.items.isEmpty { await pager.loadMore() } }
     }
 

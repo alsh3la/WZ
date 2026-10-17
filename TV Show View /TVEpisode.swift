@@ -20,6 +20,7 @@
 //
 
 import SwiftUI
+import Combine
 
 // MARK: - Models
 
@@ -141,6 +142,8 @@ struct TVNextUp {
     }
 }
 
+extension TVNextUp: Equatable {}
+
 extension TVShow {
     /// Season / episode order, with specials (season 0) last.
     var playbackOrder: [TVEpisode] {
@@ -188,19 +191,44 @@ extension TVShow {
 struct TVShow: Identifiable, Hashable {
     let id: String            // lowercased title
     let title: String
-    var episodes: [TVEpisode]
+    var episodes: [TVEpisode] { didSet { reindex() } }
     var imdbID: String? = nil // reserved for OMDB step
+
+    /// Derived once whenever `episodes` changes (they used to be rebuilt on every access).
+    private(set) var seasons: [Int] = []
+    private var bySeason: [Int: [TVEpisode]] = [:]
+
+    init(id: String, title: String, episodes: [TVEpisode], imdbID: String? = nil) {
+        self.id = id
+        self.title = title
+        self.episodes = episodes
+        self.imdbID = imdbID
+        reindex()
+    }
+
+    private mutating func reindex() {
+        let grouped = Dictionary(grouping: episodes, by: \.season)
+        bySeason = grouped
+        seasons = grouped.keys.sorted()
+    }
 
     /// Cache key for OMDB lookups.
     var omdbKey: String { "t|\(title.lowercased())" }
 
-    var seasons: [Int] { Array(Set(episodes.map(\.season))).sorted() }
-    func episodes(in season: Int) -> [TVEpisode] { episodes.filter { $0.season == season } }
+    func episodes(in season: Int) -> [TVEpisode] { bySeason[season] ?? [] }
 
     var summary: String {
         let s = seasons.count
         return "\(s) season\(s == 1 ? "" : "s") · \(episodes.count) episode\(episodes.count == 1 ? "" : "s")"
     }
+
+    // Identity is the title. The synthesized versions compared / hashed every episode, which made
+    // NavigationLink(value:) and view diffing expensive for big shows.
+    static func == (a: TVShow, b: TVShow) -> Bool {
+        a.id == b.id && a.episodes.count == b.episodes.count
+    }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 // MARK: - Name Parsing
@@ -350,6 +378,172 @@ final class TVLibraryStore: LibraryFolderStore {
     }
 }
 
+// MARK: - Library view model (cached, debounced)
+
+/// Everything the grid needs per show, computed once per change instead of on every body pass.
+struct TVShowStats: Equatable {
+    var unwatched = 0
+    var lastActivity: Double = 0
+    var nextUp: TVNextUp? = nil
+}
+
+/// Builds the sorted / filtered rows and the Continue Watching list off the render path.
+/// Playback ticks and poster downloads arrive in bursts, so they are coalesced (debounced)
+/// before the stats are recomputed.
+@MainActor
+final class TVLibraryViewModel: ObservableObject {
+    struct Row: Identifiable, Equatable {
+        let show: TVShow
+        let title: String        // OMDB title when known
+        let year: Int
+        let rating: Double
+        let stats: TVShowStats
+        var id: String { show.id }
+
+        static func == (a: Row, b: Row) -> Bool {
+            a.show == b.show && a.title == b.title && a.year == b.year
+                && a.rating == b.rating && a.stats == b.stats
+        }
+    }
+
+    /// Sorted and filtered, ready for the grid.
+    @Published private(set) var rows: [Row] = []
+    @Published private(set) var continueRows: [Row] = []
+
+    private let library = TVLibraryStore.shared
+    private let progress = PlaybackProgressStore.shared
+    private let omdb = OMDBStore.shared
+
+    private var built: [Row] = []     // unsorted
+    private var all: [Row] = []       // sorted, unfiltered
+    private var sort: MediaSort = .title
+    private var query = ""
+    private var cancellables = Set<AnyCancellable>()
+    private var queryTask: Task<Void, Never>?
+
+    init() {
+        rebuild(library.shows)
+
+        library.$shows
+            .dropFirst()
+            .sink { [weak self] shows in self?.rebuild(shows) }      // value passed in: willSet-safe
+            .store(in: &cancellables)
+
+        progress.objectWillChange
+            .debounce(for: .milliseconds(600), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshStats() }
+            .store(in: &cancellables)
+
+        omdb.objectWillChange
+            .debounce(for: .milliseconds(350), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshMeta() }
+            .store(in: &cancellables)
+    }
+
+    // MARK: Inputs
+
+    func setSort(_ newSort: MediaSort) {
+        guard newSort != sort else { return }
+        sort = newSort
+        resort()
+    }
+
+    func setQuery(_ text: String) {
+        queryTask?.cancel()
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty {
+            query = ""
+            applyFilter()
+            return
+        }
+        queryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.query = q
+            self.applyFilter()
+        }
+    }
+
+    // MARK: Rebuilding
+
+    private func rebuild(_ shows: [TVShow]) {
+        built = shows.map { makeRow($0, stats: stats(for: $0)) }
+        resort()
+    }
+
+    /// Watched marks / progress changed: recompute stats, keep OMDB data.
+    private func refreshStats() {
+        built = built.map { makeRow($0.show, stats: stats(for: $0.show)) }
+        resort()
+    }
+
+    /// OMDB info changed: refresh titles / year / rating, keep stats.
+    private func refreshMeta() {
+        built = built.map { makeRow($0.show, stats: $0.stats) }
+        resort()
+    }
+
+    private func makeRow(_ show: TVShow, stats: TVShowStats) -> Row {
+        let info = omdb.info(for: show.omdbKey)
+        return Row(show: show,
+                   title: info?.title ?? show.title,
+                   year: Int(String((info?.yearText ?? "").prefix(4))) ?? 0,
+                   rating: Double(info?.ratingText ?? "") ?? 0,
+                   stats: stats)
+    }
+
+    /// One pass over the show's episodes (plus a single nextUp), instead of one per card per render.
+    private func stats(for show: TVShow) -> TVShowStats {
+        var unwatched = 0
+        var last = 0.0
+        for ep in show.episodes {
+            let url = ep.url
+            if !progress.isWatched(url) { unwatched += 1 }
+            let t = progress.lastPlayed(url)
+            if t > last { last = t }
+        }
+        return TVShowStats(unwatched: unwatched, lastActivity: last, nextUp: show.nextUp(using: progress))
+    }
+
+    private func resort() {
+        let byTitle: (Row, Row) -> Bool = {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+        switch sort {
+        case .title:
+            all = built.sorted(by: byTitle)
+        case .year:
+            all = built.sorted { $0.year != $1.year ? $0.year > $1.year : byTitle($0, $1) }
+        case .rating:
+            all = built.sorted { $0.rating != $1.rating ? $0.rating > $1.rating : byTitle($0, $1) }
+        case .recent:
+            all = built.sorted {
+                $0.stats.lastActivity != $1.stats.lastActivity
+                    ? $0.stats.lastActivity > $1.stats.lastActivity : byTitle($0, $1)
+            }
+        }
+
+        // Shows with activity that still have something to watch: resume or the next episode.
+        let cont = built
+            .filter { row in
+                guard row.stats.lastActivity > 0, let up = row.stats.nextUp else { return false }
+                return up.kind == .resume || up.kind == .next
+            }
+            .sorted { $0.stats.lastActivity > $1.stats.lastActivity }
+        if cont != continueRows { continueRows = cont }
+
+        applyFilter()
+    }
+
+    private func applyFilter() {
+        let list = query.isEmpty ? all : all.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.show.title.localizedCaseInsensitiveContains(query)
+        }
+        if list != rows { rows = list }
+    }
+}
+
 // MARK: - Main View
 
 struct TVShowsView: View {
@@ -364,7 +558,10 @@ struct TVShowsView: View {
     @ObservedObject private var store = TVLibraryStore.shared
     @ObservedObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var omdb = OMDBStore.shared
-    @ObservedObject private var progress = PlaybackProgressStore.shared
+    /// Not observed on purpose: playback ticks must not re-render the whole library.
+    /// The view model publishes cached, debounced stats instead.
+    private let progress = PlaybackProgressStore.shared
+    @StateObject private var vm = TVLibraryViewModel()
 
     @AppStorage("library.layout") private var layoutRaw = MediaLayout.grid.rawValue
     @AppStorage("library.sort.tv") private var sortRaw = MediaSort.title.rawValue
@@ -380,62 +577,6 @@ struct TVShowsView: View {
 
     private func play(_ ep: TVEpisode, in show: TVShow) {
         if let onPlay { onPlay(ep, show.episodes) } else { TVPlayerPresenter.play(ep, queue: show.episodes) }
-    }
-
-    // MARK: Derived data
-
-    private func displayTitle(_ s: TVShow) -> String { omdb.info(for: s.omdbKey)?.title ?? s.title }
-
-    private func yearValue(_ s: TVShow) -> Int {
-        guard let t = omdb.info(for: s.omdbKey)?.yearText else { return 0 }
-        return Int(String(t.prefix(4))) ?? 0
-    }
-
-    private func ratingValue(_ s: TVShow) -> Double {
-        Double(omdb.info(for: s.omdbKey)?.ratingText ?? "") ?? 0
-    }
-
-    private var visibleShows: [TVShow] {
-        var list = store.shows
-        if !trimmedQuery.isEmpty {
-            list = list.filter {
-                displayTitle($0).localizedCaseInsensitiveContains(trimmedQuery)
-                    || $0.title.localizedCaseInsensitiveContains(trimmedQuery)
-            }
-        }
-        let byTitle: (TVShow, TVShow) -> Bool = {
-            displayTitle($0).localizedCaseInsensitiveCompare(displayTitle($1)) == .orderedAscending
-        }
-        switch sort {
-        case .title:
-            return list.sorted(by: byTitle)
-        case .year:
-            return list.sorted { yearValue($0) != yearValue($1) ? yearValue($0) > yearValue($1) : byTitle($0, $1) }
-        case .rating:
-            return list.sorted { ratingValue($0) != ratingValue($1) ? ratingValue($0) > ratingValue($1) : byTitle($0, $1) }
-        case .recent:
-            return list.sorted {
-                let a = $0.lastActivity(using: progress), b = $1.lastActivity(using: progress)
-                return a != b ? a > b : byTitle($0, $1)
-            }
-        }
-    }
-
-    private struct ContinueEntry: Identifiable {
-        let show: TVShow
-        let up: TVNextUp
-        var id: String { show.id }
-    }
-
-    /// Shows with activity that still have something to watch: resume or the next episode.
-    private var continueEntries: [ContinueEntry] {
-        store.shows.compactMap { show -> ContinueEntry? in
-            guard show.lastActivity(using: progress) > 0,
-                  let up = show.nextUp(using: progress),
-                  up.kind == .resume || up.kind == .next else { return nil }
-            return ContinueEntry(show: show, up: up)
-        }
-        .sorted { $0.show.lastActivity(using: progress) > $1.show.lastActivity(using: progress) }
     }
 
     private var headerSubtitle: String {
@@ -471,6 +612,9 @@ struct TVShowsView: View {
             }
         }
         .tint(.white)
+        .onAppear { vm.setSort(sort) }
+        .onChange(of: sortRaw) { _, _ in vm.setSort(sort) }
+        .onChange(of: query) { _, new in vm.setQuery(new) }
         .sheet(isPresented: $showKey) { OMDBKeySheet() }
         .task {
             if !store.folders.isEmpty && store.shows.isEmpty { store.rescan() }
@@ -497,11 +641,11 @@ struct TVShowsView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     MediaControlsBar(query: $query, sortKey: "library.sort.tv", placeholder: "Search shows")
 
-                    if trimmedQuery.isEmpty && !continueEntries.isEmpty {
+                    if trimmedQuery.isEmpty && !vm.continueRows.isEmpty {
                         continueSection
                     }
 
-                    if visibleShows.isEmpty {
+                    if vm.rows.isEmpty {
                         Text("No shows match “\(trimmedQuery)”")
                             .font(.subheadline)
                             .foregroundColor(.white.opacity(0.5))
@@ -529,18 +673,20 @@ struct TVShowsView: View {
             MediaSectionTitle(text: "Continue Watching")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(continueEntries) { entry in
-                        let info = omdb.info(for: entry.show.omdbKey)
-                        MediaContinueCompactCard(
-                            posterURL: info?.posterURL,
-                            title: info?.title ?? entry.show.title,
-                            chip: entry.up.buttonTitle,
-                            subtitle: entry.up.episode.code,
-                            progress: entry.up.progress,
-                            symbol: "tv.fill"
-                        ) { play(entry.up.episode, in: entry.show) }
-                        .task(id: omdb.generation) {
-                            await omdb.load(key: entry.show.omdbKey, title: entry.show.title, year: nil, isSeries: true)
+                    ForEach(vm.continueRows) { row in
+                        if let up = row.stats.nextUp {
+                            let info = omdb.info(for: row.show.omdbKey)
+                            MediaContinueCompactCard(
+                                posterURL: info?.posterURL,
+                                title: info?.title ?? row.show.title,
+                                chip: up.buttonTitle,
+                                subtitle: up.episode.code,
+                                progress: up.progress,
+                                symbol: "tv.fill"
+                            ) { play(up.episode, in: row.show) }
+                            .task(id: omdb.generation) {
+                                await omdb.load(key: row.show.omdbKey, title: row.show.title, year: nil, isSeries: true)
+                            }
                         }
                     }
                 }
@@ -556,26 +702,27 @@ struct TVShowsView: View {
     private var collection: some View {
         if layout == .grid {
             LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(visibleShows) { show in
-                    NavigationLink(value: show) { showCard(show) }
+                ForEach(vm.rows) { row in
+                    NavigationLink(value: row.show) { showCard(row) }
                         .buttonStyle(MediaPressStyle())
-                        .contextMenu { menuItems(for: show) }
+                        .contextMenu { menuItems(for: row) }
                 }
             }
         } else {
             LazyVStack(spacing: 12) {
-                ForEach(visibleShows) { show in
-                    NavigationLink(value: show) { showRow(show) }
+                ForEach(vm.rows) { row in
+                    NavigationLink(value: row.show) { showRow(row) }
                         .buttonStyle(MediaPressStyle())
-                        .contextMenu { menuItems(for: show) }
+                        .contextMenu { menuItems(for: row) }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func menuItems(for show: TVShow) -> some View {
-        if let up = show.nextUp(using: progress) {
+    private func menuItems(for row: TVLibraryViewModel.Row) -> some View {
+        let show = row.show
+        if let up = row.stats.nextUp {
             Button { play(up.episode, in: show) } label: {
                 Label("\(up.buttonTitle) \(up.episode.code)", systemImage: "play.fill")
             }
@@ -588,9 +735,10 @@ struct TVShowsView: View {
         }
     }
 
-    private func showCard(_ show: TVShow) -> some View {
+    private func showCard(_ row: TVLibraryViewModel.Row) -> some View {
+        let show = row.show
         let info = omdb.info(for: show.omdbKey)
-        let unwatched = show.unwatchedCount(using: progress)
+        let unwatched = row.stats.unwatched
 
         return VStack(alignment: .leading, spacing: 7) {
             MediaPoster(urlString: info?.posterURL, symbol: "tv.fill")
@@ -622,9 +770,10 @@ struct TVShowsView: View {
         }
     }
 
-    private func showRow(_ show: TVShow) -> some View {
+    private func showRow(_ row: TVLibraryViewModel.Row) -> some View {
+        let show = row.show
         let info = omdb.info(for: show.omdbKey)
-        let unwatched = show.unwatchedCount(using: progress)
+        let unwatched = row.stats.unwatched
         let sub = [show.summary, info?.ratingText.map { "★ \($0)" }]
             .compactMap { $0 }.joined(separator: " · ")
 
@@ -669,6 +818,8 @@ struct TVShowsView: View {
 
 // MARK: - Show Detail
 
+private struct NextUpSnapshot { let value: TVNextUp? }
+
 struct TVShowDetailView: View {
     let show: TVShow
     let onPlay: ((TVEpisode, [TVEpisode]) -> Void)?
@@ -682,8 +833,21 @@ struct TVShowDetailView: View {
     @State private var showKey = false
     @State private var showSource = false
     @State private var selectedSeason: Int?
+    /// nextUp sorts every episode and reads progress for each; computed once per change, not per access.
+    @State private var upSnapshot: NextUpSnapshot?
 
     private var info: OMDBInfo? { omdb.info(for: show.omdbKey) }
+
+    private var nextUp: TVNextUp? {
+        if let upSnapshot { return upSnapshot.value }
+        return show.nextUp(using: progress)      // first render only
+    }
+
+    private func refreshNextUp() {
+        let fresh = show.nextUp(using: progress)
+        if let current = upSnapshot, current.value == fresh { return }
+        upSnapshot = NextUpSnapshot(value: fresh)
+    }
 
     // MARK: Season selection
 
@@ -694,7 +858,7 @@ struct TVShowDetailView: View {
     private var activeSeason: Int? {
         if let s = selectedSeason, show.seasons.contains(s) { return s }
         if let saved = UserDefaults.standard.object(forKey: seasonKey) as? Int, show.seasons.contains(saved) { return saved }
-        if let up = show.nextUp(using: progress), show.seasons.contains(up.episode.season) { return up.episode.season }
+        if let up = nextUp, show.seasons.contains(up.episode.season) { return up.episode.season }
         return show.seasons.first
     }
 
@@ -728,7 +892,7 @@ struct TVShowDetailView: View {
                         .foregroundColor(.white)
                         .padding(.bottom, 4)
 
-                    if let up = show.nextUp(using: progress) {
+                    if let up = nextUp {
                         TVNextUpHero(
                             up: up,
                             episodeTitle: tmdb.episodeName(showKey: show.omdbKey, imdbID: info?.imdbIDText,
@@ -764,6 +928,8 @@ struct TVShowDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refreshNextUp() }
+        .onChange(of: progress.revision) { _, _ in refreshNextUp() }
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(isPresented: $showKey) { OMDBKeySheet() }
         .sheet(isPresented: $showSource) {

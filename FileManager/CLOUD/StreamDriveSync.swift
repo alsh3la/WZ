@@ -1,40 +1,41 @@
 //
-//  StreamContinueBundle.swift
-//  Grim
-//
-//  Created by rs on 17/10/2026.
-//
-
-
-//
 //  StreamDriveSync.swift
-//  Drive sync payloads for the streaming add-ons and stream Continue Watching.
+//  Drive sync payloads for the streaming add-ons and stream Continue Watching
+//  (which also carries the Private Library favorites).
 //  Wired into DriveSyncTarget (.streamAddons / .streamContinue) in DriveSyncTarget.swift.
 //
 
 import Foundation
 
 extension Notification.Name {
-    /// Posted when stream data worth backing up changed (player closed, add-ons edited).
+    /// Posted when stream data worth backing up changed (player closed, add-ons edited, favorites changed).
     static let streamSyncDirty = Notification.Name("StreamSyncDirty")
+    /// Posted after Drive sync added add-ons, so an open Add-ons screen reloads its list.
+    static let streamAddonsImported = Notification.Name("StreamAddonsImported")
 }
 
 /// Continue Watching entries plus the watch progress they point at, so the progress bar
-/// and resume position follow the entries to another device.
+/// and resume position follow the entries to another device. Also carries the Private
+/// Library favorites; `favorites` is optional so files uploaded before it existed still load.
 struct StreamContinueBundle: Codable {
     var entries: [ContinueEntry]
     var progress: [String: ProgressStore.Entry]
+    var favorites: [FavoriteEntry]?
 }
 
 @MainActor
 enum StreamDriveSync {
 
-    // MARK: Continue Watching
+    // MARK: Continue Watching + Favorites
 
     static func exportContinue() throws -> Data {
         let hub = StreamingHub.shared
-        let bundle = StreamContinueBundle(entries: hub.history.entries, progress: hub.engine.progress.snapshot())
-        guard !bundle.entries.isEmpty || !bundle.progress.isEmpty else {
+        let bundle = StreamContinueBundle(
+            entries: hub.history.entries,
+            progress: hub.engine.progress.snapshot(),
+            favorites: hub.favorites.snapshot()
+        )
+        guard !bundle.entries.isEmpty || !bundle.progress.isEmpty || !(bundle.favorites ?? []).isEmpty else {
             throw DriveSyncError.nothingToUpload(DriveSyncTarget.streamContinue.title)
         }
         return try JSONEncoder().encode(bundle)
@@ -45,6 +46,7 @@ enum StreamDriveSync {
         let hub = StreamingHub.shared
         hub.engine.progress.merge(bundle.progress)
         hub.history.merge(bundle.entries)
+        if let favorites = bundle.favorites { hub.favorites.merge(favorites) }
         hub.didSync(addons: false)
     }
 
@@ -55,7 +57,20 @@ enum StreamDriveSync {
     }
 
     static func mergeAddons(_ data: Data) async throws {
-        let changed = try await QrmziClient.shared.mergeAddons(from: data)
-        if changed { StreamingHub.shared.didSync(addons: true) }
+        let added = try await QrmziClient.shared.mergeAddons(from: data)
+        notes[.streamAddons] = added == 0 ? "Already up to date" : "Imported \(added) add-on\(added == 1 ? "" : "s")"
+        if added > 0 {
+            StreamingHub.shared.didSync(addons: true)
+            NotificationCenter.default.post(name: .streamAddonsImported, object: nil)
+        }
+    }
+
+    // MARK: Result notes (shown in the Drive Sync list)
+
+    private static var notes: [DriveSyncTarget: String] = [:]
+
+    static func takeNote(_ target: DriveSyncTarget) -> String? {
+        defer { notes[target] = nil }
+        return notes[target]
     }
 }

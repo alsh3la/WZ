@@ -23,6 +23,8 @@ final class StreamingHub {
     let engine: PlaybackEngine
     /// Recently watched titles, shown as the Continue Watching rail.
     let history = ContinueStore()
+    /// Favorite TV shows and movies, shown in My Private Library.
+    let favorites = FavoritesStore()
 
     var showPlayer = false
     private(set) var playingTitle = ""

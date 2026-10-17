@@ -54,6 +54,7 @@ final class PlaybackProgressStore: ObservableObject {
     private let playedKey = "media.lastPlayed.v1"
     private var watched: Set<String>
     private var played: [String: Double]
+    private var lastRecordFlush = Date.distantPast
 
     private init() {
         let d = UserDefaults.standard
@@ -81,8 +82,13 @@ final class PlaybackProgressStore: ObservableObject {
 
     // MARK: Write
 
+    /// Called on every playback tick. The in-memory time is always current, but the whole
+    /// dictionary is only written to disk (and observers notified) every few seconds.
     func recordProgress(_ url: URL) {
-        played[id(url)] = Date().timeIntervalSince1970
+        let now = Date()
+        played[id(url)] = now.timeIntervalSince1970
+        guard now.timeIntervalSince(lastRecordFlush) >= 8 else { return }
+        lastRecordFlush = now
         UserDefaults.standard.set(played, forKey: playedKey)
         revision += 1
     }

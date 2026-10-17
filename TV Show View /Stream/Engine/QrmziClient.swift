@@ -80,16 +80,46 @@ public actor QrmziClient {
     }
 
     /// Adds add-ons that exist on Drive but not here; local ones and their on/off state are kept.
-    /// Returns true when something was added.
-    public func mergeAddons(from data: Data) throws -> Bool {
-        let remote = try JSONDecoder().decode([Saved].self, from: data)
-        var changed = false
-        for r in remote where !saved.contains(where: { $0.url == r.url }) {
-            saved.append(r)
-            changed = true
+    /// Reads this app's own export, a Stremio-style list (`transportUrl` / `url` objects, or an
+    /// `addons` array), a plain JSON array of links, or a text file with one link per line.
+    /// Returns how many add-ons were added.
+    public func mergeAddons(from data: Data) throws -> Int {
+        var incoming: [Saved] = []
+
+        if let list = try? JSONDecoder().decode([Saved].self, from: data) {
+            incoming = list
+        } else if let object = try? JSONSerialization.jsonObject(with: data) {
+            func collect(_ any: Any) {
+                if let array = any as? [Any] {
+                    array.forEach(collect)
+                } else if let text = any as? String {
+                    if let u = try? Self.normalize(text) { incoming.append(Saved(url: u, enabled: true)) }
+                } else if let dict = any as? [String: Any] {
+                    if let t = (dict["transportUrl"] ?? dict["url"] ?? dict["manifestUrl"]) as? String,
+                       let u = try? Self.normalize(t) {
+                        incoming.append(Saved(url: u, enabled: (dict["enabled"] as? Bool) ?? true))
+                    } else if let nested = dict["addons"] {
+                        collect(nested)
+                    }
+                }
+            }
+            collect(object)
+        } else if let text = String(data: data, encoding: .utf8) {
+            for line in text.split(whereSeparator: \.isNewline) {
+                if let u = try? Self.normalize(String(line)) { incoming.append(Saved(url: u, enabled: true)) }
+            }
         }
-        if changed { persist() }
-        return changed
+        guard !incoming.isEmpty else { throw AddonError.invalidManifest("the Drive file has no add-ons in it.") }
+
+        func key(_ u: URL) -> String { ((try? Self.normalize(u.absoluteString)) ?? u).absoluteString.lowercased() }
+        var known = Set(saved.map { key($0.url) })
+        var added = 0
+        for r in incoming where known.insert(key(r.url)).inserted {
+            saved.append(r)
+            added += 1
+        }
+        if added > 0 { persist() }
+        return added
     }
 
     public func removeAddon(manifestURL: URL) {
