@@ -320,6 +320,11 @@
 			path = RSExtension;
 			sourceTree = "<group>";
 		};
+		5377B8FD30831F9100F2DE8B /* UserScript */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UserScript;
+			sourceTree = "<group>";
+		};
 		537DBD41307E62510024134B /* TV Show View  */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "TV Show View ";
@@ -582,6 +587,7 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				5377B8FD30831F9100F2DE8B /* UserScript */,
 				5377B8F7308308F400F2DE8B /* BookmarkNode.swift */,
 				538FC01330822350005AFCAB /* BrowserTabStore.swift */,
 				538FC01130822186005AFCAB /* BrowserSuggestionKind.swift */,
@@ -688,6 +694,7 @@
 				5310F0BB3081DFDF0038990C /* Main View */,
 				532B948E308001D700EB43D5 /* Inspector */,
 				532B949F308004E000EB43D5 /* RSExtension */,
+				5377B8FD30831F9100F2DE8B /* UserScript */,
 				537DBD41307E62510024134B /* TV Show View  */,
 				538FBF9A30820AF9005AFCAB /* TitleBar */,
 			);
@@ -955,6 +962,7 @@
 				CODE_SIGN_ENTITLEMENTS = Wz.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = T3ZV3S73YS;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1052,6 +1060,7 @@
 				CODE_SIGN_ENTITLEMENTS = Wz.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = T3ZV3S73YS;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;

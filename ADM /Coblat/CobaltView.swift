@@ -36,7 +36,7 @@ struct CobaltBackdrop: View {
                 .blur(radius: 120)
                 .offset(x: -140, y: -320)
             Circle()
-                .fill(Design.violet.opacity(0.14))
+                .fill(Design.sky.opacity(0.14))
                 .frame(width: 300, height: 300)
                 .blur(radius: 120)
                 .offset(x: 150, y: -180)

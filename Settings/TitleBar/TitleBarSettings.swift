@@ -40,6 +40,18 @@ final class TitleBarSettings {
         }
     }
 
+    /// Set (or clear with nil) one tab's custom icon.
+    func setTabIcon(_ base: String?, for tab: MainTab) {
+        update {
+            if let base { $0.tabIconOverrides[tab.storageKey] = base }
+            else { $0.tabIconOverrides.removeValue(forKey: tab.storageKey) }
+        }
+    }
+
+    func clearAllTabIcons() {
+        update { $0.tabIconOverrides = [:] }
+    }
+
     func reset() {
         config = TitleBarConfig()
         Self.save(config)

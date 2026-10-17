@@ -13,10 +13,10 @@ enum Design {
     static let backgroundBottom = Color.black
 
     static let cyan = Color(red: 0.36, green: 0.82, blue: 0.98)
-    static let violet = Color(red: 0.62, green: 0.5, blue: 0.98)
+    static let sky = Color(red: 0.27, green: 0.55, blue: 1.0)
 
     static var signatureGradient: LinearGradient {
-        LinearGradient(colors: [cyan, violet], startPoint: .topLeading, endPoint: .bottomTrailing)
+        LinearGradient(colors: [cyan, sky], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
     static let cardStroke = Color.white.opacity(0.09)
@@ -90,7 +90,7 @@ enum DownloadCategory: String, CaseIterable, Identifiable, Equatable {
     var accent: Color {
         switch self {
         case .document: return Color(red: 0.36, green: 0.68, blue: 0.98)
-        case .media: return Color(red: 0.72, green: 0.5, blue: 0.98)
+        case .media: return Color(red: 0.25, green: 0.85, blue: 0.80)
         case .archive: return Color(red: 0.98, green: 0.66, blue: 0.32)
         case .other: return Color(red: 0.6, green: 0.63, blue: 0.68)
         }
@@ -450,7 +450,7 @@ struct DownloadManagerView: View {
                 .offset(x: -140, y: -320)
 
             Circle()
-                .fill(Design.violet.opacity(0.14))
+                .fill(Design.sky.opacity(0.14))
                 .frame(width: 300, height: 300)
                 .blur(radius: 120)
                 .offset(x: 150, y: -180)
@@ -570,7 +570,7 @@ struct DownloadManagerView: View {
     private var statTiles: some View {
         HStack(spacing: 10) {
             statTile(icon: "bolt.fill", label: "ACTIVE", value: "\(activeCount)", accent: Design.cyan)
-            statTile(icon: "gauge.with.dots.needle.67percent", label: "SPEED", value: Format.speed(totalSpeed), accent: Design.violet)
+            statTile(icon: "gauge.with.dots.needle.67percent", label: "SPEED", value: Format.speed(totalSpeed), accent: Design.sky)
             statTile(icon: "tray.and.arrow.down.fill", label: "SESSION", value: Format.size(totalReceivedThisSession), accent: Color(red: 0.98, green: 0.66, blue: 0.32))
         }
         .padding(.horizontal, 20)

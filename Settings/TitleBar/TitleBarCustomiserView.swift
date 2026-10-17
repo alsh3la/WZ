@@ -1,5 +1,6 @@
 //
 //  TitleBarCustomiserView.swift
+//  Grim
 //  Settings > Interface > Title Bar & Layout.
 //  Pick the main-screen style (Classic / X / TikTok / YouTube) and tune it.
 //
@@ -78,8 +79,29 @@ struct TitleBarCustomiserView: View {
                     MenuRowDivider()
                 }
                 coloringRow
+                MenuRowDivider()
+                NavigationLink { TabIconEditorView() } label: { customiseTabsRow }
+                    .buttonStyle(PressableRowStyle())
             }
         }
+    }
+
+    private var customiseTabsRow: some View {
+        let count = settings.config.tabIconOverrides.count
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Customise Each Tab").font(tokens.typography.title).foregroundColor(tokens.colors.textPrimary)
+                Text(count == 0 ? "Pick an icon per tab" : "\(count) custom")
+                    .font(tokens.typography.subtitle).foregroundColor(tokens.colors.textSecondary)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(tokens.colors.chevron)
+        }
+        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .contentShape(Rectangle())
     }
 
     private var coloringRow: some View {
@@ -205,8 +227,4 @@ struct TitleBarCustomiserView: View {
         return Binding(get: { base.wrappedValue },
                        set: { base.wrappedValue = String($0.prefix(14)) })
     }
-}
-
-#Preview {
-    NavigationStack { TitleBarCustomiserView() }
 }

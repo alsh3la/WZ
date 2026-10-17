@@ -170,14 +170,14 @@ struct InboxItem: Identifiable, Codable, Equatable {
     var accentColor: Color {
         switch kind {
         case .exportedLRC:        return Theme.gold
-        case .notification:       return Theme.accent
+        case .notification:       return AccentThemeManager.shared.current.accent
         case .update:              return Theme.textBright
-        case .importedFile:       return Theme.accent
-        case .savedReverseImage:  return Theme.accent
+        case .importedFile:       return AccentThemeManager.shared.current.accent
+        case .savedReverseImage:  return AccentThemeManager.shared.current.accent
         case .loadoutSnapshot:    return .orange
         case .metaAlert:           return .yellow
-        case .download:            return Theme.accent
-        case .savedSubtitle:       return Theme.accent
+        case .download:            return AccentThemeManager.shared.current.accent
+        case .savedSubtitle:       return AccentThemeManager.shared.current.accent
         case .rss:                 return .orange
         }
     }
@@ -1775,7 +1775,7 @@ struct InboxView: View {
             Spacer()
             ZStack {
                 Circle()
-                    .fill(Theme.accent.opacity(0.08))
+                    .fill(AccentThemeManager.shared.current.accent.opacity(0.08))
                     .frame(width: 84, height: 84)
                 Image(systemName: "tray")
                     .font(.system(size: 34, weight: .light))
@@ -1881,7 +1881,7 @@ struct InboxView: View {
                             } label: {
                                 Label("Share", systemImage: "square.and.arrow.up")
                             }
-                            .tint(Theme.accent)
+                            .tint(AccentThemeManager.shared.current.accent)
                         }
                     }
                     .swipeActions(edge: .leading) {
@@ -1893,7 +1893,7 @@ struct InboxView: View {
                                 systemImage: item.isRead ? "circle.fill" : "checkmark.circle"
                             )
                         }
-                        .tint(item.isRead ? .gray : Theme.accent)
+                        .tint(item.isRead ? .gray : AccentThemeManager.shared.current.accent)
                     }
                 }
             }

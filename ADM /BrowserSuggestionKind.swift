@@ -52,7 +52,7 @@ struct BrowserSuggestion: Identifiable, Equatable {
 
     var accent: Color {
         switch kind {
-        case .bookmark: return Design.violet
+        case .bookmark: return Design.sky
         case .history:  return Design.cyan
         case .search, .remote: return Color.white.opacity(0.7)
         case .url:      return Design.cyan

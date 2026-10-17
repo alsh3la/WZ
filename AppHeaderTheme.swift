@@ -16,7 +16,7 @@ enum AppHeaderTheme {
         Color.black
     ]
 
-    /// Blue-to-purple wash used for the small eyebrow label above a large title.
+    /// Blue-to-cyan wash used for the small eyebrow label above a large title.
     /// Follows the Accent Theme chosen in Settings (AccentTheme.swift).
     static var eyebrowGradient: [Color] {
         AccentThemeManager.shared.current.gradient

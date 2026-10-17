@@ -19,6 +19,8 @@ struct TitleBarConfig: Codable, Equatable, Sendable {
     var iconColoring: TabIconColoring = .mono
     var primaryPageName = defaultPrimaryName
     var secondaryPageName = defaultSecondaryName
+    /// Per-tab icon picks: MainTab.storageKey -> base SF Symbol name. Missing = use the icon pack.
+    var tabIconOverrides: [String: String] = [:]
 
     init() {}
 
@@ -36,6 +38,7 @@ struct TitleBarConfig: Codable, Equatable, Sendable {
         iconColoring = try c.decodeIfPresent(TabIconColoring.self, forKey: .iconColoring) ?? d.iconColoring
         primaryPageName = try c.decodeIfPresent(String.self, forKey: .primaryPageName) ?? d.primaryPageName
         secondaryPageName = try c.decodeIfPresent(String.self, forKey: .secondaryPageName) ?? d.secondaryPageName
+        tabIconOverrides = try c.decodeIfPresent([String: String].self, forKey: .tabIconOverrides) ?? d.tabIconOverrides
     }
 
     /// Blank names fall back to the defaults so the bar never shows an empty tab.

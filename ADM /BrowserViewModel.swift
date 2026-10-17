@@ -26,6 +26,7 @@
 import SwiftUI
 import Combine
 import WebKit
+import AVFoundation
 
 // MARK: - Hosts that must download through WebKit
 
@@ -59,6 +60,18 @@ enum WebKitOnlyHosts {
     }
 }
 
+// MARK: - Background media
+
+enum BackgroundMedia {
+    /// `.playback` lets audio continue with the screen locked or the app in the background.
+    /// Needs Background Modes → "Audio, AirPlay, and Picture in Picture" on the target.
+    static func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
+    }
+}
+
 // MARK: - Download routing
 
 enum DownloadRouting {
@@ -76,10 +89,20 @@ enum DownloadRouting {
     }
 }
 
+/// Short-lived pill message shown over the page.
+struct BrowserToast: Equatable, Identifiable {
+    let id = UUID()
+    let text: String
+    let icon: String
+    let ok: Bool
+}
+
 // MARK: - Browser View Model
 
 final class BrowserViewModel: ObservableObject {
     @Published var addressText: String
+    /// True while the address field has focus; live URL updates then leave the text alone.
+    var isEditingAddress = false
     @Published var currentURL: URL?
     @Published var isLoading: Bool = false
     @Published var loadingProgress: Double = 0
@@ -87,6 +110,9 @@ final class BrowserViewModel: ObservableObject {
     @Published var canGoForward: Bool = false
     /// Bottom toolbar auto-hides while the page is scrolled down.
     @Published var chromeHidden: Bool = false
+    /// A fetched userscript waiting for the person to confirm the install.
+    @Published var pendingScriptInstall: PendingUserScript?
+    @Published var toast: BrowserToast?
 
     /// A saved login exists for this site and the page shows a password field
     /// (drives the "Autofill Password" pill).
@@ -128,6 +154,9 @@ final class BrowserViewModel: ObservableObject {
     private(set) var incognitoDataStore: WKWebsiteDataStore = .nonPersistent()
 
     private var faviconCache: [String: UIImage] = [:]
+
+    /// Site icon of the active tab, shown in the address bar when idle.
+    var activeFavicon: UIImage? { activeTabIndex.flatMap { tabs[$0].favicon } }
 
     init(engine: MultipartDownloadEngine, startURL: String = "https://Google.com") {
         self.engine = engine
@@ -196,6 +225,41 @@ final class BrowserViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Trusted list is baked into the injected guard script: rebuild it and reload.
+        // `.receive(on:)` defers past @Published's willSet so the store holds the new list.
+        settings.$trustedSites.dropFirst().removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshAdBlock(enabled: BrowserSettingsStore.shared.adBlockEnabled, reload: true)
+            }
+            .store(in: &cancellables)
+
+        // Background playback: audio session + resume media WebKit pauses when the app leaves the foreground.
+        BackgroundMedia.activateSession()
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.markPlayingMedia() } }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.resumeMediaInBackground() } }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { _ in BackgroundMedia.activateSession() }
+            .store(in: &cancellables)
+        settings.$backgroundPlayback.dropFirst().removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] on in self?.refreshAdBlock(enabled: BrowserSettingsStore.shared.adBlockEnabled, reload: true) }
+            .store(in: &cancellables)
+
+        // Userscripts changed (toggle, edit, add, delete): rebuild injected scripts and reload.
+        NotificationCenter.default.publisher(for: .userScriptsDidChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshAdBlock(enabled: BrowserSettingsStore.shared.adBlockEnabled, reload: true)
+            }
+            .store(in: &cancellables)
+
         settings.$hideInspector.dropFirst().removeDuplicates()
             .sink { [weak self] _ in DispatchQueue.main.async { self?.syncInspector() } }
             .store(in: &cancellables)
@@ -206,6 +270,60 @@ final class BrowserViewModel: ObservableObject {
     }
 
     func open(_ url: URL) { webView?.load(URLRequest(url: url)) }
+
+    // MARK: Background playback
+
+    /// Remembers which media elements are playing right before the app resigns active.
+    @MainActor
+    private func markPlayingMedia() {
+        guard BrowserSettingsStore.shared.backgroundPlayback, let webView else { return }
+        webView.evaluateJavaScript("""
+        (function(){window.__rsWasPlaying=[].slice.call(document.querySelectorAll('video,audio'))
+        .filter(function(m){return !m.paused&&!m.ended;});})();
+        """, completionHandler: nil)
+    }
+
+    /// WebKit pauses video when backgrounded; resume what was playing a few times
+    /// over the first seconds (the pause can land after the notification).
+    @MainActor
+    private func resumeMediaInBackground() {
+        guard BrowserSettingsStore.shared.backgroundPlayback else { return }
+        BackgroundMedia.activateSession()
+        for delay in [0.25, 1.0, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard UIApplication.shared.applicationState == .background else { return }
+                self?.webView?.evaluateJavaScript("""
+                (function(){(window.__rsWasPlaying||[]).forEach(function(m){
+                if(m.paused){var p=m.play();if(p&&p.catch)p.catch(function(){});}});})();
+                """, completionHandler: nil)
+            }
+        }
+    }
+
+    // MARK: Userscript install
+
+    /// A raw `.user.js` link was opened: fetch, validate, then show the install sheet.
+    @MainActor
+    func offerUserScriptInstall(from url: URL) {
+        let referer = webView?.url?.absoluteString
+        let incognito = activeTabIsIncognito
+        Task { [weak self] in
+            do {
+                let pending = try await UserScriptFetcher.fetch(url, referer: referer, ephemeral: incognito)
+                self?.pendingScriptInstall = pending
+            } catch {
+                self?.toast = BrowserToast(text: error.localizedDescription,
+                                           icon: "exclamationmark.triangle.fill", ok: false)
+            }
+        }
+    }
+
+    @MainActor
+    func confirmScriptInstall(_ pending: PendingUserScript) {
+        UserScriptManager.shared.add(name: pending.metadata.name, code: pending.code, atStart: pending.atStart)
+        toast = BrowserToast(text: "Installed “\(pending.metadata.name)”", icon: "checkmark.circle.fill", ok: true)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
 
     // MARK: Extension
 
@@ -249,7 +367,7 @@ final class BrowserViewModel: ObservableObject {
     func dismissInspector() { inspector?.dismissInspector(animated: false) }
 
     @MainActor
-    private static func topViewController() -> UIViewController? {
+    static func topViewController() -> UIViewController? {
         let window = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
@@ -363,9 +481,28 @@ final class BrowserViewModel: ObservableObject {
         }
     }
 
-    func closeAllIncognitoTabs() {
-        for id in tabs.filter({ $0.isIncognito }).map(\.id) { closeTab(id) }
+    /// Closes every tab in one group (normal or private) in a single pass,
+    /// instead of calling closeTab() per tab (which would switch tabs N times).
+    func closeAllTabs(incognito: Bool) {
+        let removed = tabs.filter { $0.isIncognito == incognito }
+        guard !removed.isEmpty else { return }
+        let activeWasRemoved = removed.contains { $0.id == activeTabID }
+
+        removed.forEach { BrowserTabStore.remove(id: $0.id) }
+        tabs.removeAll { $0.isIncognito == incognito }
+
+        // Dropping all private tabs discards the private session's cookies/cache.
+        if incognito { incognitoDataStore = .nonPersistent() }
+        persistSession()
+
+        if tabs.isEmpty {
+            newTab(incognito: false)          // always leave one usable tab
+        } else if activeWasRemoved {
+            switchTo(tabs[0].id)
+        }
     }
+
+    func closeAllIncognitoTabs() { closeAllTabs(incognito: true) }
 
     func switchTo(_ id: BrowserTab.ID) {
         guard id != activeTabID || webView == nil else { return }
@@ -604,6 +741,16 @@ final class BrowserViewModel: ObservableObject {
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
     func reload() { webView?.reload() }
+    func stopLoading() { webView?.stopLoading(); isLoading = false }
+
+    /// Pages behind / ahead of the current one, nearest first (long-press history menu).
+    func historyItems(forward: Bool) -> [WKBackForwardListItem] {
+        guard let list = webView?.backForwardList else { return [] }
+        let items: [WKBackForwardListItem] = forward ? list.forwardList : Array(list.backList.reversed())
+        return Array(items.prefix(12))
+    }
+
+    func go(to item: WKBackForwardListItem) { webView?.go(to: item) }
 
     /// Called by the navigation delegate when a response looks like a
     /// downloadable file rather than a page to render.
@@ -691,10 +838,27 @@ struct WebView: UIViewRepresentable {
         tracker.onTouch = { [weak coordinator = context.coordinator] in coordinator?.lastTouch = Date() }
         tracker.cancelsTouchesInView = false
         webView.addGestureRecognizer(tracker)
-        webView.allowsBackForwardNavigationGestures = true
+        // Replaced by custom edge swipes (bubble indicator, haptics, flick support).
+        webView.allowsBackForwardNavigationGestures = false
+        context.coordinator.installEdgeSwipes(on: webView)
         webView.addObserver(context.coordinator, forKeyPath: #keyPath(WKWebView.estimatedProgress), options: .new, context: nil)
 
         viewModel.webView = webView
+
+        // Keep the address bar and back/forward state in step with the page as it changes,
+        // not only when a full load finishes (link taps, redirects, single-page sites,
+        // history.pushState and back/forward all change the URL without a didFinish).
+        context.coordinator.urlSub = webView.publisher(for: \.url)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak coordinator = context.coordinator, weak webView] _ in
+                coordinator?.syncLocation(webView)
+            }
+        context.coordinator.navStateSub = Publishers.CombineLatest(
+                webView.publisher(for: \.canGoBack), webView.publisher(for: \.canGoForward))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak coordinator = context.coordinator, weak webView] _, _ in
+                coordinator?.syncLocation(webView)
+            }
 
         // The engine's own re-fetch was refused: remember the host (next tap uses WebKit's original
         // response, no second request) and try once now with the web view's cookies and TLS stack.
@@ -739,11 +903,57 @@ struct WebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.removeObserver(coordinator, forKeyPath: #keyPath(WKWebView.estimatedProgress))
         coordinator.scrollSub = nil
+        coordinator.urlSub = nil
+        coordinator.navStateSub = nil
         if let o = coordinator.themeObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(viewModel: viewModel)
+    }
+
+    /// Round arrow bubble that follows the finger during a back / forward edge swipe.
+    final class EdgeSwipeIndicator: UIView {
+        static let size: CGFloat = 46
+        private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        private let icon = UIImageView()
+        private(set) var armed = false
+
+        init(forward: Bool) {
+            super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
+            isUserInteractionEnabled = false
+            alpha = 0
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.5
+            layer.shadowRadius = 8
+            layer.shadowOffset = CGSize(width: 0, height: 3)
+
+            blur.frame = bounds
+            blur.clipsToBounds = true
+            blur.layer.cornerRadius = Self.size / 2
+            blur.layer.borderWidth = 1
+            blur.layer.borderColor = UIColor.white.withAlphaComponent(0.15).cgColor
+            addSubview(blur)
+
+            icon.image = UIImage(systemName: forward ? "chevron.right" : "chevron.left",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .bold))
+            icon.tintColor = .white
+            icon.contentMode = .center
+            icon.frame = bounds
+            addSubview(icon)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        /// Armed = released now, the page changes. Fills with the accent cyan.
+        func setArmed(_ on: Bool) {
+            guard on != armed else { return }
+            armed = on
+            UIView.animate(withDuration: 0.18) {
+                self.blur.backgroundColor = on ? UIColor(red: 0.36, green: 0.82, blue: 0.98, alpha: 0.9) : .clear
+                self.icon.tintColor = on ? .black : .white
+            }
+        }
     }
 
     /// Never recognizes anything; just timestamps touches.
@@ -762,6 +972,8 @@ struct WebView: UIViewRepresentable {
         /// Method of the latest main-frame request; POST-driven downloads can't be re-fetched.
         var lastMethod = "GET"
         var scrollSub: AnyCancellable?
+        var urlSub: AnyCancellable?
+        var navStateSub: AnyCancellable?
         var themeObserver: NSObjectProtocol?
         private var lastScrollY: CGFloat = 0
 
@@ -780,6 +992,90 @@ struct WebView: UIViewRepresentable {
             let dy = y - lastScrollY
             if abs(dy) < 6 { return }
             set(dy > 0)
+        }
+
+        // MARK: Back / forward edge swipes
+
+        private weak var swipeWebView: WKWebView?
+        private var backIndicator: EdgeSwipeIndicator?
+        private var forwardIndicator: EdgeSwipeIndicator?
+        private let swipeThreshold: CGFloat = 90
+
+        @MainActor
+        func installEdgeSwipes(on webView: WKWebView) {
+            swipeWebView = webView
+            let back = EdgeSwipeIndicator(forward: false)
+            let forward = EdgeSwipeIndicator(forward: true)
+            backIndicator = back
+            forwardIndicator = forward
+            webView.addSubview(back)
+            webView.addSubview(forward)
+            for edge in [UIRectEdge.left, .right] {
+                let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
+                pan.edges = edge
+                webView.addGestureRecognizer(pan)
+            }
+        }
+
+        @MainActor @objc func handleEdgePan(_ g: UIScreenEdgePanGestureRecognizer) {
+            guard let webView = swipeWebView, let back = backIndicator, let forward = forwardIndicator else { return }
+            let isBack = g.edges == .left
+            let indicator = isBack ? back : forward
+            let canGo = isBack ? webView.canGoBack : webView.canGoForward
+            let half = EdgeSwipeIndicator.size / 2
+
+            let travelled = abs(g.translation(in: webView).x)
+            let progress = min(travelled / swipeThreshold, 1)
+            // Eases to a stop instead of following the finger 1:1.
+            let slide = min(travelled, 140) * 0.55
+            let x = isBack ? -half + 4 + slide : webView.bounds.width + half - 4 - slide
+            let y = min(max(g.location(in: webView).y, 90), max(webView.bounds.height - 130, 90))
+
+            switch g.state {
+            case .began:
+                indicator.layer.removeAllAnimations()
+                indicator.setArmed(false)
+                indicator.center = CGPoint(x: x, y: y)
+
+            case .changed:
+                indicator.center = CGPoint(x: x, y: y)
+                let scale = 0.65 + 0.35 * progress
+                indicator.transform = CGAffineTransform(scaleX: scale, y: scale)
+                // Dimmed when there's no page to go to.
+                indicator.alpha = canGo ? min(1, progress * 1.4) : min(0.35, progress * 0.5)
+                let armed = canGo && progress >= 1
+                if armed != indicator.armed {
+                    indicator.setArmed(armed)
+                    if armed { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                }
+
+            case .ended:
+                // Past the threshold, or a quick flick that has travelled a little.
+                let flicked = abs(g.velocity(in: webView).x) > 800 && travelled > 40
+                let commit = canGo && (progress >= 1 || flicked)
+                if commit {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    if isBack { webView.goBack() } else { webView.goForward() }
+                } else if !canGo && progress >= 1 {
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                }
+                dismissIndicator(indicator, isBack: isBack, width: webView.bounds.width)
+
+            default:
+                dismissIndicator(indicator, isBack: isBack, width: webView.bounds.width)
+            }
+        }
+
+        @MainActor
+        private func dismissIndicator(_ indicator: EdgeSwipeIndicator, isBack: Bool, width: CGFloat) {
+            let half = EdgeSwipeIndicator.size / 2
+            UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.4) {
+                indicator.center.x = isBack ? -half - 4 : width + half + 4
+                indicator.alpha = 0
+                indicator.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+            } completion: { _ in
+                indicator.setArmed(false)
+            }
         }
 
         /// WKDownload.delegate is weak, so the coordinator must own this.
@@ -822,6 +1118,20 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             pageCommitted = true
+            syncLocation(webView)
+        }
+
+        /// Pushes the web view's live URL and back/forward state into the view model.
+        /// The address text is only rewritten when the person isn't typing in it.
+        func syncLocation(_ webView: WKWebView?) {
+            guard let webView else { return }
+            viewModel.canGoBack = webView.canGoBack
+            viewModel.canGoForward = webView.canGoForward
+            guard let url = webView.url, url.scheme?.hasPrefix("http") == true else { return }
+            if viewModel.currentURL != url { viewModel.currentURL = url }
+            if !viewModel.isEditingAddress, viewModel.addressText != url.absoluteString {
+                viewModel.addressText = url.absoluteString
+            }
         }
 
         // MARK: Pop-up blocking
@@ -849,6 +1159,11 @@ struct WebView: UIViewRepresentable {
                 }
                 return nil
             }
+            // Trusted site / known sign-in provider: real popup window that keeps
+            // window.opener, so OAuth and payment flows can talk back to the page.
+            if PopupTrust.isTrusted(popupURL: url, openerHost: webView.url?.host) {
+                return presentPopup(configuration: configuration)
+            }
             if s.adBlockEnabled && s.blockRedirects {
                 if navigationAction.navigationType == .linkActivated, !AdBlocker.isAdHost(url.host) {
                     webView.load(navigationAction.request)
@@ -857,6 +1172,15 @@ struct WebView: UIViewRepresentable {
             }
             webView.load(navigationAction.request)
             return nil
+        }
+
+        @MainActor
+        private func presentPopup(configuration: WKWebViewConfiguration) -> WKWebView? {
+            guard let presenter = BrowserViewModel.topViewController() else { return nil }
+            let controller = PopupWindowController(configuration: configuration)
+            controller.modalPresentationStyle = .pageSheet
+            presenter.present(controller, animated: true)
+            return controller.webView
         }
 
         // MARK: Link long-press menu (Copy Link / New Tab / Private Tab)
@@ -914,6 +1238,10 @@ struct WebView: UIViewRepresentable {
                 BrowserSettingsStore.shared.recordVisit(url: webView.url, title: webView.title)
             }
             viewModel.pageDidFinish(webView)
+            if let url = webView.url, GreasyForkDetector.isScriptListingPage(url) {
+                viewModel.toast = BrowserToast(text: "Userscript page: tap the site's Install button",
+                                               icon: "puzzlepiece.extension.fill", ok: true)
+            }
         }
 
         func webView(
@@ -999,6 +1327,14 @@ struct WebView: UIViewRepresentable {
                 return
             }
 
+            // Raw .user.js (GreasyFork's "Install this script"): show the install sheet
+            // instead of rendering or downloading the source.
+            if navigationResponse.isForMainFrame, GreasyForkDetector.isRawUserScriptURL(url) {
+                decisionHandler(.cancel)
+                viewModel.offerUserScriptInstall(from: url)
+                return
+            }
+
             let contentDisposition: String = (httpResponse.value(forHTTPHeaderField: "Content-Disposition") ?? "").lowercased()
             let isAttachment: Bool = contentDisposition.contains("attachment")
             let cannotRenderInline: Bool = !navigationResponse.canShowMIMEType
@@ -1024,13 +1360,13 @@ struct WebView: UIViewRepresentable {
 // MARK: - Browser + Queue Container
 
 /// Matches the visual language from the Download Manager: same signature
-/// gradient (cyan → violet), same gradient icon tiles, same glass cards.
+/// gradient (cyan → sky), same gradient icon tiles, same glass cards.
 private enum BrowserDesign {
     static let cyan = Color(red: 0.36, green: 0.82, blue: 0.98)
-    static let violet = Color(red: 0.62, green: 0.5, blue: 0.98)
+    static let sky = Color(red: 0.27, green: 0.55, blue: 1.0)
 
     static var signatureGradient: LinearGradient {
-        LinearGradient(colors: [cyan, violet], startPoint: .topLeading, endPoint: .bottomTrailing)
+        LinearGradient(colors: [cyan, sky], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
     static let cardFill = Color.white.opacity(0.045)
@@ -1119,14 +1455,19 @@ struct BrowserDownloadView: View {
     /// way (not a sheet/fullScreenCover) can override it.
     var onExit: (() -> Void)?
 
+    /// Height of the host app's tab bar, so the tab grid can keep clear of it.
+    var bottomInset: CGFloat = 0
+
     /// Pass in the same engine instance the rest of the app uses (e.g. the
     /// one owned by DownloadManagerView) so downloads started here show up
     /// in the main queue too. Omit it to run the browser standalone.
     init(
         engine: MultipartDownloadEngine = MultipartDownloadEngine(partCount: 4),
         startURL: String = "https://Google.com",
+        bottomInset: CGFloat = 0,
         onExit: (() -> Void)? = nil
     ) {
+        self.bottomInset = bottomInset
         _engine = StateObject(wrappedValue: engine)
         _browserVM = StateObject(wrappedValue: BrowserViewModel(engine: engine, startURL: startURL))
         self.onExit = onExit
@@ -1140,9 +1481,14 @@ struct BrowserDownloadView: View {
                 addressBar
 
                 if browserVM.isLoading {
-                    ProgressView(value: browserVM.loadingProgress)
-                        .tint(BrowserDesign.cyan)
-                        .frame(height: 2)
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(BrowserDesign.signatureGradient)
+                            .frame(width: geo.size.width * max(browserVM.loadingProgress, 0.06))
+                            .animation(.easeOut(duration: 0.2), value: browserVM.loadingProgress)
+                    }
+                    .frame(height: 2)
+                    .transition(.opacity)
                 }
 
                 WebView(viewModel: browserVM)
@@ -1205,6 +1551,7 @@ struct BrowserDownloadView: View {
             browserVM.saveActiveTabState()
         }
         .onChange(of: addressFocused) { _, focused in
+            browserVM.isEditingAddress = focused
             if focused {
                 beginEditing()
             } else {
@@ -1219,7 +1566,7 @@ struct BrowserDownloadView: View {
         // Tab switcher: an in-place overlay (not a sheet) so it can animate like Safari's.
         .overlay {
             if showTabs {
-                BrowserTabsView(viewModel: browserVM, isPresented: $showTabs)
+                BrowserTabsView(viewModel: browserVM, isPresented: $showTabs, bottomInset: bottomInset)
                     .transition(.asymmetric(
                         insertion: .scale(scale: 1.06).combined(with: .opacity),
                         removal: .scale(scale: 1.06).combined(with: .opacity)
@@ -1233,6 +1580,14 @@ struct BrowserDownloadView: View {
         }
         .sheet(isPresented: $showSettings) {
             BrowserSettingsView(viewModel: browserVM, isPresented: $showSettings)
+        }
+        .sheet(item: $browserVM.pendingScriptInstall) { pending in
+            UserScriptInstallSheet(pending: pending) { browserVM.confirmScriptInstall(pending) }
+                .presentationDetents([.height(330), .medium])
+                .presentationDragIndicator(.visible)
+        }
+        .onChange(of: browserVM.toast) { _, toast in
+            if let toast { showSendToast(toast.text, icon: toast.icon, ok: toast.ok) }
         }
         .sheet(isPresented: $showDownloads) {
             BrowserCurrentDownloadsSheet(engine: engine)
@@ -1356,10 +1711,12 @@ struct BrowserDownloadView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundColor(BrowserDesign.textSecondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(BrowserDesign.cardFill))
+                .overlay(Circle().stroke(BrowserDesign.cardStroke, lineWidth: 1))
+                .contentShape(Circle())
                 .overlay(alignment: .topTrailing) {
                     if activeDownloadCount > 0 {
                         Circle().fill(BrowserDesign.cyan).frame(width: 7, height: 7)
@@ -1406,42 +1763,141 @@ struct BrowserDownloadView: View {
 
     // MARK: Address Bar
 
+    private var isPrivateTab: Bool { browserVM.activeTabIsIncognito }
+
+    private var displayURL: URL? { browserVM.currentURL ?? URL(string: browserVM.addressText) }
+
+    private var isInsecure: Bool { displayURL?.scheme?.lowercased() == "http" }
+
+    /// "google.com" + "/search?q=…", split so the idle pill can bold the host and dim the rest.
+    private var idleParts: (host: String, rest: String) {
+        guard let url = displayURL, let host = url.host, !host.isEmpty else {
+            return (browserVM.addressText, "")
+        }
+        var h = host
+        if h.hasPrefix("www.") { h.removeFirst(4) }
+        var rest = url.path == "/" ? "" : url.path
+        if let q = url.query, !q.isEmpty { rest += "?" + q }
+        return (h, rest)
+    }
+
+    @ViewBuilder
+    private var addressLeadingIcon: some View {
+        if addressFocused {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(BrowserDesign.cyan)
+        } else if let favicon = browserVM.activeFavicon {
+            Image(uiImage: favicon)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 16, height: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        } else if isPrivateTab {
+            Image(systemName: "eyeglasses")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(BrowserDesign.sky)
+        } else if isInsecure {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.orange)
+        } else {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(BrowserDesign.textTertiary)
+        }
+    }
+
+    private func barButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(BrowserDesign.textSecondary)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(BrowserDesign.cardFill))
+                .overlay(Circle().stroke(BrowserDesign.cardStroke, lineWidth: 1))
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var addressBar: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: addressFocused ? "magnifyingglass" : "lock.fill")
-                    .font(.system(size: 10))
-                    .foregroundColor(addressFocused ? BrowserDesign.cyan : BrowserDesign.textTertiary)
-                    .contentTransition(.symbolEffect(.replace))
+            HStack(spacing: 9) {
+                addressLeadingIcon
+                    .frame(width: 18)
 
-                TextField("Search or enter address", text: $browserVM.addressText)
-                    .focused($addressFocused)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundColor(BrowserDesign.textPrimary)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.webSearch)
-                    .submitLabel(.go)
-                    .onSubmit { commitTyped() }
+                ZStack(alignment: .leading) {
+                    TextField("Search or enter address", text: $browserVM.addressText)
+                        .focused($addressFocused)
+                        .font(.system(size: 14, design: .monospaced))
+                        .foregroundColor(BrowserDesign.textPrimary)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.webSearch)
+                        .submitLabel(.go)
+                        .onSubmit { commitTyped() }
+                        .opacity(addressFocused ? 1 : 0)
+                        .allowsHitTesting(addressFocused)   // idle taps are handled by the pill below
+
+                    // Idle state: clean host + dimmed path instead of the raw URL.
+                    // Touches fall through to the field underneath, which takes focus.
+                    if !addressFocused {
+                        HStack(spacing: 0) {
+                            Text(idleParts.host)
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundColor(BrowserDesign.textPrimary)
+                                .layoutPriority(1)
+                            if !idleParts.rest.isEmpty {
+                                Text(idleParts.rest)
+                                    .font(.system(size: 12, design: .rounded))
+                                    .foregroundColor(BrowserDesign.textTertiary)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if addressFocused && !browserVM.addressText.isEmpty {
                     Button { browserVM.addressText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
+                            .font(.system(size: 15))
                             .foregroundColor(BrowserDesign.textTertiary)
                     }
                     .transition(.scale.combined(with: .opacity))
+                } else if !addressFocused && isPrivateTab {
+                    Text("PRIVATE")
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundColor(BrowserDesign.sky)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(BrowserDesign.sky.opacity(0.14))
+                        .clipShape(Capsule())
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .frame(height: 40)
             .background(BrowserDesign.cardFill)
             .clipShape(Capsule())
             .overlay(
                 Capsule().stroke(
-                    addressFocused ? AnyShapeStyle(BrowserDesign.signatureGradient) : AnyShapeStyle(BrowserDesign.cardStroke),
-                    lineWidth: addressFocused ? 1.4 : 1)
+                    addressFocused
+                        ? AnyShapeStyle(BrowserDesign.signatureGradient)
+                        : (isPrivateTab ? AnyShapeStyle(BrowserDesign.sky.opacity(0.35))
+                                        : AnyShapeStyle(BrowserDesign.cardStroke)),
+                    lineWidth: addressFocused ? 1.5 : 1)
             )
+            .shadow(color: BrowserDesign.cyan.opacity(addressFocused ? 0.22 : 0), radius: 10, y: 2)
+            // The whole pill is the tap target: one tap anywhere on it starts editing.
+            .contentShape(Capsule())
+            .onTapGesture {
+                if !addressFocused { addressFocused = true }
+            }
 
             if addressFocused {
                 Button("Cancel") { addressFocused = false }
@@ -1449,22 +1905,26 @@ struct BrowserDownloadView: View {
                     .foregroundColor(BrowserDesign.cyan)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
-                HStack(spacing: 12) {
-                    Button { browserVM.reload() } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(BrowserDesign.textSecondary)
+                HStack(spacing: 8) {
+                    barButton(browserVM.isLoading ? "xmark" : "arrow.clockwise") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if browserVM.isLoading { browserVM.stopLoading() } else { browserVM.reload() }
                     }
                     moreMenu
                 }
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        // Solid black (was .ultraThinMaterial, which read as gray). Extends under the status bar.
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        // Solid black so it blends with the status bar; a hairline separates it from the page.
         .background(Color.black)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+        }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: addressFocused)
+        .animation(.easeInOut(duration: 0.2), value: browserVM.isLoading)
     }
 
     // MARK: Bottom Toolbar
@@ -1476,7 +1936,9 @@ struct BrowserDownloadView: View {
         let saved = settings.isBookmarked(url)
         return HStack(spacing: 0) {
             toolbarButton("chevron.left", enabled: browserVM.canGoBack) { browserVM.goBack() }
+                .contextMenu { historyMenu(forward: false) }
             toolbarButton("chevron.right", enabled: browserVM.canGoForward) { browserVM.goForward() }
+                .contextMenu { historyMenu(forward: true) }
 
             if let url {
                 ShareLink(item: url) { toolbarIcon("square.and.arrow.up") }
@@ -1505,15 +1967,31 @@ struct BrowserDownloadView: View {
             } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(Color.white, lineWidth: 1.8)
+                        .stroke(browserVM.activeTabIsIncognito ? BrowserDesign.sky : Color.white, lineWidth: 1.8)
                         .frame(width: 22, height: 18)
                     Text("\(browserVM.tabs.count)")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
+                        .foregroundColor(browserVM.activeTabIsIncognito ? BrowserDesign.sky : .white)
                 }
                 .frame(height: 44)
             }
             .frame(maxWidth: .infinity)
+            .contextMenu {
+                Button { browserVM.newTab() } label: {
+                    Label("New Tab", systemImage: "plus.square.on.square")
+                }
+                Button { browserVM.newTab(incognito: true) } label: {
+                    Label("New Private Tab", systemImage: "eyeglasses")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    browserVM.closeAllTabs(incognito: browserVM.activeTabIsIncognito)
+                } label: {
+                    Label(browserVM.activeTabIsIncognito ? "Close All Private Tabs" : "Close All Tabs",
+                          systemImage: "trash")
+                }
+            }
 
             toolbarButton("slider.horizontal.3") { showSettings = true }
         }
@@ -1526,6 +2004,25 @@ struct BrowserDownloadView: View {
         .opacity(browserVM.chromeHidden ? 0 : 1)
         .allowsHitTesting(!browserVM.chromeHidden)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: browserVM.chromeHidden)
+    }
+
+    /// Long-press on Back / Forward: jump straight to an earlier or later page.
+    @ViewBuilder
+    private func historyMenu(forward: Bool) -> some View {
+        let items = browserVM.historyItems(forward: forward)
+        if items.isEmpty {
+            Text(forward ? "No pages ahead" : "No earlier pages")
+        } else {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    browserVM.go(to: item)
+                } label: {
+                    Label((item.title?.isEmpty == false ? item.title : item.url.host) ?? item.url.absoluteString,
+                          systemImage: "clock")
+                }
+            }
+        }
     }
 
     private func toolbarIcon(_ symbol: String, enabled: Bool = true, tint: Color? = nil) -> some View {
@@ -1804,5 +2301,70 @@ private struct BrowserCurrentDownloadsSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+    }
+}
+
+
+// MARK: - Popup window (trusted sites / sign-in)
+
+/// Hosts a pop-up web view created from the opener's configuration, so
+/// `window.opener`, `postMessage` and `window.close()` keep working.
+@MainActor
+final class PopupWindowController: UIViewController, WKUIDelegate, WKNavigationDelegate {
+    let webView: WKWebView
+
+    init(configuration: WKWebViewConfiguration) {
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init(nibName: nil, bundle: nil)
+        webView.uiDelegate = self
+        webView.navigationDelegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = .black
+
+        let done = UIButton(type: .system)
+        done.setTitle("Done", for: .normal)
+        done.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+        done.tintColor = UIColor(red: 0.36, green: 0.82, blue: 0.98, alpha: 1)
+        done.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        done.translatesAutoresizingMaskIntoConstraints = false
+
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(done)
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            done.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            done.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            done.heightAnchor.constraint(equalToConstant: 32),
+            webView.topAnchor.constraint(equalTo: done.bottomAnchor, constant: 4),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed { webView.stopLoading() }
+    }
+
+    @objc private func closeTapped() { dismiss(animated: true) }
+
+    func webViewDidClose(_ webView: WKWebView) { dismiss(animated: true) }
+
+    /// Nested window.open inside the popup loads in place.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        webView.load(navigationAction.request)
+        return nil
     }
 }

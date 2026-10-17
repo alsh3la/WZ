@@ -1,5 +1,5 @@
 //
-//  BrowserTab 2.swift
+//  BrowserTab.swift
 //  Grim
 //
 //  Created by rs on 15/10/2026.
@@ -65,21 +65,27 @@ struct BrowserTab: Identifiable, Equatable {
 struct BrowserTabsView: View {
     @ObservedObject var viewModel: BrowserViewModel
     @Binding var isPresented: Bool
+    /// Height of whatever the host draws over the bottom edge (the app's tab bar).
+    /// The grid reserves this much so the last cards and the Clear All button stay visible.
+    var bottomInset: CGFloat = 0
     /// Which group the grid is showing (normal vs private).
     @State private var showPrivate: Bool
     /// Tab the user just tapped: it zooms up and the rest recede before the grid closes.
     @State private var openingID: BrowserTab.ID?
     /// Flips on first appearance so the cards rise in one after another.
     @State private var appeared = false
+    /// Confirmation before closing every tab in the current group.
+    @State private var showClearConfirm = false
 
     // Two big columns so the thumbnails read like Safari's tab cards.
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
     private let spring = Animation.spring(response: 0.42, dampingFraction: 0.82)
-    private static let violet = Color(red: 0.62, green: 0.5, blue: 0.98)
+    private static let sky = Color(red: 0.27, green: 0.55, blue: 1.0)
 
-    init(viewModel: BrowserViewModel, isPresented: Binding<Bool>) {
+    init(viewModel: BrowserViewModel, isPresented: Binding<Bool>, bottomInset: CGFloat = 0) {
         self._viewModel = ObservedObject(wrappedValue: viewModel)
         self._isPresented = isPresented
+        self.bottomInset = bottomInset
         self._showPrivate = State(initialValue: viewModel.activeTabIsIncognito)
     }
 
@@ -92,7 +98,7 @@ struct BrowserTabsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                (showPrivate ? Color(red: 0.07, green: 0.05, blue: 0.12) : Color.black)
+                (showPrivate ? Color(red: 0.04, green: 0.07, blue: 0.14) : Color.black)
                     .ignoresSafeArea()
 
                 if visibleTabs.isEmpty {
@@ -127,11 +133,17 @@ struct BrowserTabsView: View {
                                 )
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                        // Room for the app tab bar + the Clear All pill, so the last row scrolls clear of both.
+                        .padding(.bottom, 16 + totalBottomInset + 60)
                         // Grid reflows smoothly when tabs are added, closed or filtered.
                         .animation(spring, value: visibleTabs.map(\.id))
                     }
                 }
+            }
+            .overlay(alignment: .bottom) {
+                if !visibleTabs.isEmpty { clearAllBar }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.black, for: .navigationBar)
@@ -158,13 +170,6 @@ struct BrowserTabsView: View {
                         Image(systemName: "plus")
                     }
                 }
-                if showPrivate && privateCount > 0 {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("Close All Private Tabs", role: .destructive) {
-                            withAnimation { viewModel.closeAllIncognitoTabs() }
-                        }
-                    }
-                }
             }
             .onAppear {
                 viewModel.captureActiveSnapshot()
@@ -172,6 +177,52 @@ struct BrowserTabsView: View {
             }
         }
         .preferredColorScheme(.dark)
+        // Extend to the screen's bottom edge so `totalBottomInset` is exact whether or not
+        // the host's safe-area inset propagates into this overlay.
+        .ignoresSafeArea(.container, edges: .bottom)
+        .confirmationDialog(
+            showPrivate ? "Close all \(privateCount) private tabs?" : "Close all \(normalCount) tabs?",
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(showPrivate ? "Close All Private Tabs" : "Close All Tabs", role: .destructive) {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                withAnimation(spring) { viewModel.closeAllTabs(incognito: showPrivate) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(showPrivate
+                 ? "Private browsing data for this session will be discarded."
+                 : "A fresh tab will open so the browser is never empty.")
+        }
+    }
+
+    /// App tab bar height plus the device's home-indicator inset.
+    private var totalBottomInset: CGFloat {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+        return bottomInset + (window?.safeAreaInsets.bottom ?? 0)
+    }
+
+    /// Floating "Clear All" pill, lifted above the app's tab bar.
+    private var clearAllBar: some View {
+        Button(role: .destructive) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showClearConfirm = true
+        } label: {
+            Label(showPrivate ? "Clear All Private Tabs" : "Clear All Tabs", systemImage: "trash")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(Color(red: 0.95, green: 0.35, blue: 0.35))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, totalBottomInset + 10)
     }
 
     /// Zoom the tapped card, fade the others, then switch tab and close the grid.
@@ -189,7 +240,7 @@ struct BrowserTabsView: View {
         VStack(spacing: 10) {
             Image(systemName: showPrivate ? "eyeglasses" : "square.on.square")
                 .font(.system(size: 30, weight: .light))
-                .foregroundColor(showPrivate ? Self.violet : .white.opacity(0.4))
+                .foregroundColor(showPrivate ? Self.sky : .white.opacity(0.4))
             Text(showPrivate ? "No private tabs" : "No tabs open")
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundColor(.white.opacity(0.5))
@@ -213,12 +264,12 @@ private struct BrowserTabCard: View {
     let onClose: () -> Void
 
     private static let cyan = Color(red: 0.36, green: 0.82, blue: 0.98)
-    private static let violet = Color(red: 0.62, green: 0.5, blue: 0.98)
+    private static let sky = Color(red: 0.27, green: 0.55, blue: 1.0)
 
     private var borderGradient: LinearGradient {
         isActive
-            ? LinearGradient(colors: [Self.cyan, Self.violet], startPoint: .topLeading, endPoint: .bottomTrailing)
-            : LinearGradient(colors: [tab.isIncognito ? Self.violet.opacity(0.25) : Color.white.opacity(0.09)],
+            ? LinearGradient(colors: [Self.cyan, Self.sky], startPoint: .topLeading, endPoint: .bottomTrailing)
+            : LinearGradient(colors: [tab.isIncognito ? Self.sky.opacity(0.25) : Color.white.opacity(0.09)],
                              startPoint: .top, endPoint: .bottom)
     }
 
@@ -230,10 +281,13 @@ private struct BrowserTabCard: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))
-                        .foregroundColor(.white.opacity(0.65))
-                        .background(Circle().fill(Color.black.opacity(0.45)))
+                        .foregroundColor(.white.opacity(0.75))
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
-                .padding(6)
+                .buttonStyle(.plain)
+                .padding(2)
             }
 
             HStack(spacing: 5) {
@@ -242,16 +296,19 @@ private struct BrowserTabCard: View {
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .foregroundColor(.white)
                     .lineLimit(1)
+                if isActive {
+                    Circle().fill(Self.cyan).frame(width: 5, height: 5)
+                }
                 if tab.isIncognito {
                     Image(systemName: "eyeglasses")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Self.violet)
+                        .foregroundColor(Self.sky)
                 }
             }
             .padding(.horizontal, 6)
         }
         .padding(8)
-        .background(tab.isIncognito ? Self.violet.opacity(0.06) : Color.white.opacity(0.03))
+        .background(tab.isIncognito ? Self.sky.opacity(0.06) : Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -263,13 +320,18 @@ private struct BrowserTabCard: View {
         .zIndex(isOpening ? 1 : 0)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button(role: .destructive, action: onClose) {
+                Label("Close Tab", systemImage: "xmark")
+            }
+        }
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isActive)
     }
 
     private var thumbnail: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(tab.isIncognito ? Self.violet.opacity(0.10) : Color.white.opacity(0.045))
+                .fill(tab.isIncognito ? Self.sky.opacity(0.10) : Color.white.opacity(0.045))
 
             if let snapshot = tab.snapshot {
                 Color.clear
@@ -282,13 +344,17 @@ private struct BrowserTabCard: View {
             } else {
                 Image(systemName: tab.isIncognito ? "eyeglasses" : "globe")
                     .font(.system(size: 26))
-                    .foregroundColor(tab.isIncognito ? Self.violet.opacity(0.5) : .white.opacity(0.22))
+                    .foregroundColor(tab.isIncognito ? Self.sky.opacity(0.5) : .white.opacity(0.22))
             }
         }
         // Tall portrait card (about 3:4) instead of the old 100pt strip.
         .frame(maxWidth: .infinity)
         .aspectRatio(0.78, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
     }
 
     @ViewBuilder

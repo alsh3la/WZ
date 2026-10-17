@@ -53,8 +53,11 @@ final class BrowserSettingsStore: ObservableObject {
     @Published var extensionEnabled: Bool { didSet { defaults.set(extensionEnabled, forKey: "bs.extension") } }
     @Published var hideInspector: Bool { didSet { defaults.set(hideInspector, forKey: "bs.hideInspector") } }
     @Published var webKitFirstDownloads: Bool { didSet { defaults.set(webKitFirstDownloads, forKey: "bs.webkitFirst") } }
+    @Published var backgroundPlayback: Bool { didSet { defaults.set(backgroundPlayback, forKey: "bs.bgPlay") } }
     @Published var history: [BrowserHistoryEntry] { didSet { save(history, key: "bs.history") } }
     @Published var bookmarks: [BookmarkNode] { didSet { save(bookmarks, key: "bs.bookmarkTree") } }
+    /// Sites whose pop-ups (sign-in windows, payment pages, ...) are allowed. Hosts, lowercase, no "www.".
+    @Published var trustedSites: [String] { didSet { save(trustedSites, key: "bs.trustedSites") } }
 
     private init() {
         let d = UserDefaults.standard
@@ -65,8 +68,10 @@ final class BrowserSettingsStore: ObservableObject {
         saveHistory = d.object(forKey: "bs.saveHistory") as? Bool ?? true
         hideInspector = d.object(forKey: "bs.hideInspector") as? Bool ?? false
         webKitFirstDownloads = d.object(forKey: "bs.webkitFirst") as? Bool ?? false
+        backgroundPlayback = d.object(forKey: "bs.bgPlay") as? Bool ?? true
         extensionEnabled = d.object(forKey: "bs.extension") as? Bool ?? false
         history = Self.load(key: "bs.history")
+        trustedSites = Self.load(key: "bs.trustedSites")
 
         var tree: [BookmarkNode] = Self.load(key: "bs.bookmarkTree")
         if tree.isEmpty, d.data(forKey: "bs.bookmarkTree") == nil {
@@ -97,6 +102,74 @@ final class BrowserSettingsStore: ObservableObject {
     }
 
     func clearHistory() { history.removeAll() }
+
+    // MARK: Trusted sites
+
+    func isTrusted(host: String?) -> Bool {
+        guard let host else { return false }
+        let h = PopupTrust.normalize(host)
+        return !h.isEmpty && trustedSites.contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+
+    func trust(host: String) {
+        let h = PopupTrust.normalize(host)
+        guard !h.isEmpty, !trustedSites.contains(h) else { return }
+        trustedSites.append(h)
+        trustedSites.sort()
+    }
+
+    func untrust(host: String) {
+        let h = PopupTrust.normalize(host)
+        trustedSites.removeAll { $0 == h }
+    }
+
+    func toggleTrust(host: String) {
+        if trustedSites.contains(PopupTrust.normalize(host)) { untrust(host: host) } else { trust(host: host) }
+    }
+}
+
+// MARK: - Pop-up trust
+
+/// Decides which pop-up windows may open despite "Block Pop-ups & Redirects":
+/// well-known sign-in providers, plus any site the person marked "Trust This Site".
+enum PopupTrust {
+    /// Hosts that only ever serve sign-in / consent screens.
+    private static let authHosts: Set<String> = [
+        "accounts.google.com", "accounts.youtube.com",
+        "appleid.apple.com", "idmsa.apple.com", "id.apple.com",
+        "login.microsoftonline.com", "login.live.com", "login.microsoft.com"
+    ]
+    /// Shared hosts where only the sign-in / OAuth paths count.
+    private static let authPaths: [(host: String, fragment: String)] = [
+        ("github.com", "/login"), ("facebook.com", "/dialog"), ("facebook.com", "/login"),
+        ("discord.com", "/oauth2"), ("api.twitter.com", "/oauth"), ("twitter.com", "/i/oauth2"),
+        ("x.com", "/i/oauth2"), ("linkedin.com", "/oauth"), ("slack.com", "/oauth")
+    ]
+
+    /// Exposed so the injected guard script can allow the same sign-in popups.
+    static var scriptAuthHosts: [String] { Array(authHosts) }
+    static var scriptAuthPaths: [[String]] { authPaths.map { [$0.host, $0.fragment] } }
+
+    static func normalize(_ host: String) -> String {
+        var h = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if h.hasPrefix("www.") { h.removeFirst(4) }
+        return h
+    }
+
+    private static func matches(_ host: String, _ target: String) -> Bool {
+        host == target || host.hasSuffix("." + target)
+    }
+
+    /// `popupURL` is nil / about:blank for a bare `window.open()`; then only the opener's trust counts.
+    static func isTrusted(popupURL: URL?, openerHost: String?) -> Bool {
+        let store = BrowserSettingsStore.shared
+        if store.isTrusted(host: openerHost) { return true }
+        guard let url = popupURL, let rawHost = url.host, !rawHost.isEmpty else { return false }
+        let host = normalize(rawHost)
+        if authHosts.contains(where: { matches(host, $0) }) { return true }
+        if authPaths.contains(where: { matches(host, $0.host) && url.path.lowercased().contains($0.fragment) }) { return true }
+        return store.isTrusted(host: host)
+    }
 }
 
 // MARK: - Ad Blocker
@@ -172,6 +245,11 @@ enum AdBlocker {
     /// Injected at document start in every frame: kills window.open pop-ups,
     /// programmatic <a target=_blank>.click() pop-unders, links to ad hosts,
     /// and transparent full-screen overlays that hijack the first click.
+    private static func json(_ value: Any) -> String {
+        (try? JSONSerialization.data(withJSONObject: value))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+    }
+
     private static func guardScript() -> String {
         let domains = (try? JSONSerialization.data(withJSONObject: blockedDomains))
             .map { String(decoding: $0, as: UTF8.self) } ?? "[]"
@@ -184,9 +262,29 @@ enum AdBlocker {
               return ADS.some(function (d) { return h === d || h.endsWith('.' + d); });
             } catch (e) { return false; }
           }
+          var TRUSTED = __TRUSTED__, AUTH_HOSTS = __AUTH_HOSTS__, AUTH_PATHS = __AUTH_PATHS__;
+          function norm(h) { h = (h || '').toLowerCase(); return h.indexOf('www.') === 0 ? h.slice(4) : h; }
+          function m(h, t) { return h === t || h.endsWith('.' + t); }
+          function openerTrusted() {
+            var hs = [location.hostname];
+            try { hs.push(top.location.hostname); } catch (e) {}
+            return hs.some(function (h) { h = norm(h); return TRUSTED.some(function (t) { return m(h, t); }); });
+          }
+          function allowedURL(u) {
+            try {
+              var x = new URL(u, location.href), h = norm(x.hostname), p = x.pathname.toLowerCase();
+              if (isAd(x.href)) return false;
+              return AUTH_HOSTS.some(function (a) { return m(h, a); })
+                || AUTH_PATHS.some(function (a) { return m(h, a[0]) && p.indexOf(a[1]) >= 0; })
+                || TRUSTED.some(function (t) { return m(h, t); });
+            } catch (e) { return false; }
+          }
           var realOpen = window.open;
           window.open = function (u) {
-            try { if (u && /^(blob|data):/i.test(String(u))) return realOpen.apply(window, arguments); } catch (e) {}
+            try {
+              if (u && /^(blob|data):/i.test(String(u))) return realOpen.apply(window, arguments);
+              if (u ? allowedURL(u) || (openerTrusted() && !isAd(u)) : openerTrusted()) return realOpen.apply(window, arguments);
+            } catch (e) {}
             return null;
           };
           var realClick = HTMLAnchorElement.prototype.click;
@@ -196,6 +294,7 @@ enum AdBlocker {
               if (this.target === '_blank') this.removeAttribute('target');
               return realClick.apply(this, arguments);
             }
+            if (!isAd(this.href) && (openerTrusted() || allowedURL(this.href))) return realClick.apply(this, arguments);
             if (this.target === '_blank' || isAd(this.href)) return;
             return realClick.apply(this, arguments);
           };
@@ -224,7 +323,11 @@ enum AdBlocker {
             document.addEventListener(n, block, true);
           });
         })();
-        """#.replacingOccurrences(of: "__DOMAINS__", with: domains)
+        """#
+        .replacingOccurrences(of: "__DOMAINS__", with: domains)
+        .replacingOccurrences(of: "__TRUSTED__", with: json(BrowserSettingsStore.shared.trustedSites))
+        .replacingOccurrences(of: "__AUTH_HOSTS__", with: json(PopupTrust.scriptAuthHosts))
+        .replacingOccurrences(of: "__AUTH_PATHS__", with: json(PopupTrust.scriptAuthPaths))
     }
 
     /// Pages often call URL.revokeObjectURL right after a.click(); WKDownload fetches the
@@ -238,12 +341,36 @@ enum AdBlocker {
     })();
     """#
 
+    /// Makes pages believe they are always visible, so sites don't pause media
+    /// on `visibilitychange` when the app goes to the background.
+    private static let backgroundMediaScript = #"""
+    (function () {
+      if (window.__rsBgMedia) return; window.__rsBgMedia = true;
+      try {
+        Object.defineProperty(document, 'hidden', { get: function () { return false; }, configurable: true });
+        Object.defineProperty(document, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
+        Object.defineProperty(document, 'webkitHidden', { get: function () { return false; }, configurable: true });
+        Object.defineProperty(document, 'webkitVisibilityState', { get: function () { return 'visible'; }, configurable: true });
+      } catch (e) {}
+      ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'freeze'].forEach(function (n) {
+        window.addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+        document.addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+      });
+    })();
+    """#
+
     static func apply(to controller: WKUserContentController, enabled: Bool) async {
         controller.removeAllContentRuleLists()
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source: blobKeepAliveScript,
                                               injectionTime: .atDocumentStart,
                                               forMainFrameOnly: false))
+        if BrowserSettingsStore.shared.backgroundPlayback {
+            controller.addUserScript(WKUserScript(source: backgroundMediaScript,
+                                                  injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: false))
+        }
+        UserScriptManager.shared.injectScripts(into: controller)
         guard enabled else { return }
         controller.addUserScript(WKUserScript(source: guardScript(),
                                               injectionTime: .atDocumentStart,
@@ -339,7 +466,7 @@ struct BSDivider: View {
     }
 }
 
-private struct BSSection<Content: View>: View {
+struct BSSection<Content: View>: View {
     let title: String
     var footer: String? = nil
     @ViewBuilder var content: Content
@@ -434,7 +561,7 @@ struct BSScreen<Trailing: View, Content: View>: View {
 }
 
 extension BSScreen where Trailing == EmptyView {
-    fileprivate init(
+    init(
         eyebrow: String,
         title: String,
         backLabel: String = "Back",
@@ -449,7 +576,7 @@ extension BSScreen where Trailing == EmptyView {
 
 // MARK: - Rows
 
-private struct BSIconTile: View {
+struct BSIconTile: View {
     let symbol: String
     var color: Color = BS.link
     var side: CGFloat = 42
@@ -491,7 +618,7 @@ struct BSLetterTile: View {
     }
 }
 
-private struct BSToggleRow: View {
+struct BSToggleRow: View {
     let title: String
     var detail: String? = nil
     @Binding var isOn: Bool
@@ -553,7 +680,7 @@ struct BSNavRow: View {
     }
 }
 
-private struct BSActionRow: View {
+struct BSActionRow: View {
     let title: String
     var color: Color = BS.link
     var isDisabled = false
@@ -623,6 +750,7 @@ struct BrowserSettingsView: View {
                 onBack: { isPresented = false }
             ) {
                 privacySection
+                trustedSection
                 browsingSection
                 extensionSection
                 librarySection
@@ -654,6 +782,47 @@ struct BrowserSettingsView: View {
         }
     }
 
+    private var trustedSection: some View {
+        BSSection(
+            title: "Trusted Sites",
+            footer: "Pop-ups from these sites open in a window instead of being blocked. Google, Apple and Microsoft sign-in windows are always allowed."
+        ) {
+            if store.trustedSites.isEmpty {
+                Text("No trusted sites yet. Use \"Trust This Site\" under Current Page.")
+                    .font(.system(size: 14))
+                    .foregroundColor(BS.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ForEach(Array(store.trustedSites.enumerated()), id: \.element) { index, site in
+                    if index > 0 { BSDivider() }
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 15))
+                            .foregroundColor(BS.link)
+                        Text(site)
+                            .font(.system(size: 17))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            store.untrust(host: site)
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(BS.red)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
     private var browsingSection: some View {
         BSSection(title: "Browsing") {
             BSToggleRow(title: "Request Desktop Site", isOn: $store.desktopMode)
@@ -672,6 +841,12 @@ struct BrowserSettingsView: View {
                 title: "Compatible Downloads",
                 detail: "Use the browser's own download. Fixes blocked links, but no 4-part speedup",
                 isOn: $store.webKitFirstDownloads
+            )
+            BSDivider()
+            BSToggleRow(
+                title: "Background Playback",
+                detail: "Keep audio and video playing when you leave the app",
+                isOn: $store.backgroundPlayback
             )
         }
     }
@@ -726,6 +901,17 @@ struct BrowserSettingsView: View {
 
             BSDivider()
 
+            NavigationLink {
+                UserScriptsPage()
+            } label: {
+                let scripts = UserScriptManager.shared.scripts
+                BSNavRow(symbol: "curlybraces", color: BS.purple, title: "User Scripts",
+                         subtitle: "\(scripts.filter(\.enabled).count) of \(scripts.count) enabled")
+            }
+            .buttonStyle(BSRowButtonStyle())
+
+            BSDivider()
+
             Button { showImport = true } label: {
                 BSNavRow(symbol: "square.and.arrow.down.fill", title: "Import Bookmarks",
                          subtitle: "HTML file · folders supported")
@@ -764,6 +950,19 @@ struct BrowserSettingsView: View {
                 isDisabled: url == nil
             ) {
                 if let url { store.toggleBookmark(url: url, title: viewModel.webView?.title) }
+            }
+
+            BSDivider()
+
+            BSActionRow(
+                title: store.isTrusted(host: url?.host) ? "Remove Trust" : "Trust This Site",
+                color: store.isTrusted(host: url?.host) ? BS.red : BS.link,
+                isDisabled: url?.host == nil
+            ) {
+                if let host = url?.host {
+                    store.toggleTrust(host: host)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
             }
 
             BSDivider()

@@ -462,7 +462,7 @@ struct MainAppView: View {
     /// when another tab is selected.
     private var browserLayer: some View {
         let active = selectedTab == .browser
-        return BrowserDownloadView(engine: downloadEngine, onExit: {
+        return BrowserDownloadView(engine: downloadEngine, bottomInset: tabBarHeight, onExit: {
             // ✕ in the address bar: back to page 1 (last used tab)
             if page == .secondary { swapPage() }
         })

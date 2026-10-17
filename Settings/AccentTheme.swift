@@ -46,10 +46,10 @@ struct AccentTheme: Identifiable, Equatable {
     static let presets: [AccentTheme] = [
         AccentTheme(id: "ocean", name: "Ocean",
                     accent: Color(hex: 0x4978E2), soft: Color(hex: 0x8FB5E6), tile: Color(hex: 0x112B50),
-                    fab: Color(hex: 0x71B1F2), gradientStart: Color(hex: 0x7AAFFC), gradientEnd: Color(hex: 0x9D8BF8)),
-        AccentTheme(id: "violet", name: "Violet",
-                    accent: Color(hex: 0x7C5CE6), soft: Color(hex: 0xB7A4F5), tile: Color(hex: 0x2A1B54),
-                    fab: Color(hex: 0x9C86F2), gradientStart: Color(hex: 0xB39DFB), gradientEnd: Color(hex: 0xF08BE0)),
+                    fab: Color(hex: 0x71B1F2), gradientStart: Color(hex: 0x7AAFFC), gradientEnd: Color(hex: 0x5CD1FA)),
+        AccentTheme(id: "sky", name: "Sky",
+                    accent: Color(hex: 0x38A8F0), soft: Color(hex: 0x9AD6FA), tile: Color(hex: 0x0C3050),
+                    fab: Color(hex: 0x5CC0FA), gradientStart: Color(hex: 0x5CD1FA), gradientEnd: Color(hex: 0x458CFF)),
         AccentTheme(id: "emerald", name: "Emerald",
                     accent: Color(hex: 0x2FA36B), soft: Color(hex: 0x7FD6A8), tile: Color(hex: 0x0F3A2A),
                     fab: Color(hex: 0x52C690), gradientStart: Color(hex: 0x6EE7B7), gradientEnd: Color(hex: 0x38BDF8)),
@@ -58,13 +58,13 @@ struct AccentTheme: Identifiable, Equatable {
                     fab: Color(hex: 0x45C3C8), gradientStart: Color(hex: 0x5EEAD4), gradientEnd: Color(hex: 0x60A5FA)),
         AccentTheme(id: "sunset", name: "Sunset",
                     accent: Color(hex: 0xE8742C), soft: Color(hex: 0xF5B27A), tile: Color(hex: 0x4A2410),
-                    fab: Color(hex: 0xF59A55), gradientStart: Color(hex: 0xFDBA74), gradientEnd: Color(hex: 0xF472B6)),
+                    fab: Color(hex: 0xF59A55), gradientStart: Color(hex: 0xFDBA74), gradientEnd: Color(hex: 0xF87141)),
         AccentTheme(id: "gold", name: "Gold",
                     accent: Color(hex: 0xD4A017), soft: Color(hex: 0xF0CF73), tile: Color(hex: 0x4A3A0A),
                     fab: Color(hex: 0xE8BB3C), gradientStart: Color(hex: 0xFDE68A), gradientEnd: Color(hex: 0xFB923C)),
-        AccentTheme(id: "rose", name: "Rose",
-                    accent: Color(hex: 0xE0507A), soft: Color(hex: 0xF3A0B8), tile: Color(hex: 0x4A1428),
-                    fab: Color(hex: 0xF0749A), gradientStart: Color(hex: 0xFDA4AF), gradientEnd: Color(hex: 0xC084FC)),
+        AccentTheme(id: "midnight", name: "Midnight",
+                    accent: Color(hex: 0x2F54C8), soft: Color(hex: 0x8AA4F0), tile: Color(hex: 0x0C1840),
+                    fab: Color(hex: 0x5578E8), gradientStart: Color(hex: 0x7A9CFB), gradientEnd: Color(hex: 0x38BDF8)),
         AccentTheme(id: "crimson", name: "Crimson",
                     accent: Color(hex: 0xD15651), soft: Color(hex: 0xE8A09D), tile: Color(hex: 0x4A1816),
                     fab: Color(hex: 0xE57873), gradientStart: Color(hex: 0xFCA5A5), gradientEnd: Color(hex: 0xFDBA74)),
@@ -90,7 +90,7 @@ struct AccentTheme: Identifiable, Equatable {
             tile: make(h, min(s, 0.85), 0.30),
             fab: make(h, s * 0.65, 0.98),
             gradientStart: make(h, s * 0.5, 1.0),
-            gradientEnd: make(h + 0.08, s * 0.6, 1.0)
+            gradientEnd: make(h + 0.95, s * 0.6, 1.0)      // hue -0.05 (mod 1): drifts toward cyan
         )
     }
 }
