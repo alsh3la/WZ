@@ -1,9 +1,11 @@
 //
 //  ProfileImageCropView.swift
-//  Circular "Move and Scale" crop screen for the Settings profile photo.
+//  "Move and Scale" crop screen for the Settings profile photo and background.
 //
-//  Pan + pinch (double-tap toggles zoom) a photo under a circular window; the
-//  result is a square (<= 1024px) — the avatar view clips it to a circle.
+//  Pan + pinch (double-tap toggles zoom) a photo under a crop window.
+//  • Profile (default): circular window, square result (<= 1024px) — the avatar view clips it to a circle.
+//  • Background: pass `aspect:` (e.g. the screen's width / height) and `circular: false` for a
+//    rounded-rectangle window; the result has that aspect ratio (longest side <= 1600px).
 //  Present with .fullScreenCover and handle `onDone` / `onCancel`.
 //
 
@@ -35,6 +37,10 @@ private extension UIImage {
 
 struct ProfileImageCropView: View {
     let image: UIImage
+    /// Crop window width / height (1 = square).
+    let aspect: CGFloat
+    /// true = circular window (profile photo), false = rounded rectangle (background).
+    let circular: Bool
     let onCancel: () -> Void
     let onDone: (UIImage) -> Void
 
@@ -45,10 +51,15 @@ struct ProfileImageCropView: View {
 
     private let maxZoom: CGFloat = 6
     private let doubleTapZoom: CGFloat = 2.5
-    private let outputSide: CGFloat = 1024
 
-    init(image: UIImage, onCancel: @escaping () -> Void, onDone: @escaping (UIImage) -> Void) {
+    /// Longest side of the saved result.
+    private var outputLongSide: CGFloat { circular ? 1024 : 1600 }
+
+    init(image: UIImage, aspect: CGFloat = 1, circular: Bool = true,
+         onCancel: @escaping () -> Void, onDone: @escaping (UIImage) -> Void) {
         self.image = image.preparedForCrop()
+        self.aspect = max(aspect, 0.1)
+        self.circular = circular
         self.onCancel = onCancel
         self.onDone = onDone
     }
@@ -60,18 +71,34 @@ struct ProfileImageCropView: View {
         return CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
     }
 
-    /// Size the photo is drawn at: its shorter side equals the crop window at zoom 1.
-    private func displaySize(side: CGFloat, zoom: CGFloat) -> CGSize {
+    /// Crop window size for the available space.
+    private func windowSize(for available: CGSize) -> CGSize {
+        let maxW = max(available.width - 40, 100)
+        if circular {
+            let s = min(maxW, 380)
+            return CGSize(width: s, height: s)
+        }
+        let maxH = max(available.height - 260, 200)   // room for the top bar + Reset
+        let w = min(maxW, maxH * aspect)
+        return CGSize(width: w, height: w / aspect)
+    }
+
+    private var windowShape: AnyShape {
+        circular ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    /// Size the photo is drawn at: it just covers the crop window at zoom 1.
+    private func displaySize(win: CGSize, zoom: CGFloat) -> CGSize {
         let px = pixelSize
-        let base = side / max(min(px.width, px.height), 1)
+        let base = max(win.width / max(px.width, 1), win.height / max(px.height, 1))
         return CGSize(width: px.width * base * zoom, height: px.height * base * zoom)
     }
 
     /// Keeps the crop window fully covered by the photo (no empty edges).
-    private func clamped(_ o: CGSize, side: CGFloat, zoom: CGFloat) -> CGSize {
-        let d = displaySize(side: side, zoom: zoom)
-        let mx = max((d.width - side) / 2, 0)
-        let my = max((d.height - side) / 2, 0)
+    private func clamped(_ o: CGSize, win: CGSize, zoom: CGFloat) -> CGSize {
+        let d = displaySize(win: win, zoom: zoom)
+        let mx = max((d.width - win.width) / 2, 0)
+        let my = max((d.height - win.height) / 2, 0)
         return CGSize(width: min(max(o.width, -mx), mx), height: min(max(o.height, -my), my))
     }
 
@@ -88,10 +115,10 @@ struct ProfileImageCropView: View {
             .first(where: \.isKeyWindow)?.safeAreaInsets ?? .zero
     }
 
-    private func liveState(side: CGFloat) -> (zoom: CGFloat, offset: CGSize) {
+    private func liveState(win: CGSize) -> (zoom: CGFloat, offset: CGSize) {
         let z = clampedZoom(zoom * pinch)
         let raw = CGSize(width: offset.width + drag.width, height: offset.height + drag.height)
-        return (z, clamped(raw, side: side, zoom: z))
+        return (z, clamped(raw, win: win, zoom: z))
     }
 
     // MARK: Body
@@ -100,9 +127,9 @@ struct ProfileImageCropView: View {
         GeometryReader { geo in
             // `geo` is the safe-area-respecting size, so the top bar sits below
             // the status bar; the black backdrop is applied outside as a background.
-            let side = min(geo.size.width - 40, 380)
-            let live = liveState(side: side)
-            let display = displaySize(side: side, zoom: live.zoom)
+            let win = windowSize(for: geo.size)
+            let live = liveState(win: win)
+            let display = displaySize(win: win, zoom: live.zoom)
 
             // Only pad for what the layout hasn't already excluded: if this view
             // already starts below the status bar, minY covers it and the pad is 0.
@@ -114,17 +141,17 @@ struct ProfileImageCropView: View {
             VStack(spacing: 0) {
                 // Solid + on top (zIndex): even if the photo ever draws past its
                 // viewport, it can't sit over — or take taps from — Cancel/Choose.
-                topBar(side: side)
+                topBar(win: win)
                     .padding(.top, topPad)
                     .background(Color.black.ignoresSafeArea(edges: .top))
                     .zIndex(1)
 
                 Spacer(minLength: 0)
 
-                cropArea(side: side, display: display, offset: live.offset)
-                    .gesture(dragGesture(side: side))
-                    .simultaneousGesture(magnifyGesture(side: side))
-                    .simultaneousGesture(doubleTapGesture(side: side))
+                cropArea(win: win, display: display, offset: live.offset)
+                    .gesture(dragGesture(win: win))
+                    .simultaneousGesture(magnifyGesture(win: win))
+                    .simultaneousGesture(doubleTapGesture(win: win))
 
                 Spacer(minLength: 0)
 
@@ -146,7 +173,7 @@ struct ProfileImageCropView: View {
         .preferredColorScheme(.dark)
     }
 
-    private func topBar(side: CGFloat) -> some View {
+    private func topBar(win: CGSize) -> some View {
         HStack {
             Button("Cancel", action: onCancel)
                 .foregroundColor(.white)
@@ -162,7 +189,7 @@ struct ProfileImageCropView: View {
 
             Spacer()
 
-            Button("Choose") { finish(side: side) }
+            Button("Choose") { finish(win: win) }
                 .fontWeight(.semibold)
                 .foregroundColor(.blue)
                 .padding(.vertical, 10)
@@ -179,10 +206,10 @@ struct ProfileImageCropView: View {
     /// photo can never grow the layout, then it is clipped to exactly this area.
     /// (Previously the photo sized the ZStack first and the clip happened at that
     /// huge size, so the photo spilled over the Cancel/Choose bar and took its taps.)
-    private func cropArea(side: CGFloat, display: CGSize, offset: CGSize) -> some View {
+    private func cropArea(win: CGSize, display: CGSize, offset: CGSize) -> some View {
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: side + 90)
+            .frame(height: win.height + (circular ? 90 : 40))
             .overlay {
                 Image(uiImage: image)
                     .resizable()
@@ -197,8 +224,8 @@ struct ProfileImageCropView: View {
                     .mask {
                         Rectangle()
                             .overlay {
-                                Circle()
-                                    .frame(width: side, height: side)
+                                windowShape
+                                    .frame(width: win.width, height: win.height)
                                     .blendMode(.destinationOut)
                             }
                             .compositingGroup()
@@ -206,9 +233,9 @@ struct ProfileImageCropView: View {
                     .allowsHitTesting(false)
             }
             .overlay {
-                Circle()
+                windowShape
                     .stroke(Color.white.opacity(0.85), lineWidth: 1.5)
-                    .frame(width: side, height: side)
+                    .frame(width: win.width, height: win.height)
                     .allowsHitTesting(false)
             }
             .clipShape(Rectangle())
@@ -218,64 +245,66 @@ struct ProfileImageCropView: View {
 
     // MARK: Gestures
 
-    private func dragGesture(side: CGFloat) -> some Gesture {
+    private func dragGesture(win: CGSize) -> some Gesture {
         DragGesture()
             .onChanged { drag = $0.translation }
             .onEnded { value in
                 offset = clamped(
                     CGSize(width: offset.width + value.translation.width,
                            height: offset.height + value.translation.height),
-                    side: side, zoom: clampedZoom(zoom)
+                    win: win, zoom: clampedZoom(zoom)
                 )
                 drag = .zero
             }
     }
 
-    private func magnifyGesture(side: CGFloat) -> some Gesture {
+    private func magnifyGesture(win: CGSize) -> some Gesture {
         MagnifyGesture()
             .onChanged { pinch = $0.magnification }
             .onEnded { value in
                 zoom = clampedZoom(zoom * value.magnification)
                 pinch = 1
-                offset = clamped(offset, side: side, zoom: zoom)
+                offset = clamped(offset, win: win, zoom: zoom)
             }
     }
 
-    private func doubleTapGesture(side: CGFloat) -> some Gesture {
+    private func doubleTapGesture(win: CGSize) -> some Gesture {
         TapGesture(count: 2).onEnded {
             withAnimation(.easeInOut(duration: 0.25)) {
                 zoom = zoom > 1.01 ? 1 : doubleTapZoom
-                offset = clamped(offset, side: side, zoom: zoom)
+                offset = clamped(offset, win: win, zoom: zoom)
             }
         }
     }
 
     // MARK: Output
 
-    private func finish(side: CGFloat) {
-        let live = liveState(side: side)
-        onDone(croppedImage(side: side, zoom: live.zoom, offset: live.offset) ?? image)
+    private func finish(win: CGSize) {
+        let live = liveState(win: win)
+        onDone(croppedImage(win: win, zoom: live.zoom, offset: live.offset) ?? image)
     }
 
-    /// Maps the on-screen crop window back to photo pixels and renders a square.
-    private func croppedImage(side: CGFloat, zoom: CGFloat, offset: CGSize) -> UIImage? {
+    /// Maps the on-screen crop window back to photo pixels and renders the result.
+    private func croppedImage(win: CGSize, zoom: CGFloat, offset: CGSize) -> UIImage? {
         guard let cg = image.cgImage else { return nil }
-        let d = displaySize(side: side, zoom: zoom)
+        let d = displaySize(win: win, zoom: zoom)
         let pxPerPoint = pixelSize.width / d.width
 
-        let x = ((d.width - side) / 2 - offset.width) * pxPerPoint
-        let y = ((d.height - side) / 2 - offset.height) * pxPerPoint
-        let w = side * pxPerPoint
+        let x = ((d.width - win.width) / 2 - offset.width) * pxPerPoint
+        let y = ((d.height - win.height) / 2 - offset.height) * pxPerPoint
         let bounds = CGRect(origin: .zero, size: pixelSize)
-        let rect = CGRect(x: x, y: y, width: w, height: w).integral.intersection(bounds)
+        let rect = CGRect(x: x, y: y, width: win.width * pxPerPoint, height: win.height * pxPerPoint)
+            .integral.intersection(bounds)
         guard !rect.isEmpty, let piece = cg.cropping(to: rect) else { return nil }
 
-        let out = min(outputSide, CGFloat(min(piece.width, piece.height)))
+        let longest = CGFloat(max(piece.width, piece.height))
+        let k = min(outputLongSide / longest, 1)
+        let out = CGSize(width: (CGFloat(piece.width) * k).rounded(), height: (CGFloat(piece.height) * k).rounded())
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: out, height: out), format: format).image { _ in
-            UIImage(cgImage: piece).draw(in: CGRect(x: 0, y: 0, width: out, height: out))
+        return UIGraphicsImageRenderer(size: out, format: format).image { _ in
+            UIImage(cgImage: piece).draw(in: CGRect(origin: .zero, size: out))
         }
     }
 }

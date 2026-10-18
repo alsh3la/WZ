@@ -42,11 +42,19 @@ public final class PlaybackEngine {
     public private(set) var selectedSubtitle: Subtitle?
     /// The cue to draw right now, nil between cues.
     public private(set) var subtitleText: String?
+    /// Subtitle timing offset in seconds (+ = later, - = earlier). Resets with each new subtitle / episode.
+    public private(set) var subtitleDelay: TimeInterval = 0
     /// True while subtitle add-ons are still being asked.
     public private(set) var subtitlesLoading = false
     /// Audio tracks of the playing stream (empty until it is ready, or when it has a single track).
     public private(set) var audioTracks: [StreamAudioTrack] = []
     public private(set) var selectedAudioID: Int?
+    /// `StreamSource.healthKey` of the server the user last picked by hand; tried first on later plays.
+    public private(set) var preferredSourceKey: String?
+    /// Playback speed (1 normally, 2 while the player is long-pressed).
+    public private(set) var rate: Float = 1
+    /// True while add-ons are still being asked for streams (the list keeps growing; playback may already run).
+    public private(set) var sourcesLoading = false
 
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
@@ -63,6 +71,8 @@ public final class PlaybackEngine {
     private let health = SourceHealth()
     @ObservationIgnored private var queue: [Episode] = []
     @ObservationIgnored private var playTask: Task<Void, Never>?
+    @ObservationIgnored private var collectTask: Task<Void, Never>?
+    @ObservationIgnored private var collectGeneration = 0
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastSavedPosition: TimeInterval = 0
     @ObservationIgnored private var prefetchedFor: String?
@@ -73,11 +83,13 @@ public final class PlaybackEngine {
     @ObservationIgnored private var subtitleLoadTask: Task<Void, Never>?
     @ObservationIgnored private var audioPrefApplied = false
     private static let subtitleLanguageKey = "qrmzi.subtitle.language"
+    private static let preferredSourceDefaultsKey = "qrmzi.source.preferred"
     private static let audioLanguageKey = "qrmzi.audio.language"
 
     public init(client: QrmziClient = .shared, progress: ProgressStore = ProgressStore()) {
         self.client = client
         self.progress = progress
+        preferredSourceKey = UserDefaults.standard.string(forKey: Self.preferredSourceDefaultsKey)
         startTicker()
     }
 
@@ -97,7 +109,9 @@ public final class PlaybackEngine {
         if let queue { self.queue = queue }
         saveProgress(force: true)
         playTask?.cancel()
+        cancelCollecting()
         player.stop()   // don't keep the old episode playing while the new one resolves
+        setRate(1)
 
         self.episode = episode
         source = nil
@@ -128,7 +142,10 @@ public final class PlaybackEngine {
         playTask?.cancel()
         playTask = Task { [weak self] in
             guard let self else { return }
-            do { try await self.startFirstWorking([candidate], resume: resume) }
+            do {
+                try await self.startFirstWorking([candidate], resume: resume)
+                self.rememberSource(candidate)   // only a pick that actually played is remembered
+            }
             catch is CancellationError {}
             catch {
                 // The chosen server failed: go back to the one that was working.
@@ -140,6 +157,33 @@ public final class PlaybackEngine {
                 self.state = .failed(error.localizedDescription)
             }
         }
+    }
+
+    // MARK: Preferred source
+
+    private func rememberSource(_ s: StreamSource) {
+        preferredSourceKey = s.healthKey
+        UserDefaults.standard.set(s.healthKey, forKey: Self.preferredSourceDefaultsKey)
+    }
+
+    public func clearPreferredSource() {
+        preferredSourceKey = nil
+        UserDefaults.standard.removeObject(forKey: Self.preferredSourceDefaultsKey)
+    }
+
+    /// Moves the remembered server's best stream to the front, unless that server is failing.
+    private func applyPreference(to ranked: [StreamSource]) async -> [StreamSource] {
+        guard let key = preferredSourceKey,
+              let i = ranked.firstIndex(where: { $0.healthKey == key }), i > 0,
+              await health.penalty(ranked[i].server) < 2 else { return ranked }
+        var out = ranked
+        out.insert(out.remove(at: i), at: 0)
+        return out
+    }
+
+    public func setRate(_ value: Float) {
+        rate = value
+        player.rate = value
     }
 
     public func togglePlayPause() {
@@ -161,7 +205,9 @@ public final class PlaybackEngine {
     public func stop() {
         playTask?.cancel()
         saveProgress(force: true)
+        cancelCollecting()
         player.stop()
+        setRate(1)
         episode = nil
         source = nil
         sources = []
@@ -182,19 +228,102 @@ public final class PlaybackEngine {
     // MARK: Pipeline
 
     private func run(_ episode: Episode, startAt: TimeInterval?) async {
+        offerSubtitles(embedded: [], for: episode)   // subtitle search runs alongside the stream search
+        startCollecting(for: episode)
         do {
-            let found = try await client.streams(for: episode)
-            try Task.checkCancellation()
-            let ranked = await StreamRanker.rank(found, health: health)
-            sources = ranked
-            offerSubtitles(embedded: found.flatMap(\.subtitles), for: episode)
             let resume = startAt ?? progress.resumePosition(for: episode.id)
-            try await startFirstWorking(ranked, resume: resume)
+            try await startProgressive(resume: resume, tried: [], grace: true)
         } catch is CancellationError {
             // superseded by a newer play()
         } catch {
             state = .failed(error.localizedDescription)
         }
+    }
+
+    // MARK: Progressive source search
+
+    private func cancelCollecting() {
+        collectTask?.cancel()
+        collectTask = nil
+        collectGeneration += 1
+        sourcesLoading = false
+    }
+
+    /// Asks every add-on in parallel and feeds each answer into `sources` as it arrives.
+    private func startCollecting(for episode: Episode) {
+        cancelCollecting()
+        let gen = collectGeneration
+        sourcesLoading = true
+        let client = self.client
+        collectTask = Task { [weak self] in
+            let batches = await client.streamBatches(for: episode)
+            for await batch in batches {
+                guard let self, !Task.isCancelled, gen == self.collectGeneration else { return }
+                await self.merge(batch, generation: gen)
+            }
+            guard let self, gen == self.collectGeneration else { return }
+            self.sourcesLoading = false
+        }
+    }
+
+    private func merge(_ batch: [StreamSource], generation gen: Int) async {
+        var seen = Set(sources.map(\.id))
+        let fresh = batch.filter { seen.insert($0.id).inserted }
+        guard !fresh.isEmpty else { return }
+        let current = sources
+        let ranked: [StreamSource]
+        if source == nil {   // not playing yet: new streams compete on rank
+            let all = await StreamRanker.rank(current + fresh, health: health)
+            ranked = await applyPreference(to: all)
+        } else {             // already playing: keep the order stable, new ones go last
+            let tail = await StreamRanker.rank(fresh, health: health)
+            ranked = current + tail
+        }
+        guard gen == collectGeneration else { return }
+        sources = ranked
+        addTracks(fresh.flatMap(\.subtitles))
+    }
+
+    /// Starts the best source available RIGHT NOW and keeps going down the list as it grows.
+    /// Waits for more add-ons only when every known source has been tried (or, with `grace`,
+    /// up to 2.5s for the pinned server). Throws once the search is over and nothing played.
+    private func startProgressive(resume: TimeInterval, tried initial: Set<String>, grace: Bool) async throws {
+        var tried = initial
+        var graceUntil: Date?
+        while true {
+            try Task.checkCancellation()
+
+            if grace, let key = preferredSourceKey, sourcesLoading, !sources.isEmpty,
+               !sources.contains(where: { $0.healthKey == key }) {
+                let until = graceUntil ?? Date().addingTimeInterval(2.5)
+                graceUntil = until
+                if Date() < until {
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
+            }
+
+            if let next = sources.first(where: { !tried.contains($0.id) }) {
+                tried.insert(next.id)
+                state = .starting(server: next.server)
+                let ok = await attempt(next, resume: resume)
+                try Task.checkCancellation()   // a cancelled attempt is not the server's fault
+                if ok {
+                    await health.success(next.server)
+                    source = next
+                    state = .playing
+                    return
+                }
+                await health.failure(next.server)
+            } else if sourcesLoading {
+                try await Task.sleep(for: .milliseconds(100))
+            } else {
+                break
+            }
+        }
+        if sources.isEmpty { throw AddonError.noStreams }
+        if let episode { await client.invalidateStreams(for: episode) }   // tokens may have expired
+        throw QrmziError.allSourcesFailed
     }
 
     private func startFirstWorking(_ candidates: [StreamSource], resume: TimeInterval) async throws {
@@ -318,9 +447,23 @@ public final class PlaybackEngine {
         activateSubtitle(sub, auto: false)
     }
 
+    public func adjustSubtitleDelay(by seconds: TimeInterval) {
+        subtitleDelay = min(max(((subtitleDelay + seconds) * 10).rounded() / 10, -30), 30)
+        updateSubtitle(at: currentSeconds())
+    }
+
+    public func resetSubtitleDelay() {
+        subtitleDelay = 0
+        updateSubtitle(at: currentSeconds())
+    }
+
+    /// 0 = healthy ... 3 = repeatedly failing (this session).
+    public func healthPenalty(_ server: String) async -> Int { await health.penalty(server) }
+
     private func resetSubtitles() {
         subtitleFetchTask?.cancel()
         subtitleLoadTask?.cancel()
+        subtitleDelay = 0
         subtitleTracks = []
         subtitlesLoading = false
         selectedSubtitle = nil
@@ -341,20 +484,52 @@ public final class PlaybackEngine {
         }
     }
 
+    // MARK: Subtitle language (Arabic by default)
+
+    /// "ar", "ara", "ar-SA", "arabic".
+    static func isArabic(_ lang: String) -> Bool {
+        let l = lang.lowercased().trimmingCharacters(in: .whitespaces)
+        return l == "ar" || l == "ara" || l == "arabic" || l.hasPrefix("ar-") || l.hasPrefix("ar_")
+    }
+
+    static func sameLanguage(_ a: String, _ b: String) -> Bool {
+        a.lowercased() == b.lowercased() || (isArabic(a) && isArabic(b))
+    }
+
+    /// Saved choice; Arabic until the user picks something else. "" means they turned subtitles off.
+    private var preferredSubtitleLanguage: String {
+        UserDefaults.standard.string(forKey: Self.subtitleLanguageKey) ?? "ar"
+    }
+
+    /// Preferred language first, then Arabic, then the rest (original order kept inside each group).
+    private static func prioritized(_ list: [Subtitle], preferred pref: String) -> [Subtitle] {
+        func rank(_ s: Subtitle) -> Int {
+            if !pref.isEmpty, sameLanguage(s.language, pref) { return 0 }
+            return isArabic(s.language) ? 1 : 2
+        }
+        return list.enumerated()
+            .sorted { a, b in
+                let ra = rank(a.element), rb = rank(b.element)
+                return ra != rb ? ra < rb : a.offset < b.offset
+            }
+            .map(\.element)
+    }
+
     private func addTracks(_ new: [Subtitle]) {
         var seen = Set(subtitleTracks.map(\.id))
         let fresh = new.filter { seen.insert($0.id).inserted }
         guard !fresh.isEmpty else { return }
-        subtitleTracks += fresh
-        guard selectedSubtitle == nil,
-              let pref = UserDefaults.standard.string(forKey: Self.subtitleLanguageKey), !pref.isEmpty,
-              let match = subtitleTracks.first(where: { $0.language.lowercased() == pref }) else { return }
+        let pref = preferredSubtitleLanguage
+        subtitleTracks = Self.prioritized(subtitleTracks + fresh, preferred: pref)
+        guard selectedSubtitle == nil, !pref.isEmpty,
+              let match = subtitleTracks.first(where: { Self.sameLanguage($0.language, pref) }) else { return }
         activateSubtitle(match, auto: true)
     }
 
     private func activateSubtitle(_ sub: Subtitle?, auto: Bool) {
         subtitleLoadTask?.cancel()
         selectedSubtitle = sub
+        subtitleDelay = 0
         cues = []
         subtitleText = nil
         guard let sub else { return }
@@ -364,7 +539,7 @@ public final class PlaybackEngine {
             // Unusable file (zip, bad link): an auto-pick moves on to the next track in that language.
             if loaded.isEmpty, auto,
                let i = self.subtitleTracks.firstIndex(where: { $0.id == sub.id }),
-               let next = self.subtitleTracks[(i + 1)...].first(where: { $0.language.lowercased() == sub.language.lowercased() }) {
+               let next = self.subtitleTracks[(i + 1)...].first(where: { Self.sameLanguage($0.language, sub.language) }) {
                 self.activateSubtitle(next, auto: true)
                 return
             }
@@ -374,7 +549,8 @@ public final class PlaybackEngine {
     }
 
     private func updateSubtitle(at time: TimeInterval) {
-        let text = (cues.isEmpty || !time.isFinite) ? nil : cues.first { time >= $0.start && time < $0.end }?.text
+        let t = time - subtitleDelay
+        let text = (cues.isEmpty || !time.isFinite) ? nil : cues.first { t >= $0.start && t < $0.end }?.text
         if text != subtitleText { subtitleText = text }
     }
 
@@ -385,13 +561,14 @@ public final class PlaybackEngine {
         guard let current = source, episode != nil, !endHandled else { return }
         endHandled = true
         let resume = position
-        let rest = Array(sources.drop(while: { $0.id != current.id }).dropFirst())
+        let upTo = sources.firstIndex(where: { $0.id == current.id }).map { $0 + 1 } ?? 0
+        let tried = Set(sources.prefix(upTo).map(\.id)).union([current.id])
         playTask?.cancel()
         state = .resolving
         playTask = Task { [weak self] in
             guard let self else { return }
             await self.health.failure(current.server)
-            do { try await self.startFirstWorking(rest, resume: resume) }
+            do { try await self.startProgressive(resume: resume, tried: tried, grace: false) }
             catch is CancellationError {}
             catch { self.state = .failed("Playback failed on every server.") }
         }

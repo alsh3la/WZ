@@ -256,6 +256,9 @@ struct MenuView: View {
             }
             .onAppear { appeared = true }
         }
+        // Pushed screens (Drive Sync, etc.) inherit the measured tab bar height,
+        // so their last rows scroll clear of the floating tab bar.
+        .environment(\.streamBottomInset, bottomInset)
         .menuTokens(tokens)
     }
 

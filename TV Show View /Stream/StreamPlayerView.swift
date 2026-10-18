@@ -27,6 +27,15 @@ struct StreamPlayerView: View {
     @State private var hudSuppressed = false   // hides the HUD while a skip / scrub gesture is in progress
     @State private var showOptions = false   // Episodes / Sources / Audio / Subtitles overlay
     @State private var optionsTab: PlayerOptionsPanel.Tab = .sources
+    @State private var boosting = false                 // long-press 2x speed
+    @State private var adjustKind: AdjustKind?          // vertical swipe: brightness (left) / volume (right)
+    @State private var adjustBase: Float = 0
+    @State private var originalBrightness: CGFloat?
+    @State private var levelHUD: LevelHUD?
+    @State private var levelTask: Task<Void, Never>?
+
+    private enum AdjustKind { case brightness, volume }
+    private struct LevelHUD: Equatable { let kind: AdjustKind; let value: Float }
 
     /// Seconds jumped by a double-tap on the left / right half.
     private static let skipStep: TimeInterval = 10
@@ -56,12 +65,17 @@ struct StreamPlayerView: View {
             subtitleOverlay
             if showControls { controls.transition(.opacity) }
             seekFeedback
+            boostBadge
+            levelOverlay
+            SystemVolumeBridge().frame(width: 1, height: 1).allowsHitTesting(false)
             statusOverlay
             if showOptions { PlayerOptionsPanel(initialTab: optionsTab) { showOptions = false; interact() } }
         }
         .animation(.easeInOut(duration: 0.2), value: showControls)
         .animation(.easeInOut(duration: 0.22), value: showOptions)
         .animation(.easeInOut(duration: 0.15), value: flashForward)
+        .animation(.easeInOut(duration: 0.15), value: boosting)
+        .animation(.easeOut(duration: 0.12), value: levelHUD)
         .tint(theme.accent)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -70,7 +84,11 @@ struct StreamPlayerView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             scheduleHide()
         }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            endBoost()
+            if let b = originalBrightness { UIScreen.main.brightness = b }   // give the screen back as it was
+        }
     }
 
     // MARK: Gestures
@@ -92,6 +110,29 @@ struct StreamPlayerView: View {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 24)
                         .onChanged { v in
+                            guard !boosting else { return }
+                            // Vertical swipe on the left / right third: brightness / volume (middle third still closes).
+                            if adjustKind == nil, dragBase == nil,
+                               abs(v.translation.height) > abs(v.translation.width) {
+                                let x = v.startLocation.x / max(geo.size.width, 1)
+                                if x < 0.33 {
+                                    if originalBrightness == nil { originalBrightness = UIScreen.main.brightness }
+                                    adjustKind = .brightness
+                                    adjustBase = Float(UIScreen.main.brightness)
+                                } else if x > 0.67 {
+                                    adjustKind = .volume
+                                    adjustBase = SystemVolume.current
+                                }
+                                if adjustKind != nil { hudSuppressed = true; controlsVisible = false }
+                            }
+                            if let kind = adjustKind {
+                                let delta = Float(-v.translation.height / max(geo.size.height * 0.7, 1))
+                                let value = min(max(adjustBase + delta, 0), 1)
+                                if kind == .brightness { UIScreen.main.brightness = CGFloat(value) } else { SystemVolume.set(value) }
+                                levelTask?.cancel()
+                                levelHUD = LevelHUD(kind: kind, value: value)
+                                return
+                            }
                             guard abs(v.translation.width) > abs(v.translation.height) else { return }
                             if dragBase == nil { dragBase = engine.position }
                             hudSuppressed = true
@@ -101,6 +142,16 @@ struct StreamPlayerView: View {
                             dragTarget = min(max((dragBase ?? 0) + delta, 0), span)
                         }
                         .onEnded { v in
+                            if adjustKind != nil {
+                                adjustKind = nil
+                                hudSuppressed = false
+                                levelTask?.cancel()
+                                levelTask = Task {
+                                    try? await Task.sleep(for: .milliseconds(600))
+                                    if !Task.isCancelled { levelHUD = nil }
+                                }
+                                return
+                            }
                             if let t = dragTarget {
                                 engine.seek(to: t)
                             } else if v.translation.height > 140,
@@ -114,6 +165,56 @@ struct StreamPlayerView: View {
                             dragTarget = nil
                         }
                 )
+                .simultaneousGesture(boostGesture)
+        }
+    }
+
+    // MARK: Hold for 2x
+
+    private var boostGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.45, maximumDistance: 20)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard case .second(true, _) = value, !boosting, engine.state == .playing, adjustKind == nil else { return }
+                beginBoost()
+            }
+            .onEnded { _ in endBoost() }
+    }
+
+    private func beginBoost() {
+        boosting = true
+        engine.setRate(2)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        hudSuppressed = true
+        controlsVisible = false
+        hideTask?.cancel()
+    }
+
+    private func endBoost() {
+        guard boosting else { return }
+        boosting = false
+        engine.setRate(1)
+        hudSuppressed = false
+    }
+
+    @ViewBuilder private var boostBadge: some View {
+        if boosting {
+            VStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "forward.fill")
+                    Text("2×")
+                }
+                .font(.system(size: 14, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(theme.accent.opacity(0.55), lineWidth: 1))
+                .padding(.top, 24)
+                Spacer()
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
         }
     }
 
@@ -159,6 +260,33 @@ struct StreamPlayerView: View {
         }
     }
 
+    // MARK: Brightness / volume HUD (minimal: icon + thin bar, no background)
+
+    @ViewBuilder private var levelOverlay: some View {
+        if let hud = levelHUD {
+            HStack {
+                if hud.kind == .volume { Spacer() }
+                VStack(spacing: 8) {
+                    Image(systemName: hud.kind == .brightness
+                          ? "sun.max.fill"
+                          : (hud.value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"))
+                        .font(.system(size: 14, weight: .semibold))
+                    ZStack(alignment: .bottom) {
+                        Capsule().fill(Color.white.opacity(0.25))
+                        Capsule().fill(Color.white).frame(height: 96 * CGFloat(hud.value))
+                    }
+                    .frame(width: 4, height: 96)
+                }
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.5), radius: 4)
+                if hud.kind == .brightness { Spacer() }
+            }
+            .padding(.horizontal, 28)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+
     // MARK: Subtitles
 
     private var subtitleOverlay: some View {
@@ -197,6 +325,7 @@ struct StreamPlayerView: View {
                     nextTitle: engine.nextEpisode.map { "E\($0.number)" },
                     onSeek: { engine.seek(to: $0) },
                     onNext: { engine.playNext() },
+                    onJump: { engine.skip(by: 85) },
                     onInteract: interact
                 )
             }

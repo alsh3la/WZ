@@ -12,6 +12,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -38,6 +39,8 @@ struct MediaDetailView: View {
     @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @State private var model = DetailModel()
     @State private var selectedSeason: Int?
+    @State private var selecting = false
+    @State private var selectedIDs: Set<String> = []
 
     private var detail: MediaDetail? {
         if case .loaded(let d) = model.phase { return d }
@@ -65,7 +68,9 @@ struct MediaDetailView: View {
             }
             .scrollIndicators(.hidden)
             backButton
+            markBar
         }
+        .animation(.easeInOut(duration: 0.2), value: selectedIDs.isEmpty)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .swipeBack()
@@ -201,7 +206,9 @@ struct MediaDetailView: View {
     private func episodes(_ d: MediaDetail) -> some View {
         let seasons = Array(Set(d.episodes.map(\.season))).sorted { ($0 == 0 ? Int.max : $0) < ($1 == 0 ? Int.max : $1) }
         let current = selectedSeason ?? seasons.first ?? 1
+        let list = d.episodes.filter { $0.season == current }
         return VStack(alignment: .leading, spacing: 12) {
+            selectionHeader(list)
             if seasons.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -212,12 +219,102 @@ struct MediaDetailView: View {
                 }
             }
             BSCard {
-                let list = d.episodes.filter { $0.season == current }
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, ep in
                     if index > 0 { BSDivider() }
-                    EpisodeRow(episode: ep) { hub.play(ep, in: d) }
+                    EpisodeRow(episode: ep, selectionMode: selecting, isSelected: selectedIDs.contains(ep.id)) {
+                        if selecting { toggleSelection(ep.id) } else { hub.play(ep, in: d) }
+                    }
+                    .contextMenu {
+                        let watched = hub.engine.progress.isWatched(ep.id)
+                        Button { setWatched([ep.id], !watched, in: d) } label: {
+                            Label(watched ? "Mark as Unwatched" : "Mark as Watched",
+                                  systemImage: watched ? "eye.slash" : "checkmark.circle")
+                        }
+                        Button {
+                            if let i = d.episodes.firstIndex(where: { $0.id == ep.id }) {
+                                setWatched(d.episodes[...i].map(\.id), true, in: d)
+                            }
+                        } label: { Label("Mark Up to Here as Watched", systemImage: "checkmark.circle.fill") }
+                        Button { startSelecting(with: ep.id) } label: { Label("Select Episodes", systemImage: "checklist") }
+                    }
                 }
             }
+        }
+    }
+
+    // MARK: Select & mark watched
+
+    private func selectionHeader(_ list: [Episode]) -> some View {
+        let allSelected = !list.isEmpty && list.allSatisfy { selectedIDs.contains($0.id) }
+        return HStack(spacing: 14) {
+            Text(selecting ? (selectedIDs.isEmpty ? "Select episodes" : "\(selectedIDs.count) selected") : "Episodes")
+                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+            Spacer()
+            if selecting {
+                Button(allSelected ? "None" : "All") {
+                    if allSelected { list.forEach { selectedIDs.remove($0.id) } }
+                    else { list.forEach { selectedIDs.insert($0.id) } }
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(BS.link)
+            }
+            Button(selecting ? "Done" : "Select") {
+                UISelectionFeedbackGenerator().selectionChanged()
+                withAnimation { selecting.toggle() }
+                if !selecting { selectedIDs = [] }
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(BS.link)
+        }
+    }
+
+    private func toggleSelection(_ id: String) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+    }
+
+    private func startSelecting(with id: String) {
+        withAnimation { selecting = true }
+        selectedIDs = [id]
+    }
+
+    private func setWatched(_ ids: [String], _ watched: Bool, in d: MediaDetail) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if watched { hub.engine.progress.markWatched(ids) } else { hub.engine.progress.markUnwatched(ids) }
+        hub.progressChanged()
+        // Everything watched: nothing left to continue.
+        if d.episodes.allSatisfy({ hub.engine.progress.isWatched($0.id) }) { hub.history.remove(item.id) }
+    }
+
+    /// Floating action once something is selected: marks watched, or unwatched when all selected already are.
+    @ViewBuilder private var markBar: some View {
+        if selecting, !selectedIDs.isEmpty, let d = detail {
+            let _ = hub.progressVersion
+            let ids = Array(selectedIDs)
+            let allWatched = ids.allSatisfy { hub.engine.progress.isWatched($0) }
+            VStack {
+                Spacer()
+                Button {
+                    setWatched(ids, !allWatched, in: d)
+                    withAnimation { selecting = false }
+                    selectedIDs = []
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: allWatched ? "eye.slash.fill" : "checkmark.circle.fill")
+                        Text(allWatched ? "Mark \(ids.count) as Unwatched" : "Mark \(ids.count) as Watched")
+                    }
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 14)
+                    .background(Capsule().fill(Color.white))
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+                }
+                .buttonStyle(DockPressStyle())
+            }
+            .padding(.bottom, 16 + bottomInset)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 }

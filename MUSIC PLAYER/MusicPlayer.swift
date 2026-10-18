@@ -272,7 +272,10 @@ struct MusicView: View {
                 Button {
                     if let f = shown.first { player.setShuffle(false); player.play(f, in: shown) }
                 } label: {
-                    Label("Play", systemImage: "play.fill")
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                        Text("Play")
+                    }
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
                         .fixedSize()
@@ -281,7 +284,10 @@ struct MusicView: View {
                         .background(Capsule().fill(LibraryTheme.accent))
                 }
                 Button { player.playShuffled(shown) } label: {
-                    Label("Shuffle", systemImage: "shuffle")
+                    HStack(spacing: 6) {
+                        Image(systemName: "shuffle")
+                        Text("Shuffle")
+                    }
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
                         .fixedSize()

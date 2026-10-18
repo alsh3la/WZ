@@ -206,6 +206,43 @@ public actor QrmziClient {
         return result
     }
 
+    /// Progressive version of `streams(for:)`: every enabled add-on is asked in parallel and each one's
+    /// streams are yielded the moment IT answers, so one slow or dead add-on can't hold up the rest.
+    /// Each add-on loads its own manifest inside its own task (no waiting for all manifests first),
+    /// and anything still pending after `maxWait` seconds is dropped. The stream finishes when all
+    /// add-ons have answered or the cap hits. Results land in the same per-add-on cache `streams(for:)` uses.
+    public func streamBatches(for episode: Episode, maxWait: TimeInterval = 20) -> AsyncStream<[StreamSource]> {
+        let jobs = saved.filter(\.enabled).map { client(for: $0.url) }
+        let type = episode.type, id = episode.id
+        return AsyncStream { continuation in
+            guard !jobs.isEmpty else { continuation.finish(); return }
+            let task = Task {
+                await withTaskGroup(of: [StreamSource]?.self) { group in
+                    for c in jobs {
+                        group.addTask {
+                            guard let m = try? await c.manifest(), m.supports("stream", type: type, id: id) else { return [] }
+                            return (try? await c.streams(type: type, id: id))?.sources ?? []
+                        }
+                    }
+                    group.addTask {   // deadline marker
+                        try? await Task.sleep(for: .seconds(maxWait))
+                        return nil
+                    }
+                    var remaining = jobs.count
+                    for await result in group {
+                        guard let batch = result else { break }   // deadline hit
+                        remaining -= 1
+                        if !batch.isEmpty { continuation.yield(batch) }
+                        if remaining == 0 { break }
+                    }
+                    group.cancelAll()
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     /// Subtitles from every enabled add-on that offers the `subtitles` resource for this id.
     public func subtitles(for episode: Episode) async -> [Subtitle] {
         let capable = await loadAll().filter {

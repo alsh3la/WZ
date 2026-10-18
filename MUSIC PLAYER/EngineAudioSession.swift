@@ -65,19 +65,74 @@ private let engineLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "RSInf
 // playback work regardless of what else in the app has or hasn't run, and
 // uses the same category/options as EnhancedAudioService.configureAudioSession()
 // so the two don't fight each other when switching between Local and Sources.
-private enum EngineAudioSession {
-    // Not a one-shot: the session can get deactivated by the app
-    // backgrounding, a phone call, Siri, an alarm, or another app briefly
-    // taking audio focus. After any of those, a guarded one-time activation
-    // would be a silent no-op forever after. setCategory/setActive are cheap
-    // and safe to call repeatedly, so just always (re)apply them.
-    static func activate() {
+/// One audio-session configuration for the whole app (browser pages + Engine). Previously the browser
+/// used `.moviePlayback` and the Engine `.default`, and each re-applied its own mode on every foreground,
+/// reconfiguring a live session mid-playback. Now both call this, and it only touches the session when
+/// something actually differs.
+enum AppAudioSession {
+    /// True while the Engine's page is playing. WebKit plays page audio from its own process with its own
+    /// session; a non-mixable `setActive(true)` from the app process while that is running makes the system
+    /// interrupt it ("AudioSession::beginInterruption" in the WebContent log) and the page pauses.
+    /// So nothing re-activates the app session during playback unless `force` (after a real interruption ended).
+    nonisolated(unsafe) static var enginePlaying = false
+
+    static func activate(force: Bool = false) {
+        if enginePlaying && !force { return }
+        let s = AVAudioSession.sharedInstance()
+        // Already configured for playback (by the first launch / an earlier call): don't call
+        // setActive(true) again. On foreground that re-activation is what makes the system
+        // interrupt the WebContent process's own session, so the page pauses ("[Media] event: pause").
+        if !force, s.category == .playback, s.mode == .moviePlayback { return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.allowBluetooth, .allowAirPlay])
-            try AVAudioSession.sharedInstance().setActive(true)
+            if s.category != .playback || s.mode != .moviePlayback {
+                try s.setCategory(.playback, mode: .moviePlayback)
+            }
+            try s.setActive(true)
         } catch {
-            engineLog.error("Engine audio session configuration failed: \(error.localizedDescription)")
+            engineLog.error("Audio session configuration failed: \(error.localizedDescription)")
         }
+    }
+}
+
+private enum EngineAudioSession {
+    static func activate() { AppAudioSession.activate() }
+}
+
+// MARK: - Isolated WebKit stack
+//
+// Everything in the Engine that uses WebKit (hidden playback page, `context`
+// gathering pages, ad/captcha popups, cookie lookup for search scripts) builds
+// its WKWebViewConfiguration here. It gets its OWN persistent WKWebsiteDataStore,
+// so cookies, localStorage, IndexedDB and cache never mix with the browser's
+// default store (or its incognito store), and nothing the browser injects
+// (AdBlocker rules, UserScriptManager scripts, inspector) can reach it: those
+// are attached per-WKUserContentController, and every Engine config gets a
+// fresh one. The playback page, context pages and popups all share this one
+// store so a login done in a popup is seen by the playback page.
+enum EngineWebKit {
+    /// Fixed id: the same on-disk store across launches (iOS 17+).
+    private static let storeID = UUID(uuidString: "6E0D5E1A-3C2B-4F5A-9B7D-1A2B3C4D5E6F")!
+
+    static let dataStore: WKWebsiteDataStore = {
+        if #available(iOS 17.0, *) { return WKWebsiteDataStore(forIdentifier: storeID) }
+        return WKWebsiteDataStore.nonPersistent()   // pre-17: isolated but not persisted
+    }()
+
+    static func makeConfiguration() -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore
+        config.userContentController = WKUserContentController()
+        config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false
+        config.allowsAirPlayForMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        return config
+    }
+
+    /// Wipes everything the Engine's pages stored (cookies, storage, cache).
+    static func clearAll() async {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        await dataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
     }
 }
 
@@ -299,7 +354,7 @@ final class EngineJSExecutionEngine {
     /// person made in RS Infinity's browser tab) can read `params.cookies`.
     private static func cookieHeader(forDomain domain: String) async -> String {
         await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+            EngineWebKit.dataStore.httpCookieStore.getAllCookies { cookies in
                 let host = URL(string: "https://\(domain)")?.host ?? domain
                 let relevant = cookies.filter { host == $0.domain || host.hasSuffix($0.domain) || $0.domain.hasSuffix(host) }
                 continuation.resume(returning: relevant.map { "\($0.name)=\($0.value)" }.joined(separator: "; "))
@@ -593,7 +648,7 @@ final class MediaEngineContextProvider: NSObject {
         }
         controller.add(self, name: Self.messageHandlerName)
 
-        let config = WKWebViewConfiguration()
+        let config = EngineWebKit.makeConfiguration()
         config.userContentController = controller
         let webView = WKWebView(frame: .zero, configuration: config)
         if let customUserAgent { webView.customUserAgent = customUserAgent }
@@ -755,7 +810,7 @@ final class MediaEnginePlaybackEngine: NSObject {
         self.source = source
         EngineAudioSession.activate()
 
-        let config = WKWebViewConfiguration()
+        let config = EngineWebKit.makeConfiguration()
         let controller = WKUserContentController()
         controller.addUserScript(WKUserScript(
             source: """
@@ -787,7 +842,7 @@ final class MediaEnginePlaybackEngine: NSObject {
         // WebKit autoplay path that isn't guaranteed to actually unmute the
         // page's <audio>/<video> element — symptom: loads, reports "playing",
         // stays silent.
-        config.mediaTypesRequiringUserActionForPlayback = .all
+        config.mediaTypesRequiringUserActionForPlayback = []
 
         // Without this, WebKit treats a hidden/off-screen WKWebView as
         // "inactive" and throttles its JS timers + media engine shortly
@@ -808,7 +863,8 @@ final class MediaEnginePlaybackEngine: NSObject {
         // independent of `isHidden`. Boppa sizes its playback webview to the
         // real screen bounds and hides it via `isHidden` instead.
         self.webView = WKWebView(frame: UIScreen.main.bounds, configuration: config)
-        self.webView.isHidden = true
+        self.webView.alpha = 0.01
+        self.webView.isUserInteractionEnabled = false
         if let ua = source.playback.customUserAgent { self.webView.customUserAgent = ua }
         // Lets you attach Safari's Web Inspector (Develop menu, device
         // connected to a Mac) to this exact hidden webview — its console,
@@ -832,7 +888,7 @@ final class MediaEnginePlaybackEngine: NSObject {
         }
 
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene, let window = scene.windows.first {
-            window.addSubview(self.webView)
+            window.insertSubview(self.webView, at: 0)
         }
         engineLog.info("MediaEnginePlaybackEngine created for '\(source.name)'")
     }
@@ -864,6 +920,8 @@ final class MediaEnginePlaybackEngine: NSObject {
         self.currentLoadToken = token
         self.state.errorMessage = nil
         self.state.currentTrack = track
+        EngineAudioSession.activate()
+        self.scheduleAutoplayKick(token: token)
 
         guard let escaped = self.serialize(track: track, loadToken: token) else { return }
         self.webView.evaluateJavaScript("""
@@ -878,6 +936,19 @@ final class MediaEnginePlaybackEngine: NSObject {
             } catch (e) { console.error('Error loading track:', e); }
         })();
         """)
+    }
+
+    /// If the source's boppaLoad doesn't start playback by itself, nudge it once.
+    private var kickTask: Task<Void, Never>?
+    private func scheduleAutoplayKick(token: String) {
+        self.kickTask?.cancel()
+        self.kickTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, let self,
+                  self.currentLoadToken == token, !self.state.isPlaying else { return }
+            EngineAudioSession.activate()
+            self.playIfPaused()
+        }
     }
 
     private func serialize(track: EngineTrack, loadToken: String) -> String? {
@@ -906,8 +977,32 @@ final class MediaEnginePlaybackEngine: NSObject {
     func play() {
         self.webView.evaluateJavaScript("if (window.boppaPlay) window.boppaPlay();")
     }
+
+    /// Re-issues boppaPlay() ONLY if the page's media isn't already playing. Many source scripts implement
+    /// boppaPlay as a click on the page's play button, i.e. a toggle: calling it on a page that is already
+    /// playing (as the foreground / background recovery paths used to) pauses it.
+    func playIfPaused() {
+        self.webView.evaluateJavaScript("""
+        (function(){
+          var ms = [].slice.call(document.querySelectorAll('audio,video'));
+          var playing = ms.some(function(m){ return !m.paused && !m.ended; });
+          if (!playing && window.boppaPlay) window.boppaPlay();
+        })();
+        """)
+    }
     func pause() {
         self.webView.evaluateJavaScript("if (window.boppaPause) window.boppaPause();")
+    }
+
+    /// Counterpart of `playIfPaused()`: only pauses a page that is actually playing.
+    func pauseIfPlaying() {
+        self.webView.evaluateJavaScript("""
+        (function(){
+          var ms = [].slice.call(document.querySelectorAll('audio,video'));
+          var playing = ms.some(function(m){ return !m.paused && !m.ended; });
+          if (playing && window.boppaPause) window.boppaPause();
+        })();
+        """)
     }
     func seek(to seconds: Double) {
         self.webView.evaluateJavaScript("if (window.boppaSeek) window.boppaSeek(\(Int(seconds * 1000)));")
@@ -923,9 +1018,18 @@ final class MediaEnginePlaybackEngine: NSObject {
 
     func tearDown() {
         self.warmupTask?.cancel()
+        self.kickTask?.cancel()
         self.webView.stopLoading()
         self.webView.configuration.userContentController.removeAllScriptMessageHandlers()
         self.webView.removeFromSuperview()
+    }
+
+    /// iOS can kill the hidden page's WebContent process while the app is backgrounded; the track then
+    /// silently stops. Reload the playback page and start the current track again.
+    fileprivate func recoverFromProcessTermination() {
+        engineLog.warning("Playback web content process terminated; reloading")
+        self.pendingTrack = self.state.currentTrack
+        self.reloadPlayback()
     }
 
     private func reloadPlayback() {
@@ -983,6 +1087,7 @@ final class MediaEnginePlaybackEngine: NSObject {
             engineLog.debug("play — AVAudioSession category=\(AVAudioSession.sharedInstance().category.rawValue, privacy: .public) otherAudioPlaying=\(AVAudioSession.sharedInstance().isOtherAudioPlaying) outputVolume=\(AVAudioSession.sharedInstance().outputVolume)")
         case "pause":
             self.state.isPlaying = false
+            NotificationCenter.default.post(name: .enginePagePaused, object: nil)
         case "progress":
             self.state.currentTime = Self.number(dict["currentTime"])
             self.state.duration = Self.number(dict["duration"])
@@ -1009,6 +1114,8 @@ final class MediaEnginePlaybackEngine: NSObject {
 extension Notification.Name {
     static let engineRequestNext = Notification.Name("EngineRequestNext")
     static let engineRequestPrevious = Notification.Name("EngineRequestPrevious")
+    /// The Engine's page reported 'pause' (by the person, by the page, or by the system interrupting WebKit).
+    static let enginePagePaused = Notification.Name("EnginePagePaused")
 }
 
 extension MediaEnginePlaybackEngine: WKScriptMessageHandler {
@@ -1019,6 +1126,9 @@ extension MediaEnginePlaybackEngine: WKScriptMessageHandler {
 }
 
 extension MediaEnginePlaybackEngine: WKNavigationDelegate {
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in self.recoverFromProcessTermination() }
+    }
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             self.isReady = true
@@ -1077,12 +1187,20 @@ final class MediaEnginePlaybackRegistry {
     // uses this to detect and recover from exactly that stuck state.
     private var pendingConfirmTrack: EngineTrack?
     private var playingConfirmationCancellable: AnyCancellable?
+    private var suspendCancellable: AnyCancellable?
+    private var errorCancellable: AnyCancellable?
+    private var wantsPlaying = false
 
     private init() {
         NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.handleForeground() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: .enginePagePaused, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handlePagePaused() }
         }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
@@ -1099,30 +1217,105 @@ final class MediaEnginePlaybackRegistry {
         ) { [weak self] _ in
             Task { @MainActor in self?.previous() }
         }
+        // Browser userscripts / background-media handling are off ONLY while a source is actually
+        // playing. Short grace period so track-to-track changes don't flap it.
+        // The media source is "on" from the moment the person starts it until THEY pause it, the queue ends
+        // or it errors. A pause the system makes (app switch, background) does NOT turn it off, otherwise
+        // the browser would wake up and take the audio session while the source is only briefly paused.
+        self.suspendCancellable = EnginePlayerState.shared.$isPlaying
+            .removeDuplicates()
+            .sink { [weak self] playing in
+                // "Playing" for the session guard means the person WANTS playback, not just that the page
+                // is currently playing: WebKit reports 'pause' when the app backgrounds, and treating
+                // that as "not playing" let handleForeground() re-activate the session and pause it again.
+                AppAudioSession.enginePlaying = playing || (self?.wantsPlaying ?? false)
+                if playing { self?.setWantsPlaying(true) }
+            }
+        self.errorCancellable = EnginePlayerState.shared.$errorMessage
+            .sink { [weak self] message in if message != nil { self?.setWantsPlaying(false) } }
+        // WebKit pauses the hidden page when the app backgrounds: if the person still wants playback, re-issue play().
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeInBackgroundIfWanted() }
+        }
         self.playingConfirmationCancellable = EnginePlayerState.shared.$isPlaying
             .sink { [weak self] isPlaying in
                 if isPlaying { self?.pendingConfirmTrack = nil }
             }
     }
 
+    /// Media source on => no browser userscripts and no browser background media (and the reverse).
+    private func setWantsPlaying(_ on: Bool) {
+        self.wantsPlaying = on
+        AppAudioSession.enginePlaying = on || EnginePlayerState.shared.isPlaying
+        
+    }
+
+    private func resumeInBackgroundIfWanted() {
+        self.lastLifecycleChange = Date()
+        guard self.wantsPlaying, let engine = self.activeEngine() else { return }
+        EngineAudioSession.activate()
+        for delay in [0.25, 1.0, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.wantsPlaying,
+                      UIApplication.shared.applicationState == .background,
+                      !EnginePlayerState.shared.isPlaying else { return }
+                engine.playIfPaused()
+            }
+        }
+    }
+
+    
+
     private func activeEngine() -> MediaEnginePlaybackEngine? {
         guard let id = self.activeSourceId else { return nil }
         return self.engines[id]
     }
 
+    // WebKit interrupts the page's own audio session when the app is suspended and again when it returns
+    // ("AudioSession::beginInterruption but session is already interrupted!"), and the resulting 'pause'
+    // lands AFTER willEnterForeground, undoing any resume issued there. So a pause that arrives shortly
+    // after a background/foreground change, while the person still wants playback, is retried.
+    private var lastLifecycleChange = Date.distantPast
+    private var resumeGeneration = 0
+
+    private func handlePagePaused() {
+        guard self.wantsPlaying, Date().timeIntervalSince(self.lastLifecycleChange) < 8 else { return }
+        self.scheduleResumeRetries()
+    }
+
+    private func scheduleResumeRetries() {
+        self.resumeGeneration += 1
+        let generation = self.resumeGeneration
+        for delay in [0.4, 1.2, 2.5, 4.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, generation == self.resumeGeneration, self.wantsPlaying,
+                      !EnginePlayerState.shared.isPlaying, let engine = self.activeEngine() else { return }
+                AppAudioSession.activate(force: true)   // the page is paused, so re-activating can't interrupt it
+                engine.playIfPaused()
+            }
+        }
+    }
+
     private func handleForeground() {
         guard let engine = self.activeEngine() else { return }
+        self.lastLifecycleChange = Date()
+        if self.wantsPlaying { self.scheduleResumeRetries() }
         EngineAudioSession.activate()
         // Only force a resume if we still believe we should be playing —
         // if the person paused before backgrounding, foregrounding
         // shouldn't start audio back up on its own.
         if EnginePlayerState.shared.isPlaying {
-            engine.play()
+            engine.playIfPaused()      // was engine.play(): a toggle-style boppaPlay paused a playing page here
         } else if let stuck = self.pendingConfirmTrack {
             // Was asked to play but never got a confirmed 'play' before
             // backgrounding — the WebView's JS likely never got to run.
             // Now that we're foreground and it can, retry the load.
             engine.load(track: stuck)
+        } else if self.wantsPlaying {
+            // The system paused it while we were away; the person never did.
+            engine.playIfPaused()
         }
     }
 
@@ -1132,16 +1325,23 @@ final class MediaEnginePlaybackRegistry {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue),
               let engine = self.activeEngine() else { return }
 
+        let reason = (info[AVAudioSessionInterruptionReasonKey] as? UInt).map { String($0) } ?? "n/a"
+        let kind = type == .began ? "began" : "ended"
+        let other = AVAudioSession.sharedInstance().isOtherAudioPlaying
+        engineLog.info("Audio interruption \(kind, privacy: .public) reason=\(reason, privacy: .public) otherAudio=\(other)")
+
         switch type {
         case .began:
-            self.wasPlayingBeforeInterruption = EnginePlayerState.shared.isPlaying
-            engine.pause()
+            // WebKit pauses the page itself. Don't send boppaPause too: toggle-style scripts would un-pause it.
+            self.wasPlayingBeforeInterruption = EnginePlayerState.shared.isPlaying || self.wantsPlaying
         case .ended:
             let shouldResume = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
                 .map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
             if shouldResume && self.wasPlayingBeforeInterruption {
-                EngineAudioSession.activate()
-                engine.play()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    AppAudioSession.activate(force: true)
+                    engine.playIfPaused()
+                }
             }
         @unknown default:
             break
@@ -1158,6 +1358,8 @@ final class MediaEnginePlaybackRegistry {
         }
 
         guard let source = MediaEngineStore.shared.source(id: track.mediaSourceId) else { return }
+        MusicPlayerEngine.shared.pause()
+        self.setWantsPlaying(true)
 
         if self.activeSourceId != track.mediaSourceId {
             if let previousId = self.activeSourceId {
@@ -1189,7 +1391,10 @@ final class MediaEnginePlaybackRegistry {
     func next() {
         guard !self.queue.isEmpty else { return }
         let newIndex = self.queueIndex + 1
-        guard newIndex < self.queue.count else { return }
+        guard newIndex < self.queue.count else {
+            self.setWantsPlaying(false)   // queue finished
+            return
+        }
         self.play(track: self.queue[newIndex], queue: self.queue)
     }
 
@@ -1203,7 +1408,13 @@ final class MediaEnginePlaybackRegistry {
 
     func togglePlayPause() {
         guard let id = self.activeSourceId, let engine = self.engines[id] else { return }
-        if EnginePlayerState.shared.isPlaying { engine.pause() } else { engine.play() }
+        if EnginePlayerState.shared.isPlaying {
+            self.setWantsPlaying(false)      // the person paused it
+            engine.pauseIfPlaying()
+        } else {
+            self.setWantsPlaying(true)
+            engine.playIfPaused()
+        }
     }
 
     func seek(to seconds: Double) {
@@ -1218,6 +1429,7 @@ final class MediaEnginePlaybackRegistry {
         self.activeSourceId = nil
         self.queue = []
         self.queueIndex = -1
+        self.setWantsPlaying(false)
     }
 }
 
@@ -1245,7 +1457,7 @@ private final class EnginePopupViewController: UIViewController {
         for script in self.config.userScripts {
             controller.addUserScript(WKUserScript(source: script.content, injectionTime: script.injectionTime.wkTime, forMainFrameOnly: false))
         }
-        let cfg = WKWebViewConfiguration()
+        let cfg = EngineWebKit.makeConfiguration()
         cfg.userContentController = controller
         // Without these, WKWebView requires an explicit user tap before any
         // video can start. Ad players commonly autoplay and only start

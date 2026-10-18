@@ -13,14 +13,36 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct PlayerOptionsPanel: View {
     @Environment(StreamingHub.self) private var hub
     let onClose: () -> Void
     @State private var tab: Tab
     @State private var season: Int?
+    @State private var logos: [String: URL] = [:]       // addonID (manifest URL) -> logo
+    @State private var penalties: [String: Int] = [:]   // server -> failure strikes this session
+    @State private var qualityFilter: QualityFilter = .all
+    @State private var addonFilter: String?              // addonID
+    @State private var hideFailing = false
+    @State private var subtitleQuery = ""
+    @State private var dragOffset: CGFloat = 0
 
     enum Tab { case sources, audio, subtitles, episodes }
+
+    enum QualityFilter: String, CaseIterable, Identifiable {
+        case all = "All", uhd = "4K", fhd = "1080p", hd = "720p", other = "Other"
+        var id: String { rawValue }
+        func matches(_ q: Int?) -> Bool {
+            switch self {
+            case .all: return true
+            case .uhd: return (q ?? 0) >= 2160
+            case .fhd: return (1080..<2160).contains(q ?? 0)
+            case .hd: return (720..<1080).contains(q ?? 0)
+            case .other: return q == nil || (q ?? 0) < 720
+            }
+        }
+    }
 
     init(initialTab: Tab = .sources, onClose: @escaping () -> Void) {
         self.onClose = onClose
@@ -32,7 +54,7 @@ struct PlayerOptionsPanel: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
-                Color.black.opacity(0.45)
+                Color.black.opacity(dimOpacity)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onClose)
@@ -42,15 +64,33 @@ struct PlayerOptionsPanel: View {
                     .frame(height: min(geo.size.height * 0.72, 480))
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
+                    .offset(y: dragOffset)
             }
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
+        .task {
+            let list = await hub.client.addons()
+            logos = Dictionary(
+                list.compactMap { a in a.logo.map { (a.manifestURL.absoluteString, $0) } },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+        .onChange(of: engine.episode?.id) { _, _ in resetSourceFilters() }
+        .task(id: engine.sources.map(\.id)) {
+            var out: [String: Int] = [:]
+            for s in engine.sources { out[s.server] = await engine.healthPenalty(s.server) }
+            penalties = out
+        }
     }
 
     // MARK: Card
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 14) {
+            VStack(spacing: 10) {
+            Capsule()
+                .fill(Color.white.opacity(0.25))
+                .frame(width: 36, height: 4)
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     AppHeaderTheme.eyebrowText("PLAYBACK")
@@ -69,6 +109,9 @@ struct PlayerOptionsPanel: View {
                 }
                 .buttonStyle(.plain)
             }
+            }
+            .contentShape(Rectangle())
+            .gesture(dismissDrag)   // pull the header down to close
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -101,6 +144,24 @@ struct PlayerOptionsPanel: View {
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.black.opacity(0.7)))
         )
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+    }
+
+    /// Backdrop fades as the card is pulled down.
+    private var dimOpacity: Double {
+        let progress: CGFloat = min(dragOffset / 300, 1)
+        return 0.45 * Double(1 - progress)
+    }
+
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { v in dragOffset = max(v.translation.height, 0) }
+            .onEnded { v in
+                if v.translation.height > 90 || v.predictedEndTranslation.height > 260 {
+                    onClose()
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragOffset = 0 }
+                }
+            }
     }
 
     private func chipTitle(_ name: String, _ count: Int) -> String {
@@ -150,12 +211,99 @@ struct PlayerOptionsPanel: View {
         if engine.sources.isEmpty {
             note(engine.state == .resolving ? "Finding streams…" : "No sources for this title.")
         } else {
-            BSCard {
-                ForEach(Array(engine.sources.enumerated()), id: \.element.id) { index, s in
-                    if index > 0 { BSDivider() }
-                    row(title: s.server, detail: sourceDetail(s), selected: s.id == engine.source?.id) {
-                        engine.switchSource(s)
-                        onClose()
+            sourceFilters
+            let list = visibleSources
+            if list.isEmpty {
+                note("No sources match these filters.")
+                Button { resetSourceFilters() } label: {
+                    Text("Clear filters")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(BS.link)
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.plain)
+            } else {
+                if list.count != engine.sources.count {
+                    note("\(list.count) of \(engine.sources.count) sources")
+                }
+                BSCard {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { index, s in
+                        if index > 0 { BSDivider() }
+                        sourceRow(s)
+                    }
+                }
+            }
+            if engine.sourcesLoading {
+                HStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("Searching more add-ons…")
+                        .font(.system(size: 13)).foregroundColor(BS.tertiary)
+                }
+                .padding(.horizontal, 4)
+            }
+            if engine.preferredSourceKey != nil {
+                note("Pinned server is tried first on every title. Pick another to change it.")
+                Button { UIImpactFeedbackGenerator(style: .light).impactOccurred(); engine.clearPreferredSource() } label: {
+                    Text("Forget preferred source")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(BS.link)
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: Source filters
+
+    private var visibleSources: [StreamSource] {
+        engine.sources.filter { s in
+            qualityFilter.matches(s.quality)
+                && (addonFilter == nil || s.addonID == addonFilter)
+                && !(hideFailing && (penalties[s.server] ?? 0) >= 2)
+        }
+    }
+
+    private var addonOptions: [(id: String, name: String)] {
+        var seen = Set<String>()
+        return engine.sources.compactMap { s in
+            seen.insert(s.addonID).inserted ? (s.addonID, s.addonName) : nil
+        }
+    }
+
+    private func resetSourceFilters() {
+        qualityFilter = .all
+        addonFilter = nil
+        hideFailing = false
+    }
+
+    private func pick(_ change: () -> Void) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        change()
+    }
+
+    @ViewBuilder private var sourceFilters: some View {
+        let all = engine.sources
+        let qualities = QualityFilter.allCases.filter { f in f == .all || all.contains { f.matches($0.quality) } }
+        let addons = addonOptions
+        let hasFailing = all.contains { (penalties[$0.server] ?? 0) >= 2 }
+        if qualities.count > 2 || addons.count > 1 || hasFailing {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if qualities.count > 2 {
+                        ForEach(qualities) { f in
+                            ChipButton(title: f.rawValue, isSelected: qualityFilter == f) { pick { qualityFilter = f } }
+                        }
+                    }
+                    if addons.count > 1 {
+                        ForEach(addons, id: \.id) { a in
+                            ChipButton(title: a.name, isSelected: addonFilter == a.id) {
+                                pick { addonFilter = addonFilter == a.id ? nil : a.id }
+                            }
+                        }
+                    }
+                    if hasFailing {
+                        ChipButton(title: "Hide failing", isSelected: hideFailing) { pick { hideFailing.toggle() } }
                     }
                 }
             }
@@ -181,14 +329,22 @@ struct PlayerOptionsPanel: View {
     }
 
     @ViewBuilder private var subtitlesTab: some View {
+        if engine.subtitleTracks.count > 5 { subtitleSearch }
         BSCard {
             row(title: "Off", detail: nil, selected: engine.selectedSubtitle == nil) { engine.selectSubtitle(nil) }
-            ForEach(Array(engine.subtitleTracks.enumerated()), id: \.element.id) { index, track in
+            ForEach(filteredSubtitleIndices, id: \.self) { index in
+                let track = engine.subtitleTracks[index]
                 BSDivider()
                 row(title: trackName(at: index), detail: track.url.host, selected: track.id == engine.selectedSubtitle?.id) {
                     engine.selectSubtitle(track)
                 }
             }
+        }
+        if !subtitleQuery.isEmpty, filteredSubtitleIndices.isEmpty {
+            note("No subtitles match “\(subtitleQuery)”.")
+        }
+        if engine.selectedSubtitle != nil {
+            BSCard { syncControls }
         }
         if engine.subtitlesLoading {
             HStack(spacing: 8) {
@@ -205,7 +361,10 @@ struct PlayerOptionsPanel: View {
     // MARK: Pieces
 
     private func row(title: String, detail: String?, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
@@ -231,6 +390,152 @@ struct PlayerOptionsPanel: View {
         .buttonStyle(BSRowButtonStyle())
     }
 
+    // MARK: Source row (logo, health dot, quality pill)
+
+    private func sourceRow(_ s: StreamSource) -> some View {
+        let selected = s.id == engine.source?.id
+        let penalty = penalties[s.server] ?? 0
+        let detail = sourceDetail(s)
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            engine.switchSource(s)
+            onClose()
+        } label: {
+            HStack(spacing: 12) {
+                PosterImage(url: logos[s.addonID], title: s.addonName)
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle()
+                            .fill(healthColor(penalty))
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(Color.black, lineWidth: 2))
+                            .offset(x: 3, y: 3)
+                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(s.server)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        if let q = s.quality { qualityPill(q) }
+                        if s.healthKey == engine.preferredSourceKey {
+                            Image(systemName: "pin.fill").font(.system(size: 10)).foregroundColor(BS.link)
+                        }
+                    }
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: 12))
+                            .foregroundColor(BS.tertiary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundColor(BS.link)
+                }
+            }
+            .padding(12)
+            .opacity(penalty >= 2 && !selected ? 0.55 : 1)   // repeatedly failing: dimmed
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BSRowButtonStyle())
+    }
+
+    private func qualityPill(_ q: Int) -> some View {
+        let high = q >= 1080
+        return Text(q >= 2160 ? "4K" : "\(q)p")
+            .font(.system(size: 10, weight: .heavy, design: .rounded))
+            .tracking(0.5)
+            .foregroundColor(high ? .black : BS.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(high ? AnyShapeStyle(BS.link) : AnyShapeStyle(Color.white.opacity(0.12))))
+    }
+
+    private func healthColor(_ penalty: Int) -> Color {
+        switch penalty {
+        case 0: return .green
+        case 1: return .orange
+        default: return .red
+        }
+    }
+
+    // MARK: Subtitle search
+
+    /// Indexes into `engine.subtitleTracks` (kept as indexes so duplicate-language numbering stays stable).
+    private var filteredSubtitleIndices: [Int] {
+        let tracks = engine.subtitleTracks
+        let q = subtitleQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return Array(tracks.indices) }
+        return tracks.indices.filter { i in
+            trackName(at: i).lowercased().contains(q)
+                || tracks[i].language.lowercased().contains(q)
+                || (tracks[i].url.host ?? "").lowercased().contains(q)
+        }
+    }
+
+    private var subtitleSearch: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundColor(BS.tertiary)
+            TextField("", text: $subtitleQuery, prompt: Text("Search language or source").foregroundColor(BS.tertiary))
+                .font(.system(size: 14))
+                .foregroundColor(.white)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+            if !subtitleQuery.isEmpty {
+                Button { subtitleQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundColor(BS.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(BS.cardFill)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+    }
+
+    // MARK: Subtitle sync
+
+    private var syncControls: some View {
+        HStack(spacing: 8) {
+            Text("SYNC")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(1.2)
+                .foregroundColor(BS.tertiary)
+            Spacer(minLength: 0)
+            syncButton("−0.5s") { engine.adjustSubtitleDelay(by: -0.5) }
+            Text(String(format: "%+.1fs", engine.subtitleDelay))
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundColor(engine.subtitleDelay == 0 ? BS.secondary : BS.link)
+                .frame(minWidth: 54)
+            syncButton("+0.5s") { engine.adjustSubtitleDelay(by: 0.5) }
+            if engine.subtitleDelay != 0 {
+                syncButton("Reset") { engine.resetSubtitleDelay() }
+            }
+        }
+        .padding(12)
+    }
+
+    private func syncButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.white.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func note(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 13))
@@ -248,7 +553,6 @@ struct PlayerOptionsPanel: View {
 
     private func sourceDetail(_ s: StreamSource) -> String {
         var bits: [String] = []
-        if let q = s.quality { bits.append("\(q)p") }
         switch s.kind {
         case .direct: break
         case .hls: bits.append("HLS")

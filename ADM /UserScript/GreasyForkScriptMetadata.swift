@@ -20,6 +20,8 @@ struct GreasyForkScriptMetadata: Sendable {
     var iconURLString: String?
     var matches: [String] = []
     var includes: [String] = []
+    var excludes: [String] = []
+    var noFrames = false
     var runAt: String?
 
     static func parse(from code: String, fallbackName: String) -> GreasyForkScriptMetadata {
@@ -38,9 +40,13 @@ struct GreasyForkScriptMetadata: Sendable {
             let stripped = line.replacingOccurrences(of: "//", with: "").trimmingCharacters(in: .whitespaces)
             guard let atRange = stripped.range(of: "@") else { continue }
             let afterAt = stripped[atRange.upperBound...]
-            guard let spaceIdx = afterAt.firstIndex(where: { $0 == " " || $0 == "\t" }) else { continue }
+            guard let spaceIdx = afterAt.firstIndex(where: { $0 == " " || $0 == "\t" }) else {
+                if afterAt.trimmingCharacters(in: .whitespaces) == "noframes" { meta.noFrames = true }
+                continue
+            }
             let key = afterAt[afterAt.startIndex..<spaceIdx]
             let value = afterAt[afterAt.index(after: spaceIdx)...].trimmingCharacters(in: .whitespaces)
+            if key == "noframes" { meta.noFrames = true; continue }
             guard !value.isEmpty else { continue }
 
             switch key {
@@ -52,6 +58,7 @@ struct GreasyForkScriptMetadata: Sendable {
             case "icon", "iconURL", "icon64", "icon64URL": meta.iconURLString = value
             case "match":                                  meta.matches.append(value)
             case "include":                                meta.includes.append(value)
+            case "exclude", "exclude-match":               meta.excludes.append(value)
             case "run-at":                                 meta.runAt = value
             default: break
             }

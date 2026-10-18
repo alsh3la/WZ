@@ -84,6 +84,28 @@ public final class ProgressStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Batch version: one write for the whole selection.
+    public func markWatched(_ ids: [String]) {
+        lock.lock()
+        let now = Date()
+        for id in ids {
+            var e = entries[id] ?? Entry(position: 0, duration: 0, watched: true, updated: now)
+            e.watched = true
+            e.updated = now
+            entries[id] = e
+        }
+        persistLocked()
+        lock.unlock()
+    }
+
+    /// Forgets position and watched flag. (Merge never drops "watched", so another device's older copy can bring it back.)
+    public func markUnwatched(_ ids: [String]) {
+        lock.lock()
+        for id in ids { entries[id] = nil }
+        persistLocked()
+        lock.unlock()
+    }
+
     public func clear(_ id: String) {
         lock.lock()
         entries[id] = nil

@@ -62,6 +62,7 @@ final class CatalogPager {
 struct CatalogGridView: View {
     let ref: CatalogRef
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @State private var pager: CatalogPager
 
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 160), spacing: 12)]
@@ -84,6 +85,7 @@ struct CatalogGridView: View {
             } else if pager.items.isEmpty {
                 BSEmpty(symbol: "film", text: "Nothing here")
             }
+            Color.clear.frame(height: bottomInset)   // last row scrolls clear of the tab bar
         }
         .swipeBack()
         .task { if pager.items.isEmpty { await pager.loadMore() } }

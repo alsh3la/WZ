@@ -497,6 +497,7 @@ struct DriveSyncView: View {
     @ObservedObject private var engine = DriveSyncEngine.shared
     @ObservedObject private var auth = GoogleAuth.shared
     @Environment(\.menuTokens) private var tokens
+    @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
 
     @State private var signingIn = false
     @State private var errorText: String?
@@ -513,7 +514,7 @@ struct DriveSyncView: View {
             }
             .padding(.horizontal, tokens.spacing.horizontalPadding)
             .padding(.top, 12)
-            .padding(.bottom, 24)
+            .padding(.bottom, 24 + bottomInset)   // last row scrolls clear of the tab bar
         }
         .menuScreenBackground(image: nil)
         .navigationTitle("")

@@ -15,6 +15,9 @@ import SwiftUI
 struct EpisodeRow: View {
     @Environment(StreamingHub.self) private var hub
     let episode: Episode
+    /// Select mode: shows a checkbox; the caller's action toggles the selection instead of playing.
+    var selectionMode = false
+    var isSelected = false
     let onPlay: () -> Void
 
     var body: some View {
@@ -25,6 +28,12 @@ struct EpisodeRow: View {
 
         Button(action: onPlay) {
             HStack(spacing: 12) {
+                if selectionMode {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundColor(isSelected ? BS.link : BS.tertiary)
+                        .transition(.scale.combined(with: .opacity))
+                }
                 thumbnail(ratio: watched ? 0 : ratio)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("E\(episode.number) · \(episode.title)")
@@ -46,8 +55,11 @@ struct EpisodeRow: View {
                 }
             }
             .padding(10)
+            .background(isSelected ? Color.white.opacity(0.06) : Color.clear)
         }
         .buttonStyle(BSRowButtonStyle())
+        .animation(.easeInOut(duration: 0.18), value: selectionMode)
+        .animation(.easeInOut(duration: 0.18), value: isSelected)
     }
 
     private func thumbnail(ratio: Double) -> some View {

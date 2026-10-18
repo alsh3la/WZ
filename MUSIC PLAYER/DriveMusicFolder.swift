@@ -458,14 +458,20 @@ struct DriveMusicFolderView: View {
 
             HStack(spacing: 10) {
                 Button { playAll(shuffled: false) } label: {
-                    Label("Play", systemImage: "play.fill")
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                        Text("Play")
+                    }
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 22).padding(.vertical, 11)
                         .background(Capsule().fill(LibraryTheme.accent))
                 }
                 Button { playAll(shuffled: true) } label: {
-                    Label("Shuffle", systemImage: "shuffle")
+                    HStack(spacing: 6) {
+                        Image(systemName: "shuffle")
+                        Text("Shuffle")
+                    }
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 22).padding(.vertical, 11)

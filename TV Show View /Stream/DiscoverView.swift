@@ -14,6 +14,7 @@ import SwiftUI
 
 struct DiscoverView: View {
     @Environment(StreamingHub.self) private var hub
+    @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @Binding var showAddons: Bool
     @State private var discover = DiscoverModel()
     @State private var search = SearchModel()
@@ -33,7 +34,7 @@ struct DiscoverView: View {
                     }
                 }
                 .padding(.top, 12)
-                .padding(.bottom, 40)
+                .padding(.bottom, 40 + bottomInset)   // last rail scrolls clear of the tab bar
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)

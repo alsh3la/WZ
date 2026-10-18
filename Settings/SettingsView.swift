@@ -436,10 +436,12 @@ struct SettingsView: View {
 private struct ProfileCropRequest: Identifiable {
     let id = UUID()
     let image: UIImage
+    /// false = profile photo (circle), true = Menu background (screen-shaped window).
+    var isBackground = false
 }
 
-/// Wires the two PhotosPicker selections to their store setters. A new profile
-/// photo goes through the crop screen first; the background is applied as-is.
+/// Wires the two PhotosPicker selections to their store setters. Both a new profile
+/// photo and a new background go through the crop screen first.
 private struct PickerChangeHandlers: ViewModifier {
     @Binding var profilePickerItem: PhotosPickerItem?
     @Binding var backgroundPickerItem: PhotosPickerItem?
@@ -457,14 +459,23 @@ private struct PickerChangeHandlers: ViewModifier {
                 profilePickerItem = nil
             }
             .onChange(of: backgroundPickerItem) { _, newItem in
-                loadImage(newItem) { settingsStore.setBackgroundImage($0) }
+                guard newItem != nil else { return }
+                loadImage(newItem) { cropRequest = ProfileCropRequest(image: $0, isBackground: true) }
+                backgroundPickerItem = nil
             }
             .fullScreenCover(item: $cropRequest) { request in
+                let screen = UIScreen.main.bounds.size
                 ProfileImageCropView(
                     image: request.image,
+                    aspect: request.isBackground ? screen.width / max(screen.height, 1) : 1,
+                    circular: !request.isBackground,
                     onCancel: { cropRequest = nil },
                     onDone: { cropped in
-                        settingsStore.setProfileImage(cropped)
+                        if request.isBackground {
+                            settingsStore.setBackgroundImage(cropped)
+                        } else {
+                            settingsStore.setProfileImage(cropped)
+                        }
                         cropRequest = nil
                     }
                 )

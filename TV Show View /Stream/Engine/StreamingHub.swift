@@ -55,6 +55,12 @@ final class StreamingHub {
         NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
     }
 
+    /// Called after watch progress was edited by hand (mark watched / unwatched).
+    func progressChanged() {
+        progressVersion += 1
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+    }
+
     /// Called after Drive sync merged data in, so rails and rows refresh.
     func didSync(addons: Bool) {
         progressVersion += 1

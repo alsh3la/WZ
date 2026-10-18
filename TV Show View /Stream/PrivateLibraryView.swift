@@ -167,6 +167,7 @@ struct LibraryRoute: Hashable {}
 struct PrivateLibraryView: View {
     @Environment(StreamingHub.self) private var hub
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @State private var filter: Filter = .all
 
     enum Filter: String, CaseIterable, Identifiable {
@@ -203,6 +204,7 @@ struct PrivateLibraryView: View {
                     .padding(.horizontal, 4)
                 grid
             }
+            Color.clear.frame(height: bottomInset)   // last row scrolls clear of the tab bar
         }
         .swipeBack()
     }

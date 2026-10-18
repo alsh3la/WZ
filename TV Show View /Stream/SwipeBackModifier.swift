@@ -16,16 +16,7 @@
 
 //  SwipeBackModifier.swift
 //  Pure-SwiftUI "swipe from the left edge to go back" for screens that hide the
-//  navigation bar / back button:
-//
-//      SomeScreen()
-//          .swipeBack()
-//
-//  Drag right from the left edge: a chevron bubble follows your finger and goes
-//  solid when you've pulled far enough; release to go back (a quick flick works too).
-//
-//  This replaces the old SwipeBack.swift (UIKit hook). DELETE that file.
-//
+
 
 import SwiftUI
 import UIKit
