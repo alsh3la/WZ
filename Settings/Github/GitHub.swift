@@ -174,6 +174,50 @@ private struct UploaderSettings: Codable {
     var hasSecondary:   Bool   { !secondaryOwner.isEmpty && !secondaryRepo.isEmpty }
 }
 
+// MARK: - Selected Gist (shared with AppUpdateChecker)
+/// The Gist the "Update Info" editor pushes to and the in-app update checker reads from.
+/// Persisted so picking a new Gist in the GitHub tool also repoints update checks.
+struct UpdateGistTarget: Codable, Equatable {
+    var id:       String
+    var fileName: String
+    var owner:    String
+
+    static let storageKey = "github_gist_target"
+    static let fallback = UpdateGistTarget(id: "d6274028b4d0b4f248c53092e432cb28",
+                                           fileName: "Grim_update.Json",
+                                           owner: "alsh3la")
+
+    /// Always-latest raw URL (no commit hash in the path).
+    var rawURL: String {
+        let user = owner.isEmpty ? "" : "\(owner)/"
+        return "https://gist.githubusercontent.com/\(user)\(id)/raw/\(fileName)"
+    }
+
+    static func load() -> UpdateGistTarget {
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let saved = try? JSONDecoder().decode(UpdateGistTarget.self, from: data),
+           !saved.id.isEmpty, !saved.fileName.isEmpty {
+            return saved
+        }
+        return fallback
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
+private struct GistSummary: Identifiable, Equatable {
+    let id:          String
+    let description: String
+    let owner:       String
+    let files:       [String]
+    let isPublic:    Bool
+    let updatedAt:   String
+}
+
 // MARK: - Main View
 struct GitHubUploaderView: View {
 
@@ -231,10 +275,18 @@ struct GitHubUploaderView: View {
     @State private var draftSecondaryRepo:  String = ""
     @State private var draftSecondaryTag:   String = "v1.0.0"
 
-    // Hardcoded Gist config
-    private let gistID       = "a06ca3f155ab5e9337f0bc03f0bbad9b"
-    private let gistFileName = "infinity_update.json"
-    private let gistRawURL   = "https://gist.githubusercontent.com/alsh3la/a06ca3f155ab5e9337f0bc03f0bbad9b/raw/infinity_update.json"
+    // Selected Gist (persisted; AppUpdateChecker reads the same value)
+    @State private var gistTarget = UpdateGistTarget.load()
+    @State private var isPickingGist = false
+    @State private var gistList: [GistSummary] = []
+    @State private var gistListPhase: ReleasesPhase = .idle
+    @State private var gistLookupDraft = ""
+    @State private var gistLookupBusy = false
+    @State private var gistLookupError: String? = nil
+
+    private var gistID: String       { gistTarget.id }
+    private var gistFileName: String { gistTarget.fileName }
+    private var gistRawURL: String   { gistTarget.rawURL }
 
     // MARK: - Body
     var body: some View {
@@ -276,6 +328,7 @@ struct GitHubUploaderView: View {
                       allowedContentTypes: [.item],
                       onCompletion: handleFileImport)
         .sheet(isPresented: $isEditingSettings) { settingsSheet }
+        .sheet(isPresented: $isPickingGist) { gistPickerSheet }
     }
 
     // MARK: - Building Blocks
@@ -831,6 +884,7 @@ struct GitHubUploaderView: View {
             if token.isEmpty {
                 caption("Save your GitHub token above to use the Gist editor.")
             } else {
+                gistTargetRow
                 iconField(label: "Version", icon: "number", text: $gistVersion, placeholder: "e.g. 1.9.8")
                 iconField(label: "Title", icon: "textformat", text: $gistTitle, placeholder: "e.g. Update Available")
                 gistMessageField(text: $gistMessage, placeholder: "e.g. Bug fixes and improvements.")
@@ -926,6 +980,247 @@ struct GitHubUploaderView: View {
         }
         .padding(10)
         .background(well)
+    }
+
+    // MARK: - Gist Picker
+
+    private var gistTargetRow: some View {
+        HStack(spacing: 12) {
+            iconBadge("doc.text.fill", tokens.colors.accents.purple)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(gistTarget.fileName)
+                    .font(.system(.subheadline, design: .monospaced))
+                    .foregroundColor(tokens.colors.textPrimary)
+                    .lineLimit(1).truncationMode(.middle)
+                caption("Gist \(String(gistTarget.id.prefix(8)))…")
+            }
+            Spacer(minLength: 0)
+            Button(action: openGistPicker) {
+                Text("Change")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(tokens.colors.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Capsule().fill(tokens.colors.accent.opacity(0.15)))
+            }
+            .buttonStyle(PressableRowStyle())
+            .disabled(gistPhase.isActive)
+        }
+    }
+
+    private var gistPickerSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
+                    section("Find by ID or URL") {
+                        iconField(label: "Gist ID or URL", icon: "link", text: $gistLookupDraft,
+                                  placeholder: "https://gist.github.com/user/…")
+                        Button { Task { await lookupGist() } } label: {
+                            actionLabel("Look Up Gist", icon: "magnifyingglass", kind: .secondary,
+                                        busy: gistLookupBusy, disabled: gistLookupDraft.isEmpty)
+                        }
+                        .buttonStyle(PressableRowStyle())
+                        .disabled(gistLookupBusy || gistLookupDraft.isEmpty)
+                        if let msg = gistLookupError {
+                            statusRow(icon: "xmark.circle.fill", color: tokens.colors.destructive, text: msg)
+                        }
+                        caption("Pushing only works for Gists owned by your token's account.")
+                    }
+
+                    section("Your Gists", trailing: AnyView(
+                        loadButton(title: "Refresh", icon: "arrow.clockwise",
+                                   loading: gistListPhase == .loading) {
+                            Task { await fetchGistList() }
+                        }
+                    )) {
+                        if gistListPhase == .loading && gistList.isEmpty {
+                            HStack { Spacer(); ProgressView().tint(tokens.colors.textSecondary); Spacer() }
+                                .padding(.vertical, 8)
+                        } else if case .failure(let msg) = gistListPhase {
+                            statusRow(icon: "xmark.circle.fill", color: tokens.colors.destructive, text: msg)
+                        } else if gistList.isEmpty {
+                            caption("No Gists found.")
+                        } else {
+                            ForEach(gistList) { g in gistRow(g) }
+                        }
+                    }
+                }
+                .padding(.horizontal, tokens.spacing.horizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .menuScreenBackground(image: nil)
+            .navigationTitle("Select Gist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { isPickingGist = false }
+                }
+            }
+        }
+        .tint(tokens.colors.accent)
+        .preferredColorScheme(.dark)
+    }
+
+    private func gistRow(_ g: GistSummary) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(g.description.isEmpty ? "Untitled Gist" : g.description)
+                    .font(tokens.typography.title)
+                    .foregroundColor(tokens.colors.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                badge(g.isPublic ? "Public" : "Secret",
+                      g.isPublic ? tokens.colors.accents.teal : tokens.colors.accents.amber)
+            }
+            caption("\(String(g.id.prefix(8)))…" + (g.owner.isEmpty ? "" : " · \(g.owner)"))
+
+            ForEach(g.files, id: \.self) { file in
+                let selected = g.id == gistTarget.id && file == gistTarget.fileName
+                Button { selectGist(g, file: file) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.text")
+                            .font(.caption)
+                            .foregroundColor(tokens.colors.accents.blue.foreground)
+                        Text(file)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(tokens.colors.textPrimary)
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        if selected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(tokens.colors.accents.teal.foreground)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(tokens.colors.chevron)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(tokens.colors.groupBackground))
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(well)
+    }
+
+    private func openGistPicker() {
+        gistLookupError = nil
+        isPickingGist = true
+        if gistList.isEmpty { Task { await fetchGistList() } }
+    }
+
+    private func selectGist(_ g: GistSummary, file: String) {
+        gistTarget = UpdateGistTarget(id: g.id, fileName: file, owner: g.owner)
+        gistTarget.save()
+        // Fresh start: drop the previous Gist's fields so nothing leaks into the new file.
+        gistVersion = ""; gistTitle = ""; gistMessage = ""; gistURL = ""
+        gistForce = false; gistExtra = [:]
+        gistPhase = .idle
+        isPickingGist = false
+        Task { await loadGist() }
+    }
+
+    private func gistRequest(_ url: URL) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)",             forHTTPHeaderField: "Authorization")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("2022-11-28",                  forHTTPHeaderField: "X-GitHub-Api-Version")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        return req
+    }
+
+    private static func parseGistSummary(_ o: [String: Any]) -> GistSummary? {
+        guard let id = o["id"] as? String, let files = o["files"] as? [String: Any] else { return nil }
+        return GistSummary(
+            id:          id,
+            description: o["description"] as? String ?? "",
+            owner:       (o["owner"] as? [String: Any])?["login"] as? String ?? "",
+            files:       files.keys.sorted(),
+            isPublic:    o["public"] as? Bool ?? true,
+            updatedAt:   o["updated_at"] as? String ?? "")
+    }
+
+    /// Accepts a bare ID, a gist.github.com page URL, a raw URL, or a `<script src="….js">` URL.
+    private static func extractGistID(_ input: String) -> String {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let q = text.firstIndex(where: { $0 == "?" || $0 == "#" }) { text = String(text[..<q]) }
+        let parts = text.split(separator: "/").map(String.init)
+        if let i = parts.firstIndex(of: "raw"), i > 0 { return parts[i - 1] }
+        var last = parts.last ?? text
+        if last.hasSuffix(".js") { last.removeLast(3) }
+        return last
+    }
+
+    private func fetchGistList() async {
+        gistListPhase = .loading
+        guard let url = URL(string: "https://api.github.com/gists?per_page=100") else {
+            gistListPhase = .failure("Invalid Gists URL.")
+            return
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: gistRequest(url))
+            guard let http = response as? HTTPURLResponse else {
+                gistListPhase = .failure("No response from GitHub.")
+                return
+            }
+            guard http.statusCode == 200 else {
+                gistListPhase = .failure("GitHub returned HTTP \(http.statusCode).")
+                return
+            }
+            guard let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                gistListPhase = .failure("Unexpected response format.")
+                return
+            }
+            let fetched = array.compactMap(Self.parseGistSummary)
+            // Keep Gists added by manual lookup that aren't in the account list.
+            let extras = gistList.filter { g in !fetched.contains { $0.id == g.id } }
+            gistList = fetched + extras
+            gistListPhase = .loaded
+        } catch {
+            gistListPhase = .failure(error.localizedDescription)
+        }
+    }
+
+    private func lookupGist() async {
+        gistLookupBusy = true
+        gistLookupError = nil
+        defer { gistLookupBusy = false }
+
+        let id = Self.extractGistID(gistLookupDraft)
+        guard !id.isEmpty, let url = URL(string: "https://api.github.com/gists/\(id)") else {
+            gistLookupError = "That doesn't look like a Gist ID or URL."
+            return
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: gistRequest(url))
+            guard let http = response as? HTTPURLResponse else {
+                gistLookupError = "No response from GitHub."
+                return
+            }
+            guard http.statusCode == 200 else {
+                gistLookupError = http.statusCode == 404 ? "Gist not found."
+                                                         : "GitHub returned HTTP \(http.statusCode)."
+                return
+            }
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let summary = Self.parseGistSummary(obj) else {
+                gistLookupError = "GitHub sent an unreadable response."
+                return
+            }
+            gistList.removeAll { $0.id == summary.id }
+            gistList.insert(summary, at: 0)
+            gistListPhase = .loaded
+            gistLookupDraft = ""
+        } catch {
+            gistLookupError = error.localizedDescription
+        }
     }
 
     // MARK: - Settings Sheet

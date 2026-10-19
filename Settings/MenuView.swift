@@ -22,6 +22,7 @@ enum MenuRoute: String, Hashable {
     case lyricsCorrector
     case tineyeSearch
     case ADM
+    case rsChat
     case photoExport
     case twitterSearch
     case videoManager
@@ -158,6 +159,8 @@ struct MenuView: View {
               subtitle: "Reverse image search with save", accent: \.teal),
         .init(id: .ADM, icon: "arrow.down.circle", title: "ADM",
               subtitle: "Advanced download manager", accent: \.blue),
+        .init(id: .rsChat, icon: "bubble.left.and.bubble.right", title: "RS Chat",
+              subtitle: "Local-network chat & file sharing", accent: \.teal),
         .init(id: .photoExport, icon: "photo.on.rectangle.angled", title: "Export Photos",
               subtitle: "Back up your library to a ZIP", accent: \.coral),
         .init(id: .twitterSearch, icon: "magnifyingglass", title: "Twitter Search",
@@ -769,6 +772,13 @@ struct MenuView: View {
                 .safeAreaInset(edge: .bottom) {
                     Color.clear.frame(height: bottomInset)
                 }
+                .toolbar(.hidden, for: .navigationBar)
+                .enableSwipeBack()
+
+        case .rsChat:
+            // RSChatLauncher presents RS Chat full-screen (own keyboard handling,
+            // no floating tab bar over the input) and pops itself when closed.
+            RSChatLauncher()
                 .toolbar(.hidden, for: .navigationBar)
                 .enableSwipeBack()
 

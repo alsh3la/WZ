@@ -158,7 +158,6 @@ struct EngineTrack: Equatable, Hashable {
 }
 
 // MARK: - Domain tracklist (album/playlist — what `list`/`get` browse into)
-
 /// Mirrors Boppa's `Tracklist` (album/playlist case only — RS Infinity has
 /// no artist-detail screen yet, so `artistSongs`/`artistVideos` aren't
 /// modeled here). Search results are often thin (title + id only); `get`

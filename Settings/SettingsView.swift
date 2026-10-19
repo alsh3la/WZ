@@ -48,6 +48,7 @@ struct SettingsView: View {
                 accentSection
                 transferSection
                 driveSyncSection
+                updateSection
                 versionFooter
             }
             .padding(.horizontal, tokens.spacing.horizontalPadding)
@@ -377,6 +378,26 @@ struct SettingsView: View {
                 } label: {
                     SettingsRow(icon: "icloud.and.arrow.up", title: "Google Drive Sync",
                                 subtitle: "Bookmarks, history, profile & background")
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+        }
+    }
+
+    // MARK: Updates Section
+
+    private var updateSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Updates").menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    // force: bypasses the once-per-session guard and "Skip this version".
+                    AppUpdateChecker.shared.check(force: true)
+                } label: {
+                    SettingsRow(icon: "arrow.down.circle", title: "Check for Updates",
+                                subtitle: appVersionText)
                 }
                 .buttonStyle(PressableRowStyle())
             }

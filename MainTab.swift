@@ -222,8 +222,8 @@ struct MainAppView: View {
                         MusicView(bottomInset: 0) // tab bar space already reserved by MainAppView's safeAreaInset
 
                     case .more:
-                        // Focus timer (FocusTimerView.swift)
-                        FocusTimerView()
+                        // RScod task list + Mac sync (RScod.swift, RSCodView.swift)
+                        RSCodView(bottomInset: tabBarHeight)
                     }
                 }
                 // New id when the accent theme changes, so every screen re-reads its colors.
@@ -280,6 +280,8 @@ struct MainAppView: View {
             // time a background meta-alert scan needs to know whether it
             // can push a local notification.
             await LoadoutChangeMonitor.shared.requestNotificationPermissionIfNeeded()
+            // Once per session: shows the update sheet if the selected Gist has a newer version.
+            AppUpdateChecker.shared.check()
         }
         .safeAreaInset(edge: .bottom) {
             tabBarContainer

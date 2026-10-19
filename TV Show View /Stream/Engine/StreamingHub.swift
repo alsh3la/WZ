@@ -43,6 +43,7 @@ final class StreamingHub {
     func play(_ episode: Episode, in detail: MediaDetail) {
         playingTitle = detail.name
         playingDetail = detail
+        history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
         engine.play(episode, queue: detail.episodes)
         showPlayer = true
     }
@@ -81,6 +82,11 @@ final class StreamingHub {
 
     // MARK: Continue Watching
 
+    private static func itemKey(for detail: MediaDetail) -> String {
+        CatalogItem(itemID: detail.itemID, type: detail.type, name: detail.name,
+                    poster: detail.poster, addonID: detail.addonID, addonName: "").id
+    }
+
     /// Resume the partly-watched episode, or point at the next one when this one is finished.
     private func recordHistory() {
         guard let detail = playingDetail, let ep = engine.episode else { return }
@@ -89,8 +95,7 @@ final class StreamingHub {
         let entry = engine.progress.entry(for: ep.id)
         let finished = entry?.watched ?? false
 
-        let itemKey = CatalogItem(itemID: detail.itemID, type: detail.type, name: detail.name,
-                                  poster: detail.poster, addonID: detail.addonID, addonName: "").id
+        let itemKey = Self.itemKey(for: detail)
 
         var target = ep
         var upNext = false
@@ -102,7 +107,8 @@ final class StreamingHub {
             target = next
             upNext = true
         } else if (entry?.position ?? 0) < 10 {
-            return   // barely started: not worth a rail entry
+            history.touch(itemKey)   // barely started: no new entry, but it still counts as last played
+            return
         }
 
         history.record(ContinueEntry(

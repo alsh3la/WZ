@@ -29,6 +29,7 @@ final class MultipartDownload: ObservableObject, Identifiable {
     let sourceURL: URL
     @Published var suggestedFilename: String
     @Published var destinationURL: URL
+    var didRegisterCompletion = false
     let dateStarted: Date = Date()
     /// UA / Referer / Cookie captured from the web view so the re-fetch looks like the page's own request.
     var requestHeaders: [String: String] = [:]
@@ -117,6 +118,7 @@ final class BlobStore {
     static let shared = BlobStore()
 
     private let downloadsDirectory: URL
+    private let reserveLock = NSLock()
 
     private init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -137,6 +139,12 @@ final class BlobStore {
         let baseName: String = (cleanName as NSString).deletingPathExtension
         let ext: String = (cleanName as NSString).pathExtension
 
+        // Lock + placeholder: the real file doesn't exist until after the probe
+        // round-trip, so concurrent callers with the same name all got the same
+        // path. Creating the file here makes the reservation visible to the next caller.
+        reserveLock.lock()
+        defer { reserveLock.unlock() }
+
         var candidate: URL = downloadsDirectory.appendingPathComponent(cleanName)
         var counter: Int = 1
 
@@ -145,10 +153,13 @@ final class BlobStore {
             candidate = downloadsDirectory.appendingPathComponent(newName)
             counter += 1
         }
+        FileManager.default.createFile(atPath: candidate.path, contents: nil)
         return candidate
     }
 
     func registerCompleted(_ download: MultipartDownload) {
+        guard !download.didRegisterCompletion else { return }
+        download.didRegisterCompletion = true
         // The file is already at its final destination since every part
         // wrote directly into it — this is just a hook for anything that
         // needs to react (indexing, thumbnails, a local notification, etc.)
@@ -281,6 +292,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         // No name from the browser: prefer the server's Content-Disposition over the URL tail.
         if filenameHint == nil, let name = probeResult.filename, !name.isEmpty {
             let better = blobStore.reservePath(for: name)
+            blobStore.delete(download.destinationURL)   // empty placeholder from the first reservation
             await MainActor.run {
                 download.suggestedFilename = better.lastPathComponent
                 download.destinationURL = better

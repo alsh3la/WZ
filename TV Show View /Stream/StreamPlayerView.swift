@@ -233,14 +233,18 @@ struct StreamPlayerView: View {
 
     @ViewBuilder private var seekFeedback: some View {
         if let target = dragTarget {
-            Text(PlayerControlsBar.format(target))
-                .font(.system(size: 28, weight: .bold, design: .monospaced))
-                .foregroundStyle(LinearGradient(colors: theme.gradient, startPoint: .leading, endPoint: .trailing))
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(theme.accent.opacity(0.55), lineWidth: 1))
-                .allowsHitTesting(false)
+            let delta = target - (dragBase ?? engine.position)
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text(PlayerControlsBar.format(target))
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Text(Self.deltaText(delta))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundColor(delta >= 0 ? Color(hex: 0x46D6B4) : Color(hex: 0xFF8A80))
+            }
+            .monospacedDigit()
+            .shadow(color: .black.opacity(0.6), radius: 6)
+            .allowsHitTesting(false)
         } else if let forward = flashForward {
             HStack {
                 if forward { Spacer() }
@@ -258,6 +262,13 @@ struct StreamPlayerView: View {
             .allowsHitTesting(false)
             .transition(.opacity)
         }
+    }
+
+    /// "+9s", "-12s", "+1:05" for the scrub HUD.
+    private static func deltaText(_ delta: TimeInterval) -> String {
+        let t = Int(abs(delta).rounded())
+        let sign = delta < 0 ? "-" : "+"
+        return t >= 60 ? "\(sign)\(t / 60):" + String(format: "%02d", t % 60) : "\(sign)\(t)s"
     }
 
     // MARK: Brightness / volume HUD (minimal: icon + thin bar, no background)

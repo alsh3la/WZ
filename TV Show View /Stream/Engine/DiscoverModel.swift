@@ -29,21 +29,41 @@ final class DiscoverModel {
 
     init(client: QrmziClient = .shared) { self.client = client }
 
+    /// Keeps add-on order but caps each add-on's share, so a few catalog-heavy add-ons
+    /// can't push every other add-on off the home screen.
+    private static func balanced(_ refs: [CatalogRef], perAddon: Int, total: Int) -> [CatalogRef] {
+        var counts: [String: Int] = [:]
+        var out: [CatalogRef] = []
+        for ref in refs {
+            guard counts[ref.addonID, default: 0] < perAddon else { continue }
+            counts[ref.addonID, default: 0] += 1
+            out.append(ref)
+            if out.count >= total { break }
+        }
+        return out
+    }
+
     func load(force: Bool = false) async {
         if !force, didLoad { return }
         generation += 1
         let gen = generation
-        let refs = Array(await client.catalogs().prefix(14))
+        let refs = Self.balanced(await client.catalogs(), perAddon: 4, total: 40)
         guard gen == generation, !Task.isCancelled else { return }
         rows = refs.map { Row(ref: $0, items: [], isLoading: true) }
         didLoad = true
 
         let client = self.client
         await withTaskGroup(of: (String, [CatalogItem]).self) { group in
-            for ref in refs {
+            // At most 6 catalogs in flight; each finished one starts the next.
+            var pending = refs.makeIterator()
+            for _ in 0..<6 {
+                guard let ref = pending.next() else { break }
                 group.addTask { (ref.id, (try? await client.items(in: ref)) ?? []) }
             }
             for await (id, items) in group {
+                if let ref = pending.next() {
+                    group.addTask { (ref.id, (try? await client.items(in: ref)) ?? []) }
+                }
                 guard gen == generation, !Task.isCancelled,
                       let i = rows.firstIndex(where: { $0.id == id }) else { continue }
                 var seen = Set<String>()

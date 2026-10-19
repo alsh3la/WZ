@@ -671,13 +671,17 @@ final class InboxStore: ObservableObject {
         save()
     }
 
-    /// "Clear Inbox" clears notification-type rows only (alerts, updates, meta
-    /// alerts). Anything backed by a file (downloads, imports, LRC exports,
-    /// subtitles, images) and RSS articles are left alone, and no file is ever
-    /// touched on disk.
+    /// "Clear Inbox" removes every row except RSS articles. File-backed rows
+    /// (downloads, imports, LRC exports, subtitles, images) are only removed
+    /// from the list: their paths go into `dismissedPaths` so the folder-scan
+    /// syncs don't re-add them, and no file is ever touched on disk.
     func clearAll() {
-        let clearable: Set<InboxItemKind> = [.notification, .update, .metaAlert]
-        items.removeAll { clearable.contains($0.kind) && $0.filePath == nil }
+        let doomed = items.filter { $0.kind != .rss }
+        for item in doomed {
+            if let path = item.filePath { dismissedPaths.insert(Self.key(path)) }
+        }
+        items.removeAll { $0.kind != .rss }
+        saveDismissed()
         save()
     }
 
@@ -1320,7 +1324,7 @@ struct InboxView: View {
                 withAnimation(.easeInOut) { store.clearAll() }
             }
         } message: {
-            Text("This clears notifications only. Files and RSS articles are not affected.")
+            Text("This removes everything from the inbox except RSS articles. Downloaded files stay on disk.")
         }
         .fileImporter(
             isPresented: $showFileImporter,

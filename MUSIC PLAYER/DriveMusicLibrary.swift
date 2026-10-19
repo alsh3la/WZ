@@ -43,7 +43,7 @@ final class DriveMusicDownloader: ObservableObject {
         Task {
             defer { active.remove(item.id) }
             do {
-                try await GoogleDriveAPI.download(item, to: LibraryStore.documents) { _ in }
+                try await GoogleDriveAPI.download(item, to: LibraryStore.cloudMusic) { _ in }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
             } catch {

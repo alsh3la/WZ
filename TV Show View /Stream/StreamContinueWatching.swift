@@ -76,6 +76,16 @@ final class ContinueStore {
         persist()
     }
 
+    /// Moves an existing entry to the front and stamps it "now" (so it also wins when syncing devices).
+    func touch(_ id: String) {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        var e = entries.remove(at: i)
+        e.updated = Date()
+        entries.insert(e, at: 0)
+        persist()
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+    }
+
     func remove(_ id: String) {
         entries.removeAll { $0.id == id }
         persist()
