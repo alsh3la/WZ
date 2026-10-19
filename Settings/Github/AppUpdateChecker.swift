@@ -276,7 +276,7 @@ private struct UpdateSheetView: View {
 
             MenuGroupedSection {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(payload.notesTitle ?? "\(appName) \(payload.version) — What's New")
+                    Text(payload.notesTitle ?? "\(appName) \(payload.version) ")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundColor(tokens.colors.textPrimary)
 

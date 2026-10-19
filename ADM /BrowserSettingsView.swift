@@ -37,6 +37,14 @@ private struct LegacyBookmark: Codable {
     var url: URL
 }
 
+/// An element the person marked as an ad: hidden on that site (and its subdomains) with a CSS selector.
+struct AdRule: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var host: String        // lowercase, no "www."
+    var selector: String
+    var created = Date()
+}
+
 // MARK: - Store
 
 final class BrowserSettingsStore: ObservableObject {
@@ -58,6 +66,8 @@ final class BrowserSettingsStore: ObservableObject {
     @Published var bookmarks: [BookmarkNode] { didSet { save(bookmarks, key: "bs.bookmarkTree") } }
     /// Sites whose pop-ups (sign-in windows, payment pages, ...) are allowed. Hosts, lowercase, no "www.".
     @Published var trustedSites: [String] { didSet { save(trustedSites, key: "bs.trustedSites") } }
+    /// Elements marked with "Mark as Ad", hidden on every visit to that site.
+    @Published var adRules: [AdRule] { didSet { save(adRules, key: "bs.adRules") } }
 
     private init() {
         let d = UserDefaults.standard
@@ -72,6 +82,7 @@ final class BrowserSettingsStore: ObservableObject {
         extensionEnabled = d.object(forKey: "bs.extension") as? Bool ?? false
         history = Self.load(key: "bs.history")
         trustedSites = Self.load(key: "bs.trustedSites")
+        adRules = Self.load(key: "bs.adRules")
 
         var tree: [BookmarkNode] = Self.load(key: "bs.bookmarkTree")
         if tree.isEmpty, d.data(forKey: "bs.bookmarkTree") == nil {
@@ -102,6 +113,20 @@ final class BrowserSettingsStore: ObservableObject {
     }
 
     func clearHistory() { history.removeAll() }
+
+    // MARK: Marked ads
+
+    /// Returns false when the same rule already exists.
+    @discardableResult
+    func addAdRule(host: String, selector: String) -> Bool {
+        let h = PopupTrust.normalize(host)
+        let sel = selector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty, !sel.isEmpty, !adRules.contains(where: { $0.host == h && $0.selector == sel }) else { return false }
+        adRules.insert(AdRule(host: h, selector: sel), at: 0)
+        return true
+    }
+
+    func removeAdRule(_ id: UUID) { adRules.removeAll { $0.id == id } }
 
     // MARK: Trusted sites
 
@@ -179,7 +204,7 @@ enum PopupTrust {
 /// the web view's content controller.
 @MainActor
 enum AdBlocker {
-    private static let identifier = "RSAdBlockRules"
+    private static let identifier = "RSAdBlockRules2"
     private static var cached: WKContentRuleList?
 
     nonisolated static let blockedDomains: [String] = [
@@ -198,7 +223,16 @@ enum AdBlocker {
         "propellerads.com", "exoclick.com", "adsterra.com", "juicyads.com",
         "trafficjunky.com", "mgid.com", "revcontent.com", "smartadserver.com",
         "adform.net", "yieldmo.com", "google-analytics.com",
-        "googletagmanager.com", "hotjar.com", "adcolony.com", "unityads.unity3d.com"
+        "googletagmanager.com", "hotjar.com", "adcolony.com", "unityads.unity3d.com",
+        // More pop-up / push-style / native ad networks
+        "adskeeper.com", "lentainform.com", "popadscdn.net", "exosrv.com",
+        "trafficstars.com", "richads.com", "hilltopads.com", "adsco.re",
+        "cpmrevenuegate.com", "highcpmrevenuegate.com", "effectiveratecpm.com",
+        "profitableratecpm.com", "alwingulla.com", "iclickcdn.com",
+        "onclickmega.com", "onclickprediction.com", "onclckmn.com",
+        "adtng.com", "serving-sys.com", "adsrvr.org", "casalemedia.com",
+        "bidswitch.net", "smaato.net", "inmobi.com", "mopub.com",
+        "applovin.com", "vungle.com", "chartboost.com", "ironsrc.com"
     ]
 
     private static let hiddenSelectors = [
@@ -330,6 +364,279 @@ enum AdBlocker {
         .replacingOccurrences(of: "__AUTH_PATHS__", with: json(PopupTrust.scriptAuthPaths))
     }
 
+    /// Domain lists can't keep up with in-page "push notification" ads (the toast-style cards with a thumbnail,
+    /// a headline, a close button and a small "Ad" tag): networks serve them from throwaway domains. This
+    /// finds them by what they look like instead. Injected in every frame, document start.
+    ///  - top frame: a fixed / sticky, toast-sized element that contains a leaf labelled "Ad" / "إعلان" / ... is removed
+    ///  - ad iframe: if the label is inside a small frame, the frame blanks itself and asks its parent to remove it
+    ///  - Shadow DOM (closed roots are forced open so they can be scanned)
+    private static let toastKillerScript = #"""
+    (function () {
+      if (window.__rsToast) return; window.__rsToast = true;
+      var LABEL = /^(ad|ads|advert|advertisement|sponsored|promoted|إعلان|اعلان|إعلانات|اعلانات|広告|anuncio|publicité|publicite|werbung|reklam|реклама)$/i;
+      var SAFE_FRAME = /(^|\.)(youtube|youtube-nocookie|vimeo|dailymotion|twitch|facebook|netflix)\./i;
+      var inFrame = false; try { inFrame = window.top !== window; } catch (e) { inFrame = true; }
+      var seen = new WeakSet(), queue = [], timer = 0, observed = new WeakSet();
+
+      function isLabel(el) {
+        if (el.nodeType !== 1 || el.children.length) return false;
+        var t = (el.textContent || '').trim();
+        return t.length > 0 && t.length <= 14 && LABEL.test(t);
+      }
+      function up(n) { var p = n.parentNode; return p && p.host ? p.host : p; }   // crosses shadow roots
+      function fixedChain(el) {
+        var out = [], n = el;
+        while (n && n.nodeType === 1 && n !== document.documentElement && n !== document.body) {
+          try { var pos = getComputedStyle(n).position; if (pos === 'fixed' || pos === 'sticky') out.push(n); } catch (e) {}
+          n = up(n);
+        }
+        return out;   // innermost -> outermost
+      }
+      function toastSized(el) {
+        var r = el.getBoundingClientRect();
+        return r.height >= 36 && r.height <= 320 && r.width >= 160 && r.width <= innerWidth * 1.02;
+      }
+      function kill(el) {
+        try { el.style.setProperty('display', 'none', 'important'); } catch (e) {}
+        try { el.remove(); } catch (e) {}
+      }
+      function handle(label) {
+        if (seen.has(label)) return; seen.add(label);
+        var chain = fixedChain(label);
+        for (var i = chain.length - 1; i >= 0; i--) {            // prefer the outermost toast-sized fixed box
+          if (toastSized(chain[i])) { kill(chain[i]); return; }
+        }
+        if (inFrame && !SAFE_FRAME.test(location.hostname) && !document.querySelector('video') &&
+            innerHeight <= 340 && innerWidth >= 160) {
+          document.documentElement.style.setProperty('display', 'none', 'important');
+          try { parent.postMessage({ __rsAdKill: 1 }, '*'); } catch (e) {}
+        }
+      }
+      function scan(root) {
+        var list = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        var n = Math.min(list.length, 2000);
+        for (var i = 0; i < n; i++) {
+          var el = list[i];
+          if (el.shadowRoot) { watch(el.shadowRoot); scan(el.shadowRoot); }
+          if (isLabel(el)) handle(el);
+        }
+        if (root.nodeType === 1) {
+          if (root.shadowRoot) { watch(root.shadowRoot); scan(root.shadowRoot); }
+          if (isLabel(root)) handle(root);
+        }
+      }
+      function flush() {
+        timer = 0;
+        var items = queue; queue = [];
+        for (var i = 0; i < items.length; i++) { try { scan(items[i]); } catch (e) {} }
+      }
+      function schedule(node) {
+        queue.push(node);
+        if (!timer) timer = setTimeout(flush, 120);
+      }
+      function watch(root) {
+        if (observed.has(root)) return; observed.add(root);
+        new MutationObserver(function (muts) {
+          for (var i = 0; i < muts.length; i++) {
+            var m = muts[i];
+            if (m.type === 'characterData') { if (m.target.parentNode) schedule(m.target.parentNode); continue; }
+            for (var j = 0; j < m.addedNodes.length; j++) if (m.addedNodes[j].nodeType === 1) schedule(m.addedNodes[j]);
+          }
+        }).observe(root, { childList: true, subtree: true, characterData: true });
+      }
+
+      // Closed shadow roots can't be scanned: open them.
+      try {
+        var realAttach = Element.prototype.attachShadow;
+        Element.prototype.attachShadow = function (init) {
+          var r = realAttach.call(this, Object.assign({}, init, { mode: 'open' }));
+          try { watch(r); } catch (e) {}
+          return r;
+        };
+      } catch (e) {}
+
+      // An ad iframe reports itself; find it here (or pass it further up) and remove it with its fixed wrapper.
+      window.addEventListener('message', function (e) {
+        if (!e.data || !e.data.__rsAdKill) return;
+        var frames = document.querySelectorAll('iframe'), hit = null;
+        for (var i = 0; i < frames.length; i++) if (frames[i].contentWindow === e.source) { hit = frames[i]; break; }
+        if (hit) {
+          var chain = fixedChain(hit);
+          kill(chain.length ? chain[chain.length - 1] : hit);
+        } else if (inFrame) {
+          try { parent.postMessage({ __rsAdKill: 1 }, '*'); } catch (x) {}
+        }
+      });
+
+      watch(document);
+      if (document.readyState !== 'loading') schedule(document.documentElement);
+      document.addEventListener('DOMContentLoaded', function () { schedule(document.documentElement); });
+      setInterval(function () { if (document.body) schedule(document.body); }, 2500);   // catches text set after insertion
+    })();
+    """#
+
+    /// Hides the elements marked with "Mark as Ad". Installed even when the ad blocker is off:
+    /// the person asked for these explicitly. Main frame only; one <style> so a bad selector can't break the rest.
+    private static func userRulesScript() -> String {
+        let rules = BrowserSettingsStore.shared.adRules.map { ["host": $0.host, "selector": $0.selector] }
+        guard !rules.isEmpty else { return "" }
+        return #"""
+        (function () {
+          if (window.__rsUserRules) return; window.__rsUserRules = true;
+          var RULES = __RULES__;
+          function norm(h) { h = (h || '').toLowerCase(); return h.indexOf('www.') === 0 ? h.slice(4) : h; }
+          var h = norm(location.hostname);
+          var sels = RULES.filter(function (r) { return h === r.host || h.endsWith('.' + r.host); })
+                          .map(function (r) { return r.selector; });
+          if (!sels.length) return;
+          var css = sels.map(function (s) { return s + '{display:none!important}'; }).join('\n');
+          function inject() {
+            if (document.getElementById('__rsUserCSS')) return;
+            var st = document.createElement('style'); st.id = '__rsUserCSS'; st.textContent = css;
+            (document.head || document.documentElement).appendChild(st);
+          }
+          inject();
+          document.addEventListener('DOMContentLoaded', inject);
+          try { new MutationObserver(inject).observe(document.documentElement, { childList: true }); } catch (e) {}
+        })();
+        """#.replacingOccurrences(of: "__RULES__", with: json(rules))
+    }
+
+    /// Element picker for "Mark as Ad". Run with callAsyncJavaScript: resolves with
+    /// { selector, host, tag, preview } when the person taps Hide, or null when they cancel.
+    /// Tap an element to highlight it (a fixed pop-up card is selected as a whole), "Larger" widens
+    /// the selection to its parent, "Hide" confirms.
+    static let pickerScript = #"""
+    if (window.__rsPickerActive) { return null; }
+    window.__rsPickerActive = true;
+    return new Promise(function (resolve) {
+      var target = null, raf = 0;
+      var box = document.createElement('div');
+      box.style.cssText = 'position:fixed;display:none;pointer-events:none;box-sizing:border-box;z-index:2147483646;' +
+        'border:2px solid #ff3b30;background:rgba(255,59,48,.18);border-radius:4px;';
+      var bar = document.createElement('div');
+      bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);' +
+        'z-index:2147483647;display:flex;gap:8px;align-items:center;justify-content:center;padding:10px;border-radius:18px;' +
+        'background:rgba(20,20,24,.95);color:#fff;font:600 14px -apple-system,system-ui,sans-serif;' +
+        'box-shadow:0 6px 24px rgba(0,0,0,.5);';
+      var label = document.createElement('div');
+      label.textContent = 'Tap the ad';
+      label.style.cssText = 'flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.85;';
+      function btn(text, bg) {
+        var b = document.createElement('button');
+        b.textContent = text;
+        b.style.cssText = 'all:unset;box-sizing:border-box;padding:9px 14px;border-radius:12px;font:600 14px -apple-system,system-ui,sans-serif;' +
+          'color:#fff;background:' + bg + ';';
+        return b;
+      }
+      var up = btn('Larger', 'rgba(255,255,255,.16)'), hide = btn('Hide', '#ff3b30'), cancel = btn('Cancel', 'rgba(255,255,255,.16)');
+      bar.appendChild(label); bar.appendChild(up); bar.appendChild(hide); bar.appendChild(cancel);
+      document.documentElement.appendChild(box);
+      document.documentElement.appendChild(bar);
+
+      function esc(s) { return (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/[^\w-]/g, '\\$&'); }
+      function stableClass(c) { return /^[A-Za-z_-][\w-]{1,30}$/.test(c) && !/\d{3,}/.test(c) && !/^(active|hover|focus|open|show|hide|visible|ng-|css-)/.test(c); }
+      function unique(sel) { try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; } }
+      function simple(el) {
+        var tag = el.tagName.toLowerCase();
+        if (el.id && /^[A-Za-z][\w-]{2,40}$/.test(el.id) && !/\d{4,}/.test(el.id)) {
+          var byId = '#' + esc(el.id); if (unique(byId)) return byId;
+        }
+        if (tag === 'iframe') {
+          try { var u = new URL(el.getAttribute('src') || '', location.href);
+            if (u.hostname && u.hostname !== location.hostname) return 'iframe[src*="' + u.hostname + '"]';
+          } catch (e) {}
+        }
+        var cls = [].slice.call(el.classList).filter(stableClass).slice(0, 3);
+        return tag + cls.map(function (c) { return '.' + esc(c); }).join('');
+      }
+      function selectorFor(el) {
+        var first = simple(el);
+        if (unique(first) || first.indexOf('iframe[src*=') === 0) return first;
+        var path = [], n = el;
+        for (var depth = 0; n && n.nodeType === 1 && n !== document.body && depth < 6; depth++) {
+          var part = simple(n), parent = n.parentElement;
+          if (parent && part.charAt(0) !== '#') {
+            var same = [].filter.call(parent.children, function (c) { return c.tagName === n.tagName; });
+            if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(n) + 1) + ')';
+          }
+          path.unshift(part);
+          var sel = path.join(' > ');
+          if (unique(sel)) return sel;
+          n = parent;
+        }
+        return path.join(' > ');
+      }
+      function pickBest(el) {   // a fixed pop-up card is hidden as a whole, not just the picture inside it
+        var best = null, n = el;
+        while (n && n.nodeType === 1 && n !== document.body && n !== document.documentElement) {
+          try {
+            var pos = getComputedStyle(n).position;
+            if (pos === 'fixed' || pos === 'sticky') {
+              var r = n.getBoundingClientRect();
+              if (r.width <= innerWidth * 1.02 && r.height <= innerHeight * 0.6) best = n;
+            }
+          } catch (e) {}
+          n = n.parentElement;
+        }
+        return best || el;
+      }
+      function draw() {
+        if (target && target.isConnected) {
+          var r = target.getBoundingClientRect();
+          box.style.display = 'block';
+          box.style.left = r.left + 'px'; box.style.top = r.top + 'px';
+          box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
+        } else { box.style.display = 'none'; }
+        raf = requestAnimationFrame(draw);
+      }
+      function describe() {
+        if (!target) { label.textContent = 'Tap the ad'; return; }
+        var t = target.tagName.toLowerCase(), txt = (target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+        label.textContent = '<' + t + '>' + (txt ? ' ' + txt : '');
+      }
+      function inBar(el) { return el === bar || (el && bar.contains(el)); }
+      function finish(value) {
+        cancelAnimationFrame(raf);
+        ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'auxclick'].forEach(function (n) {
+          window.removeEventListener(n, onEvent, true);
+        });
+        box.remove(); bar.remove();
+        window.__rsPickerActive = false;
+        resolve(value);
+      }
+      function onEvent(e) {
+        if (inBar(e.target)) return;
+        e.stopImmediatePropagation();                       // the page must not react to the tap
+        if (e.type === 'click' || e.type === 'auxclick') {
+          e.preventDefault();                               // no navigation; scrolling still works
+          var el = document.elementFromPoint(e.clientX, e.clientY);
+          if (!el || inBar(el) || el === document.documentElement || el === document.body) return;
+          target = pickBest(el); describe();
+        }
+      }
+      ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'auxclick'].forEach(function (n) {
+        window.addEventListener(n, onEvent, { capture: true, passive: false });
+      });
+      up.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (target && target.parentElement && target.parentElement !== document.body && target.parentElement !== document.documentElement) {
+          target = target.parentElement; describe();
+        }
+      });
+      hide.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (!target) { label.textContent = 'Tap the ad first'; return; }
+        var sel = selectorFor(target), tag = target.tagName.toLowerCase();
+        var preview = (target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+        target.style.setProperty('display', 'none', 'important');
+        finish({ selector: sel, host: location.hostname, tag: tag, preview: preview });
+      });
+      cancel.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); finish(null); });
+      draw();
+    });
+    """#
+
     /// Pages often call URL.revokeObjectURL right after a.click(); WKDownload fetches the
     /// blob asynchronously and then finds it gone. Keep blob URLs alive for a minute.
     /// Installed even when the ad blocker is off.
@@ -371,8 +678,17 @@ enum AdBlocker {
                                                   forMainFrameOnly: false))
         }
         UserScriptManager.shared.injectScripts(into: controller)
+        let marked = userRulesScript()
+        if !marked.isEmpty {
+            controller.addUserScript(WKUserScript(source: marked,
+                                                  injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true))
+        }
         guard enabled else { return }
         controller.addUserScript(WKUserScript(source: guardScript(),
+                                              injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: false))
+        controller.addUserScript(WKUserScript(source: toastKillerScript,
                                               injectionTime: .atDocumentStart,
                                               forMainFrameOnly: false))
         if let list = await ruleList() { controller.add(list) }
@@ -751,6 +1067,7 @@ struct BrowserSettingsView: View {
             ) {
                 privacySection
                 trustedSection
+                adRulesSection
                 browsingSection
                 extensionSection
                 librarySection
@@ -809,6 +1126,53 @@ struct BrowserSettingsView: View {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             store.untrust(host: site)
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(BS.red)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
+    private var adRulesSection: some View {
+        BSSection(
+            title: "Hidden Elements",
+            footer: "Elements you marked with More › Mark as Ad. They stay hidden every time you visit that site."
+        ) {
+            if store.adRules.isEmpty {
+                Text("Nothing hidden yet. Open a page and use More › Mark as Ad.")
+                    .font(.system(size: 14))
+                    .foregroundColor(BS.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ForEach(Array(store.adRules.enumerated()), id: \.element.id) { index, rule in
+                    if index > 0 { BSDivider() }
+                    HStack(spacing: 12) {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.system(size: 15))
+                            .foregroundColor(BS.purple)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(rule.host)
+                                .font(.system(size: 17))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text(rule.selector)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(BS.tertiary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            store.removeAdRule(rule.id)
                         } label: {
                             Image(systemName: "minus.circle.fill")
                                 .font(.system(size: 20))

@@ -1,0 +1,292 @@
+//
+//  LibraryDropView.swift
+//  Grim
+//
+//  Created by rs on 19/10/2026.
+//
+
+
+//
+//  LibraryDropView.swift
+//  Library tab: "Mac Drop" — drop / pick files and send them to your Mac (and receive from it).
+//  Uses DropSession.swift. Received files land in Documents/Mac Drop.
+//
+
+import SwiftUI
+import MultipeerConnectivity
+import UniformTypeIdentifiers
+
+struct LibraryDropView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var drop = DropSession.shared
+
+    @State private var targeted = false
+    @State private var showImporter = false
+    @State private var showLocalPicker = false
+    @State private var errorText: String?
+
+    /// Documents/Mac Drop (created on demand).
+    static var inbox: URL {
+        let d = LibraryStore.documents.appendingPathComponent("Mac Drop", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    private var peers: [MCPeerID] {
+        drop.nearby + drop.connected.filter { !drop.nearby.contains($0) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    LibraryHeader(eyebrow: "Library · Mac", title: "Mac Drop")
+                        .padding(.bottom, 10)
+
+                    LibrarySectionLabel("Devices")
+                    devicesCard
+
+                    LibrarySectionLabel("Send").padding(.top, 10)
+                    dropZone
+
+                    if !drop.transfers.isEmpty {
+                        HStack {
+                            LibrarySectionLabel("Transfers")
+                            Button("Clear") { drop.clearFinished() }
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(LibraryTheme.accent)
+                        }
+                        .padding(.top, 10)
+                        transfersCard
+                    }
+
+                    Text("Received files are saved in Library › Mac Drop. Open “Drop” on your Mac, on the same Wi-Fi.")
+                        .font(.system(size: 12))
+                        .foregroundColor(LibraryTheme.secondary)
+                        .padding(.horizontal, 4).padding(.top, 6)
+
+                    if let e = drop.lastError {
+                        Label(e, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13)).foregroundColor(LibraryTheme.danger)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 40)
+            }
+            .libraryBackground()
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }.fontWeight(.semibold).foregroundColor(LibraryTheme.accent)
+                }
+            }
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [.item, .folder],
+                          allowsMultipleSelection: true) { result in
+                guard case .success(let urls) = result else { return }
+                send(urls, scoped: true)
+            }
+            .sheet(isPresented: $showLocalPicker) {
+                DriveLocalPicker { urls in send(urls, scoped: false) }
+            }
+            .alert("Drop", isPresented: Binding(get: { errorText != nil },
+                                                set: { if !$0 { errorText = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+            .alert("Allow “\(drop.pendingInvite?.peer.displayName ?? "device")”?",
+                   isPresented: Binding(get: { drop.pendingInvite != nil }, set: { _ in })) {
+                Button("Always Allow") {
+                    if let i = drop.pendingInvite { drop.respond(i, accept: true, remember: true) }
+                }
+                Button("Allow Once") {
+                    if let i = drop.pendingInvite { drop.respond(i, accept: true, remember: false) }
+                }
+                Button("Decline", role: .cancel) {
+                    if let i = drop.pendingInvite { drop.respond(i, accept: false, remember: false) }
+                }
+            } message: { Text("This device wants to exchange files with you over your local network.") }
+        }
+        .preferredColorScheme(.dark)
+        .tint(LibraryTheme.accent)
+        .onAppear {
+            drop.receiveDirectory = Self.inbox
+            drop.onFileReceived = { _ in
+                NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
+            }
+            drop.start()
+        }
+        .onDisappear {
+            // Keep listening while a transfer is still running.
+            if !drop.transfers.contains(where: { $0.state == .active }) { drop.stop() }
+        }
+    }
+
+    // MARK: Devices
+
+    private var devicesCard: some View {
+        VStack(spacing: 0) {
+            if peers.isEmpty {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text("Looking for your Mac…")
+                        .font(.system(size: 15)).foregroundColor(LibraryTheme.secondary)
+                    Spacer()
+                }
+                .padding(16)
+            } else {
+                ForEach(Array(peers.enumerated()), id: \.element) { i, peer in
+                    if i > 0 { Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 70) }
+                    Button { drop.invite(peer) } label: { deviceRow(peer) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+        .libraryCard()
+        .animation(.smooth(duration: 0.25), value: peers.count)
+    }
+
+    private func deviceRow(_ peer: MCPeerID) -> some View {
+        let isConnected = drop.connected.contains(peer)
+        let isConnecting = drop.connecting.contains(peer)
+        return HStack(spacing: 14) {
+            LibraryIconTile(symbol: "laptopcomputer", side: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(peer.displayName).font(.system(size: 17, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                Text(isConnected ? "Connected" : isConnecting ? "Connecting…" : "Tap to connect")
+                    .font(.system(size: 14))
+                    .foregroundColor(isConnected ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+            }
+            Spacer()
+            if isConnecting { ProgressView() }
+            else if isConnected { Image(systemName: "checkmark.circle.fill").foregroundColor(LibraryTheme.accent) }
+        }
+        .padding(16)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: Drop zone
+
+    private var dropZone: some View {
+        let ready = !drop.connected.isEmpty
+        return VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                Image(systemName: targeted ? "arrow.down.doc.fill" : "arrow.down.doc")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundColor(LibraryTheme.accentSoft)
+                    .symbolEffect(.bounce, value: targeted)
+                Text(ready ? "Drop files here" : "Connect to your Mac first")
+                    .font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                Text(ready ? "Drag from Files or another app, or pick below"
+                           : "Files can be sent once a device shows “Connected”")
+                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            HStack(spacing: 10) {
+                pill("Files", "folder") { showImporter = true }
+                pill("Library", "square.grid.2x2") { showLocalPicker = true }
+            }
+        }
+        .padding(.vertical, 26).padding(.horizontal, 18)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: LibraryTheme.corner, style: .continuous)
+                .fill(targeted ? LibraryTheme.tile : LibraryTheme.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: LibraryTheme.corner, style: .continuous)
+                .strokeBorder(targeted ? LibraryTheme.accent : LibraryTheme.accent.opacity(0.35),
+                              style: StrokeStyle(lineWidth: 1.5, dash: [7, 6]))
+        )
+        .opacity(ready ? 1 : 0.6)
+        .animation(.easeOut(duration: 0.15), value: targeted)
+        .dropDestination(for: URL.self) { urls, _ in
+            send(urls, scoped: true)
+            return true
+        } isTargeted: { targeted = $0 }
+    }
+
+    private func pill(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 22).padding(.vertical, 11)
+                .background(Capsule().fill(LibraryTheme.accent))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Transfers
+
+    private var transfersCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(drop.transfers.enumerated()), id: \.element.id) { i, t in
+                if i > 0 { Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 70) }
+                transferRow(t)
+            }
+        }
+        .libraryCard()
+    }
+
+    private func transferRow(_ t: DropTransfer) -> some View {
+        HStack(spacing: 14) {
+            LibraryIconTile(symbol: t.direction == .sending ? "arrow.up" : "arrow.down", side: 42)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(t.name).font(.system(size: 16, weight: .medium)).foregroundColor(.white).lineLimit(1)
+                switch t.state {
+                case .active:
+                    ProgressView(value: t.fraction).tint(LibraryTheme.accent)
+                case .done:
+                    Text(t.direction == .sending ? "Sent to \(t.peer)" : "Received from \(t.peer)")
+                        .font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft)
+                case .failed(let message):
+                    Text(message).font(.system(size: 13)).foregroundColor(LibraryTheme.danger).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+    }
+
+    // MARK: Sending
+
+    /// Files go as they are; folders are zipped first (LibraryZip) and the temp zip is removed afterwards.
+    private func send(_ urls: [URL], scoped: Bool) {
+        let peers = drop.connected
+        guard !peers.isEmpty else {
+            errorText = "No device is connected. Open Drop on your Mac and wait for “Connected”."
+            return
+        }
+        for url in urls {
+            let access = scoped && url.startAccessingSecurityScopedResource()
+            let release: @MainActor () -> Void = { if access { url.stopAccessingSecurityScopedResource() } }
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+
+            if isDir {
+                let tmpDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("Drop-\(UUID().uuidString)", isDirectory: true)
+                let zipURL = tmpDir.appendingPathComponent(url.lastPathComponent + ".zip")
+                Task {
+                    do {
+                        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+                        try await Task.detached { try LibraryZip.zip(items: [url], to: zipURL) }.value
+                        drop.send(zipURL, to: peers) {
+                            try? FileManager.default.removeItem(at: tmpDir)
+                            release()
+                        }
+                    } catch {
+                        try? FileManager.default.removeItem(at: tmpDir)
+                        release()
+                        errorText = error.localizedDescription
+                    }
+                }
+            } else {
+                drop.send(url, to: peers, cleanup: release)
+            }
+        }
+    }
+}

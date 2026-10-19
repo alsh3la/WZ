@@ -189,6 +189,11 @@ final class BrowserViewModel: ObservableObject {
         settings.$adBlockEnabled.dropFirst().removeDuplicates()
             .sink { [weak self] on in self?.refreshAdBlock(enabled: on, reload: true) }
             .store(in: &cancellables)
+        // "Mark as Ad" rules added or removed: rebuild the injected scripts (applies from the next page load).
+        settings.$adRules.dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshAdBlock(enabled: BrowserSettingsStore.shared.adBlockEnabled, reload: false) }
+            .store(in: &cancellables)
         // Links sent from the Chrome extension (also starts the receiver if enabled).
         let bridge = ExtensionBridge.shared
         bridge.incoming
@@ -375,6 +380,28 @@ final class BrowserViewModel: ObservableObject {
         var top = window?.rootViewController
         while let next = top?.presentedViewController { top = next }
         return top
+    }
+
+    /// "Mark as Ad": the person taps an element in the page, confirms, and it is hidden now and on every
+    /// later visit to that site (BrowserSettingsStore.adRules, applied by AdBlocker.userRulesScript).
+    func startAdPicker() {
+        guard let wv = webView, wv.url?.scheme?.hasPrefix("http") == true else { return }
+        toast = BrowserToast(text: "Tap the ad, then Hide", icon: "hand.tap.fill", ok: true)
+        Task { @MainActor in
+            do {
+                let result = try await wv.callAsyncJavaScript(AdBlocker.pickerScript, arguments: [:],
+                                                              in: nil, contentWorld: .page)
+                guard let dict = result as? [String: Any],
+                      let selector = dict["selector"] as? String, !selector.isEmpty,
+                      let host = dict["host"] as? String else { return }   // cancelled
+                let added = BrowserSettingsStore.shared.addAdRule(host: host, selector: selector)
+                self.toast = BrowserToast(text: added ? "Ad hidden on this site" : "Already hidden",
+                                          icon: "eye.slash.fill", ok: true)
+            } catch {
+                self.toast = BrowserToast(text: "Couldn't start the picker on this page",
+                                          icon: "exclamationmark.triangle.fill", ok: false)
+            }
+        }
     }
 
     func refreshAdBlock(enabled: Bool, reload: Bool) {
@@ -1705,6 +1732,10 @@ struct BrowserDownloadView: View {
                 Label(activeDownloadCount > 0 ? "Downloads (\(activeDownloadCount))" : "Downloads",
                       systemImage: "arrow.down.circle")
             }
+            Button { browserVM.startAdPicker() } label: {
+                Label("Mark as Ad", systemImage: "eye.slash")
+            }
+            .disabled(browserVM.currentURL?.scheme?.hasPrefix("http") != true)
             Divider()
             Button(role: .destructive) { exit() } label: {
                 Label("Close Browser", systemImage: "xmark.circle")

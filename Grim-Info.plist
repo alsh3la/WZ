@@ -58,10 +58,15 @@
 <key>NSAllowsArbitraryLoadsInWebContent</key>
 <true/>
 </dict>
+<key>NSBonjourServices</key>
+<array>
+<string>_rsdrop._tcp</string>
+<string>_rsdrop._udp</string>
+</array>
 <key>NSFaceIDUsageDescription</key>
 <string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
 <key>NSLocalNetworkUsageDescription</key>
-<string>Receive pages sent from your computer's browser extension over your local network.</string>
+<string>Send files between your devices, and receive pages sent from your computer's browser extension, over your local network.</string>
 <key>NSPhotoLibraryAddUsageDescription</key>
 <string>This app needs access to save TinEye reverse image search results to your photo library.</string>
 <key>NSPhotoLibraryUsageDescription</key>

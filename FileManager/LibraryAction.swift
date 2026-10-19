@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 // MARK: - Actions
 
 enum LibraryAction: String, CaseIterable, Identifiable {
-    case newFolder, newFile, importFiles, cloud, wifi, terminal
+    case newFolder, newFile, importFiles, cloud, wifi, drop, terminal
 
     var id: String { rawValue }
 
@@ -20,6 +20,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .importFiles: return "Import Files"
         case .cloud:       return "Cloud"
         case .wifi:        return "Wi-Fi Transfer"
+        case .drop:        return "Mac Drop"
         case .terminal:    return "Terminal"
         }
     }
@@ -31,6 +32,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .importFiles: return "square.and.arrow.down"
         case .cloud:       return "icloud"
         case .wifi:        return "wifi"
+        case .drop:        return "macbook.and.iphone"
         case .terminal:    return "terminal"
         }
     }
@@ -42,6 +44,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .importFiles: return .orange
         case .cloud:       return .cyan
         case .wifi:        return .purple
+        case .drop:        return .pink
         case .terminal:    return .green
         }
     }
@@ -93,6 +96,7 @@ private struct LibraryActionsModifier: ViewModifier {
     @State private var showImporter = false
     @State private var showCloud = false
     @State private var showWiFi = false
+    @State private var showDrop = false
     @State private var showNewFile = false
     @State private var newFileName = "Untitled.txt"
     @State private var errorText: String?
@@ -133,6 +137,10 @@ private struct LibraryActionsModifier: ViewModifier {
                 LibraryWiFiView()
                     .presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $showDrop, onDismiss: reload) {
+                LibraryDropView()
+                    .presentationDetents([.large])
+            }
             .alert("New Text File", isPresented: $showNewFile) {
                 TextField("Name", text: $newFileName)
                 Button("Create") {
@@ -154,6 +162,7 @@ private struct LibraryActionsModifier: ViewModifier {
         case .importFiles: showImporter = true
         case .cloud:       showCloud = true
         case .wifi:        showWiFi = true
+        case .drop:        showDrop = true
         case .terminal:    onTerminal()
         }
     }
