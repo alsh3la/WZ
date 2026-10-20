@@ -208,6 +208,7 @@ struct PlayerOptionsPanel: View {
     }
 
     @ViewBuilder private var sourcesTab: some View {
+        reconnectButton
         if engine.sources.isEmpty {
             note(engine.state == .resolving ? "Finding streams…" : "No sources for this title.")
         } else {
@@ -250,6 +251,42 @@ struct PlayerOptionsPanel: View {
                         .padding(.horizontal, 4)
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: Reconnect
+
+    /// Restarts the stream that is playing now (same server, same position). Does not change the pinned server.
+    @ViewBuilder private var reconnectButton: some View {
+        if engine.source != nil {
+            BSCard {
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    engine.reconnect()
+                    onClose()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(BS.link)
+                            .frame(width: 34, height: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Reconnect to the Same Source")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text("Refresh · resumes from where you are")
+                                .font(.system(size: 12))
+                                .foregroundColor(BS.tertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(BSRowButtonStyle())
             }
         }
     }

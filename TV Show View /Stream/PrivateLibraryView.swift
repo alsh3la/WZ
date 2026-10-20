@@ -6,16 +6,20 @@
 //
 
 
+//
 //  PrivateLibraryView.swift
-//  "My Private Library": favorite TV shows and movies.
+//  "My Private Library": favorite TV shows and movies, plus your own collections.
 //  • FavoriteEntry      – one saved title (Codable, persisted, synced)
 //  • FavoritesStore     – the saved list (UserDefaults), owned by StreamingHub
+//  • LibraryCollection  – a named, user-made group of favorites
+//  • CollectionsStore   – the collections (UserDefaults), owned by StreamingHub
 //  • LibraryRoute       – navigation value pushed from Discover
-//  • PrivateLibraryView – poster grid with All / TV Shows / Movies filter
+//  • PrivateLibraryView – poster grid with All / TV Shows / Movies / your collections
 //
 //  Drive: favorites travel inside the Stream Continue Watching file
 //  (StreamDriveSync.swift). Removals are kept as small "removed" records so a title
 //  you removed on one device is not brought back by another device's older copy.
+//  Collections ride in the same file (StreamContinueBundle.collections), with the same removal records.
 //
 
 import SwiftUI
@@ -158,6 +162,187 @@ final class FavoritesStore {
     }
 }
 
+// MARK: - Collections
+
+/// A named group of favorites the user builds by hand ("Weekend", "Anime", "Kids"…).
+/// Synced like favorites: the newest record wins, and a deleted collection stays as a small
+/// "removed" record so the deletion reaches other devices.
+struct LibraryCollection: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    /// `FavoriteEntry.id` values, in the order they were added.
+    var itemIDs: [String]
+    var created: Date
+    /// Last change (created, renamed, titles added / removed, deleted).
+    var updated: Date
+    var removed: Bool
+
+    init(id: String, name: String, itemIDs: [String], created: Date, updated: Date, removed: Bool = false) {
+        self.id = id
+        self.name = name
+        self.itemIDs = itemIDs
+        self.created = created
+        self.updated = updated
+        self.removed = removed
+    }
+
+    // Tolerant decoding: collections saved before `updated` / `removed` existed still load.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        itemIDs = try c.decodeIfPresent([String].self, forKey: .itemIDs) ?? []
+        created = try c.decode(Date.self, forKey: .created)
+        updated = try c.decodeIfPresent(Date.self, forKey: .updated) ?? created
+        removed = try c.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+    }
+}
+
+@MainActor
+@Observable
+final class CollectionsStore {
+    /// Every record, including deleted ones (needed for sync).
+    private(set) var records: [LibraryCollection] = []
+
+    /// What the Library shows: not deleted, in creation order.
+    var collections: [LibraryCollection] {
+        records.filter { !$0.removed }.sorted { $0.created < $1.created }
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let key: String
+
+    static let maxNameLength = 40
+
+    init(defaults: UserDefaults = .standard, key: String = "qrmzi.collections.v1") {
+        self.defaults = defaults
+        self.key = key
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([LibraryCollection].self, from: data) {
+            records = Self.pruned(decoded)
+        }
+    }
+
+    /// Trimmed, single-spaced, capped. Empty means unusable.
+    static func clean(_ name: String) -> String {
+        let collapsed = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return String(collapsed.prefix(maxNameLength))
+    }
+
+    func collection(_ id: String) -> LibraryCollection? { records.first { $0.id == id && !$0.removed } }
+
+    private func existing(named name: String, except id: String? = nil) -> LibraryCollection? {
+        records.first { !$0.removed && $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Creates a collection. A name that already exists returns that collection instead (no duplicates).
+    @discardableResult
+    func create(name: String) -> LibraryCollection? {
+        let n = Self.clean(name)
+        guard !n.isEmpty else { return nil }
+        if let found = existing(named: n) { return found }
+        let now = Date()
+        let c = LibraryCollection(id: UUID().uuidString, name: n, itemIDs: [], created: now, updated: now)
+        records.append(c)
+        changed()
+        return c
+    }
+
+    /// False when the name is empty or another collection already uses it.
+    @discardableResult
+    func rename(_ id: String, to name: String) -> Bool {
+        let n = Self.clean(name)
+        guard !n.isEmpty, existing(named: n, except: id) == nil else { return false }
+        return mutate(id) { $0.name = n }
+    }
+
+    func delete(_ id: String) {
+        mutate(id) { $0.removed = true; $0.itemIDs = [] }
+    }
+
+    func contains(_ itemID: String, in id: String) -> Bool {
+        collection(id)?.itemIDs.contains(itemID) ?? false
+    }
+
+    func add(_ itemID: String, to id: String) {
+        guard !contains(itemID, in: id) else { return }
+        mutate(id) { $0.itemIDs.append(itemID) }
+    }
+
+    func remove(_ itemID: String, from id: String) {
+        guard contains(itemID, in: id) else { return }
+        mutate(id) { $0.itemIDs.removeAll { $0 == itemID } }
+    }
+
+    func toggle(_ itemID: String, in id: String) {
+        if contains(itemID, in: id) { remove(itemID, from: id) } else { add(itemID, to: id) }
+    }
+
+    // MARK: Sync
+
+    /// Copy of every record (deletions included), for Drive sync.
+    func snapshot() -> [LibraryCollection] { records }
+
+    /// Merges records from another device: per collection the most recently changed one wins.
+    /// Two collections with the same name made separately on two devices are folded into the older one.
+    /// Does not post `streamSyncDirty` unless it had to fold (no sync loop).
+    func merge(_ remote: [LibraryCollection]) {
+        var byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for r in remote {
+            if let l = byID[r.id], l.updated >= r.updated { continue }
+            byID[r.id] = r
+        }
+        var list = Array(byID.values)
+
+        var keeper: [String: Int] = [:]
+        var folded = false
+        let live = list.indices.filter { !list[$0].removed }.sorted { list[$0].created < list[$1].created }
+        for i in live {
+            let name = list[i].name.lowercased()
+            if let k = keeper[name] {
+                for id in list[i].itemIDs where !list[k].itemIDs.contains(id) { list[k].itemIDs.append(id) }
+                list[k].updated = Date()
+                list[i].removed = true
+                list[i].itemIDs = []
+                list[i].updated = Date()
+                folded = true
+            } else {
+                keeper[name] = i
+            }
+        }
+        records = Self.pruned(list)
+        persist()
+        if folded { NotificationCenter.default.post(name: .streamSyncDirty, object: nil) }
+    }
+
+    // MARK: Internals
+
+    /// Applies `body` to a live collection, stamps it and saves. False when it doesn't exist.
+    @discardableResult
+    private func mutate(_ id: String, _ body: (inout LibraryCollection) -> Void) -> Bool {
+        guard let i = records.firstIndex(where: { $0.id == id && !$0.removed }) else { return false }
+        body(&records[i])
+        records[i].updated = Date()
+        changed()
+        return true
+    }
+
+    private func changed() {
+        persist()
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+    }
+
+    /// Deleted records older than 180 days are dropped.
+    private static func pruned(_ list: [LibraryCollection]) -> [LibraryCollection] {
+        let cutoff = Date().addingTimeInterval(-180 * 24 * 60 * 60)
+        return list.filter { !($0.removed && $0.updated < cutoff) }
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: key) }
+    }
+}
+
 // MARK: - Navigation
 
 struct LibraryRoute: Hashable {}
@@ -169,22 +354,38 @@ struct PrivateLibraryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @State private var filter: Filter = .all
+    @State private var editor: NameEditor?
+    @State private var draftName = ""
+    @State private var deleteTarget: LibraryCollection?
 
-    enum Filter: String, CaseIterable, Identifiable {
-        case all = "All"
-        case shows = "TV Shows"
-        case movies = "Movies"
-        var id: String { rawValue }
+    enum Filter: Hashable {
+        case all, shows, movies
+        case collection(String)   // LibraryCollection.id
+    }
+
+    /// The name dialog: a new collection (optionally adding one title to it) or a rename.
+    private enum NameEditor {
+        case create(adding: String?)
+        case rename(String)
     }
 
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 160), spacing: 12)]
 
+    /// A deleted collection can't stay selected.
+    private var activeFilter: Filter {
+        if case .collection(let id) = filter, hub.collections.collection(id) == nil { return .all }
+        return filter
+    }
+
     private var visible: [FavoriteEntry] {
         let all = hub.favorites.entries
-        switch filter {
+        switch activeFilter {
         case .all: return all
         case .shows: return all.filter(\.isShow)
         case .movies: return all.filter(\.isMovie)
+        case .collection(let id):
+            let ids = Set(hub.collections.collection(id)?.itemIDs ?? [])
+            return all.filter { ids.contains($0.id) }
         }
     }
 
@@ -196,7 +397,7 @@ struct PrivateLibraryView: View {
         ) {
             filterChips
             if visible.isEmpty {
-                BSEmpty(symbol: "heart", text: emptyText)
+                BSEmpty(symbol: emptySymbol, text: emptyText)
             } else {
                 Text("\(visible.count) \(visible.count == 1 ? "title" : "titles")")
                     .font(.system(size: 13, weight: .medium))
@@ -207,39 +408,139 @@ struct PrivateLibraryView: View {
             Color.clear.frame(height: bottomInset)   // last row scrolls clear of the tab bar
         }
         .swipeBack()
+        .alert(editorTitle, isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })) {
+            TextField("Collection name", text: $draftName)
+            Button("Save") { commitEditor() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Delete \"\(deleteTarget?.name ?? "collection")\"?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Collection", role: .destructive) {
+                if let target = deleteTarget {
+                    if case .collection(target.id) = filter { filter = .all }
+                    withAnimation { hub.collections.delete(target.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The titles stay in your favorites.")
+        }
+    }
+
+    private var emptySymbol: String {
+        if case .collection = activeFilter { return "folder" }
+        return "heart"
     }
 
     private var emptyText: String {
-        switch filter {
+        switch activeFilter {
         case .all: return "No favorites yet. Open a title and tap Add To Favorite."
         case .shows: return "No favorite TV shows yet."
         case .movies: return "No favorite movies yet."
+        case .collection: return "Nothing in this collection yet. Press and hold a title and choose Add to Collection."
         }
     }
+
+    // MARK: Chips
 
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(Filter.allCases) { f in
-                    ChipButton(title: f.rawValue, isSelected: filter == f) { filter = f }
+                ChipButton(title: "All", isSelected: activeFilter == .all) { filter = .all }
+                ChipButton(title: "TV Shows", isSelected: activeFilter == .shows) { filter = .shows }
+                ChipButton(title: "Movies", isSelected: activeFilter == .movies) { filter = .movies }
+                ForEach(hub.collections.collections) { c in
+                    ChipButton(title: chipTitle(c), isSelected: activeFilter == .collection(c.id)) {
+                        filter = .collection(c.id)
+                    }
+                    .contextMenu {
+                        Button { draftName = c.name; editor = .rename(c.id) } label: {
+                            Label("Rename", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) { deleteTarget = c } label: {
+                            Label("Delete Collection", systemImage: "trash")
+                        }
+                    }
                 }
+                ChipButton(title: "+ New", isSelected: false) { draftName = ""; editor = .create(adding: nil) }
             }
         }
     }
 
+    /// Name plus how many of its titles are still in favorites.
+    private func chipTitle(_ c: LibraryCollection) -> String {
+        let live = Set(hub.favorites.entries.map(\.id))
+        let count = c.itemIDs.filter { live.contains($0) }.count
+        return count > 0 ? "\(c.name) · \(count)" : c.name
+    }
+
+    // MARK: Name dialog
+
+    private var editorTitle: String {
+        if case .rename = editor { return "Rename Collection" }
+        return "New Collection"
+    }
+
+    private func commitEditor() {
+        guard let editor else { return }
+        switch editor {
+        case .create(let adding):
+            guard let c = hub.collections.create(name: draftName) else { return }
+            if let adding { hub.collections.add(adding, to: c.id) }
+            filter = .collection(c.id)
+        case .rename(let id):
+            hub.collections.rename(id, to: draftName)
+        }
+    }
+
+    // MARK: Grid
+
     private var grid: some View {
         LazyVGrid(columns: columns, spacing: 16) {
             ForEach(visible) { entry in
-                NavigationLink(value: entry.catalogItem) { PosterCard(item: entry.catalogItem) }
+                NavigationLink(value: entry.catalogItem) { PosterCard(item: entry.catalogItem, menu: false) }
                     .buttonStyle(.plain)
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            withAnimation { hub.favorites.remove(entry.id) }
-                        } label: {
-                            Label("Remove from Favorites", systemImage: "heart.slash")
-                        }
-                    }
+                    .contextMenu { menu(for: entry) }
             }
+        }
+    }
+
+    @ViewBuilder private func menu(for entry: FavoriteEntry) -> some View {
+        PosterMenuButtons(item: entry.catalogItem)
+
+        Menu {
+            ForEach(hub.collections.collections) { c in
+                Button {
+                    withAnimation { hub.collections.toggle(entry.id, in: c.id) }
+                } label: {
+                    Label(c.name, systemImage: hub.collections.contains(entry.id, in: c.id) ? "checkmark" : "folder")
+                }
+            }
+            Button {
+                draftName = ""
+                editor = .create(adding: entry.id)
+            } label: {
+                Label("New Collection…", systemImage: "folder.badge.plus")
+            }
+        } label: {
+            Label("Add to Collection", systemImage: "folder.badge.plus")
+        }
+
+        if case .collection(let id) = activeFilter, let c = hub.collections.collection(id) {
+            Button {
+                withAnimation { hub.collections.remove(entry.id, from: id) }
+            } label: {
+                Label("Remove from \(c.name)", systemImage: "folder.badge.minus")
+            }
+        }
+
+        Button(role: .destructive) {
+            withAnimation { hub.favorites.remove(entry.id) }
+        } label: {
+            Label("Remove from Favorites", systemImage: "heart.slash")
         }
     }
 }

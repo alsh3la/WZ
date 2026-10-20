@@ -200,16 +200,13 @@ struct StreamPlayerView: View {
     @ViewBuilder private var boostBadge: some View {
         if boosting {
             VStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "forward.fill")
-                    Text("2×")
+                // Same tiny, background-free look as the double-tap skip flash.
+                VStack(spacing: 2) {
+                    Image(systemName: "forward.fill").font(.system(size: 14, weight: .semibold))
+                    Text("2×").font(.system(size: 11, weight: .bold, design: .rounded))
                 }
-                .font(.system(size: 14, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(theme.accent.opacity(0.55), lineWidth: 1))
+                .shadow(color: .black.opacity(0.6), radius: 4)
                 .padding(.top, 24)
                 Spacer()
             }
@@ -248,14 +245,13 @@ struct StreamPlayerView: View {
         } else if let forward = flashForward {
             HStack {
                 if forward { Spacer() }
-                VStack(spacing: 4) {
-                    Image(systemName: forward ? "forward.fill" : "backward.fill").font(.system(size: 26))
-                    Text("\(Int(Self.skipStep))s").font(.system(size: 15, weight: .bold, design: .rounded))
+                // Tiny, background-free flash: just the glyph and the seconds.
+                VStack(spacing: 2) {
+                    Image(systemName: forward ? "forward.fill" : "backward.fill").font(.system(size: 14, weight: .semibold))
+                    Text("\(Int(Self.skipStep))s").font(.system(size: 11, weight: .bold, design: .rounded))
                 }
                 .foregroundColor(.white)
-                .frame(width: 84, height: 84)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(theme.accent.opacity(0.55), lineWidth: 1))
+                .shadow(color: .black.opacity(0.6), radius: 4)
                 if !forward { Spacer() }
             }
             .padding(.horizontal, 48)
@@ -361,9 +357,7 @@ struct StreamPlayerView: View {
                 }
             }
             Spacer()
-            if engine.episodes.count > 1 {
-                roundButton("list.bullet") { optionsTab = .episodes; showOptions = true }
-            }
+            // One icon opens PlayerOptionsPanel; Episodes is a tab inside it.
             roundButton("slider.horizontal.3") { optionsTab = .sources; showOptions = true }
         }
         .padding(.horizontal, 20)

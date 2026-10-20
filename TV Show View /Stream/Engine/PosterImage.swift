@@ -47,13 +47,16 @@ struct PosterImage: View {
 }
 
 struct PosterCard: View {
+    @Environment(StreamingHub.self) private var hub
     let item: CatalogItem
     /// nil fills the available width (grids); a value fixes it (rails).
     var width: CGFloat? = nil
+    /// false where the caller builds its own long-press menu (My Library).
+    var menu = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PosterImage(url: item.poster, title: item.name)
+            PosterImage(url: hub.posters.url(for: item.id) ?? item.poster, title: item.name)
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
@@ -65,5 +68,6 @@ struct PosterCard: View {
         }
         .frame(width: width)
         .contentShape(Rectangle())
+        .modifier(PosterMenuModifier(item: item, enabled: menu))
     }
 }

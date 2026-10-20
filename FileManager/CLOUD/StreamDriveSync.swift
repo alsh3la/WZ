@@ -1,7 +1,7 @@
 //
 //  StreamDriveSync.swift
 //  Drive sync payloads for the streaming add-ons and stream Continue Watching
-//  (which also carries the Private Library favorites).
+//  (which also carries the Private Library favorites, collections and custom posters).
 //  Wired into DriveSyncTarget (.streamAddons / .streamContinue) in DriveSyncTarget.swift.
 //
 
@@ -21,6 +21,10 @@ struct StreamContinueBundle: Codable {
     var entries: [ContinueEntry]
     var progress: [String: ProgressStore.Entry]
     var favorites: [FavoriteEntry]?
+    /// Custom Library collections; optional so files uploaded before it existed still load.
+    var collections: [LibraryCollection]?
+    /// Custom posters; optional so files uploaded before it existed still load.
+    var posters: [PosterOverrideEntry]?
 }
 
 @MainActor
@@ -33,9 +37,11 @@ enum StreamDriveSync {
         let bundle = StreamContinueBundle(
             entries: hub.history.entries,
             progress: hub.engine.progress.snapshot(),
-            favorites: hub.favorites.snapshot()
+            favorites: hub.favorites.snapshot(),
+            collections: hub.collections.snapshot(),
+            posters: hub.posters.snapshot()
         )
-        guard !bundle.entries.isEmpty || !bundle.progress.isEmpty || !(bundle.favorites ?? []).isEmpty else {
+        guard !bundle.entries.isEmpty || !bundle.progress.isEmpty || !(bundle.favorites ?? []).isEmpty || !(bundle.collections ?? []).isEmpty || !(bundle.posters ?? []).isEmpty else {
             throw DriveSyncError.nothingToUpload(DriveSyncTarget.streamContinue.title)
         }
         return try JSONEncoder().encode(bundle)
@@ -47,6 +53,8 @@ enum StreamDriveSync {
         hub.engine.progress.merge(bundle.progress)
         hub.history.merge(bundle.entries)
         if let favorites = bundle.favorites { hub.favorites.merge(favorites) }
+        if let collections = bundle.collections { hub.collections.merge(collections) }
+        if let posters = bundle.posters { hub.posters.merge(posters) }
         hub.didSync(addons: false)
     }
 

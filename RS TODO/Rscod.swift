@@ -300,29 +300,10 @@ class RSCodViewController: UIViewController,
             style: .plain, target: self, action: #selector(showOptionsMenu)
         )
         navigationItem.rightBarButtonItems = [addBtn, optionsBtn]
-        
-        // Left side: Back / Exit
         // NOTE: syncBarButton is appended to rightBarButtonItems inside setupSync()
         //       (defined in RScodviewcontroller+sync.swift).
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            image: UIImage(systemName: "chevron.left"),
-            style: .plain, target: self, action: #selector(exitTapped)
-        )
-        
-        // Restore the native iOS swipe-to-go-back gesture
-        navigationController?.interactivePopGestureRecognizer?.delegate = nil
     }
-    @objc private func exitTapped() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        
-        // If it was pushed onto a navigation stack, pop it
-        if let nav = navigationController, nav.viewControllers.first != self {
-            nav.popViewController(animated: true)
-        } else {
-            // If it was presented modally, dismiss it
-            dismiss(animated: true)
-        }
-    }
+
     // MARK: - Options Menu (RSCodPopupHelper bottom-sheet)
     
     @objc private func showOptionsMenu() {
@@ -334,7 +315,10 @@ class RSCodViewController: UIViewController,
             onExportJSON:   { [weak self] in self?.exportJSON() },
             onImportJSON:   { [weak self] in self?.importJSON() },
             onScreenshot:   { [weak self] in self?.takeScreenshot() },
-            onClearChecked: { [weak self] in self?.clearChecked() }
+            onClearChecked: { [weak self] in self?.clearChecked() },
+            onClipboard:    { [weak self] in
+                self?.navigationController?.pushViewController(ClipboardViewController(), animated: true)
+            }
         ))
     }
     

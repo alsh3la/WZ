@@ -159,6 +159,19 @@ public final class PlaybackEngine {
         }
     }
 
+    /// Restarts the stream that is playing now (same server, same position). Doesn't change the pinned server.
+    public func reconnect() {
+        guard episode != nil, let current = source else { return }
+        let resume = position
+        playTask?.cancel()
+        playTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.startFirstWorking([current], resume: resume) }
+            catch is CancellationError {}
+            catch { self.state = .failed(error.localizedDescription) }
+        }
+    }
+
     // MARK: Preferred source
 
     private func rememberSource(_ s: StreamSource) {

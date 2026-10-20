@@ -32,6 +32,7 @@ enum RSCodPopupHelper {
         var onImportJSON:    () -> Void
         var onScreenshot:    () -> Void
         var onClearChecked:  () -> Void
+        var onClipboard:     () -> Void
     }
 
     static func showOptionsMenu(on parent: UIViewController, config: OptionsMenuConfig) {
@@ -505,10 +506,11 @@ private class OptionsMenuViewController: RSCodSheetViewController {
             ("folder.badge.plus",           "purple", "New Category",      config.onNewCategory,  false),
             ("square.and.arrow.up",         "green",  "Export JSON",       config.onExportJSON,   false),
             ("square.and.arrow.down",       "green",  "Import JSON",       config.onImportJSON,   false),
+            ("doc.on.clipboard",            "blue",   "Cloud Clipboard",   config.onClipboard,    false),
             ("camera.viewfinder",           "blue",   "Screenshot",        config.onScreenshot,   false),
             ("checkmark.circle",            "danger", "Clear All Checked", config.onClearChecked, true),
         ]
-        let separatorIndices: Set<Int> = [1, 3, 6]
+        let separatorIndices: Set<Int> = [1, 3, 6, 8]
 
         for (i, item) in items.enumerated() {
             let (icon, color, title, action, isDanger) = item

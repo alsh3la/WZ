@@ -12,6 +12,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -25,6 +26,12 @@ final class StreamingHub {
     let history = ContinueStore()
     /// Favorite TV shows and movies, shown in My Private Library.
     let favorites = FavoritesStore()
+    /// Custom collections the user builds from their favorites (My Library).
+    let collections = CollectionsStore()
+    /// Custom posters (TMDB pick or image link), keyed by CatalogItem.id.
+    let posters = PosterOverrideStore()
+    /// Title whose poster picker is open (the sheet lives in StreamingRootView).
+    var posterEditing: CatalogItem?
 
     var showPlayer = false
     private(set) var playingTitle = ""
@@ -38,6 +45,20 @@ final class StreamingHub {
     private init() {
         PlaybackEngine.configureAudioSession()
         engine = PlaybackEngine(client: QrmziClient.shared)
+
+        // Re-check add-on manifests whenever the app comes back to the foreground
+        // (the client only does it if the last refresh is over 6 hours old).
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.autoRefreshAddons() }
+        }
+    }
+
+    /// Quietly refreshes add-on manifests when they are stale; Discover reloads only if a version changed.
+    func autoRefreshAddons() async {
+        let updated = await client.refreshAddonsIfStale()
+        if !updated.isEmpty { catalogVersion += 1 }
     }
 
     func play(_ episode: Episode, in detail: MediaDetail) {

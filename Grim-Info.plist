@@ -78,6 +78,8 @@
 <string>bluetooth-peripheral</string>
 <string>processing</string>
 </array>
+<key>UIDesignRequiresCompatibility</key>
+<true/>
 <key>UIFileSharingEnabled</key>
 <true/>
 <key>UILaunchScreen</key>

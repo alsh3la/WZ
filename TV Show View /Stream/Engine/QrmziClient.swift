@@ -6,6 +6,7 @@
 //
 
 
+//
 //  QrmziClient.swift
 //  Multi-addon front for AddonClient. PlaybackEngine expects this type
 //  (it was missing from ADD_on.zip), so it is written here from the engine's
@@ -15,6 +16,22 @@
 import Foundation
 
 public typealias QrmziError = AddonError
+
+/// An add-on whose manifest version changed after a refresh.
+public struct AddonUpdate: Sendable, Hashable {
+    public let manifestURL: URL
+    public let oldVersion: String?
+    public let newVersion: String?
+
+    /// "v1.2 → v1.3" (or just "v1.3" when the old version is unknown).
+    public var text: String {
+        switch (oldVersion, newVersion) {
+        case let (o?, n?): return "v\(o) → v\(n)"
+        case let (nil, n?): return "v\(n)"
+        default: return "updated"
+        }
+    }
+}
 
 public actor QrmziClient {
     public static let shared = QrmziClient()
@@ -33,6 +50,11 @@ public actor QrmziClient {
     private var saved: [Saved]
     private var clients: [URL: AddonClient] = [:]
     private var byManifestID: [String: AddonClient] = [:]
+    /// Manifests start empty at launch and load fresh, so "now" is a correct starting point.
+    private var lastRefresh = Date()
+    private var refreshing = false
+    /// Version changes found by refreshes since launch (shown in the Add-ons screen).
+    private var updates: [URL: AddonUpdate] = [:]
 
     public init(defaults: UserDefaults = .standard, key: String = "qrmzi.addons.v1") {
         self.defaults = defaults
@@ -58,6 +80,43 @@ public actor QrmziClient {
             )
         }
     }
+
+    // MARK: Refresh
+
+    /// Re-fetches every manifest (all in parallel) and returns the add-ons whose version changed.
+    /// A manifest that fails to download keeps its last good copy, so a refresh can't break a working add-on.
+    @discardableResult
+    public func refreshAddons() async -> [AddonUpdate] {
+        guard !refreshing else { return [] }   // one refresh at a time
+        refreshing = true
+        lastRefresh = Date()
+        defer { refreshing = false }
+
+        let pairs = saved.map { ($0.url, client(for: $0.url)) }
+        var found: [AddonUpdate] = []
+        await withTaskGroup(of: AddonUpdate?.self) { group in
+            for (url, c) in pairs {
+                group.addTask {
+                    let old = (try? await c.manifest())?.version
+                    guard let fresh = try? await c.manifest(refresh: true) else { return nil }
+                    guard let new = fresh.version, let old, new != old else { return nil }
+                    return AddonUpdate(manifestURL: url, oldVersion: old, newVersion: new)
+                }
+            }
+            for await u in group { if let u { found.append(u) } }
+        }
+        for u in found { updates[u.manifestURL] = u }
+        return found
+    }
+
+    /// Refreshes only when the last refresh is older than `maxAge` (default 6 hours).
+    @discardableResult
+    public func refreshAddonsIfStale(maxAge: TimeInterval = 6 * 3600) async -> [AddonUpdate] {
+        guard Date().timeIntervalSince(lastRefresh) >= maxAge else { return [] }
+        return await refreshAddons()
+    }
+
+    public func recentUpdates() -> [URL: AddonUpdate] { updates }
 
     /// Accepts https://, stremio:// or a bare host path; appends /manifest.json when missing.
     public func addAddon(from text: String) async throws {
@@ -126,6 +185,7 @@ public actor QrmziClient {
         saved.removeAll { $0.url == manifestURL }
         clients[manifestURL] = nil
         byManifestID[manifestURL.absoluteString] = nil
+        updates[manifestURL] = nil
         persist()
     }
 

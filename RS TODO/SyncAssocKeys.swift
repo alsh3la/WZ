@@ -27,6 +27,8 @@ import ObjectiveC
 
 private enum SyncAssocKeys {
     static var overrides  = "syncLocalOverrides_v1"
+    /// UserDefaults key for the Auto Sync switch (absent = ON by default).
+    static let autoSync   = "RSCod.autoSyncEnabled"
 }
 
 // MARK: – LocalOverride value
@@ -70,6 +72,24 @@ extension RSCodViewController {
 
     private var syncListName: String { "📋 TASK Sync" }
 
+    /// Auto Sync: when ON the app searches for the Mac and connects by itself.
+    /// Defaults to ON until the user turns it off in the sync (wifi) popup.
+    var isAutoSyncEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: SyncAssocKeys.autoSync) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: SyncAssocKeys.autoSync) }
+    }
+
+    private func setAutoSync(_ on: Bool) {
+        isAutoSyncEnabled = on
+        if on {
+            syncClient.start()
+            showToast("Auto Sync on")
+        } else {
+            syncClient.stop()          // drops the connection + stops the Mac search
+            showToast("Auto Sync off")
+        }
+    }
+
     // ----------------------------------------------------------------
     // MARK: Entry point
     // ----------------------------------------------------------------
@@ -88,7 +108,7 @@ extension RSCodViewController {
         var items = navigationItem.rightBarButtonItems ?? []
         items.append(syncBarButton)
         navigationItem.rightBarButtonItems = items
-        syncClient.start()
+        if isAutoSyncEnabled { syncClient.start() }
     }
 
     // ----------------------------------------------------------------
@@ -264,9 +284,12 @@ extension RSCodViewController {
             let f = RelativeDateTimeFormatter(); f.unitsStyle = .full
             return f.localizedString(for: d, relativeTo: Date())
         }()
+        let autoOn = isAutoSyncEnabled
+        let status = connected ? "Connected"
+                   : (autoOn ? "Searching for TASK app on your Mac…" : "Not connected")
         let alert = UIAlertController(
             title:          connected ? "⇄ Connected to TASK" : "WiFi Sync",
-            message:        "Last sync: \(dateStr)\n\nStatus: \(connected ? "Connected" : "Searching for TASK app on your Mac…")",
+            message:        "Last sync: \(dateStr)\n\nStatus: \(status)\nAuto Sync: \(autoOn ? "On" : "Off")",
             preferredStyle: .alert
         )
         if connected {
@@ -278,6 +301,16 @@ extension RSCodViewController {
                 self?.showSyncListSelector()
             })
         }
+        if !connected && !autoOn {
+            alert.addAction(UIAlertAction(title: "Connect Now", style: .default) { [weak self] _ in
+                self?.syncClient.start()
+                self?.showToast("Searching for Mac…")
+            })
+        }
+        alert.addAction(UIAlertAction(title: autoOn ? "Turn Off Auto Sync" : "Turn On Auto Sync",
+                                      style: autoOn ? .destructive : .default) { [weak self] _ in
+            self?.setAutoSync(!autoOn)
+        })
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         present(alert, animated: true)
     }

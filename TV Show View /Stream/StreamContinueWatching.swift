@@ -113,6 +113,7 @@ struct ContinueRail: View {
                         NavigationLink(value: entry.catalogItem) { ContinueCard(entry: entry) }
                             .buttonStyle(.plain)
                             .contextMenu {
+                                PosterMenuButtons(item: entry.catalogItem)
                                 Button(role: .destructive) { hub.history.remove(entry.id) } label: {
                                     Label("Remove from Continue Watching", systemImage: "xmark.circle")
                                 }
@@ -138,7 +139,7 @@ private struct ContinueCard: View {
 
         VStack(alignment: .leading, spacing: 8) {
             // PosterImage shows the first letter of the title when the URL is nil or fails to load.
-            PosterImage(url: entry.cardImage, title: entry.name)
+            PosterImage(url: hub.posters.url(for: entry.id) ?? entry.cardImage, title: entry.name)
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .overlay(alignment: .bottom) {
                     if ratio > 0 {

@@ -48,6 +48,9 @@ struct StreamingRootView: View {
         .sheet(isPresented: $showAddons) {
             AddonsManagerView().environment(hub)
         }
+        .sheet(item: $hub.posterEditing) { item in
+            PosterPickerSheet(item: item).environment(hub)
+        }
         .preferredColorScheme(.dark)
     }
 }

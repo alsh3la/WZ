@@ -44,6 +44,18 @@ private struct TMDBSeasonResponse: Decodable {
     let episodes: [E]
 }
 
+private struct TMDBPosterSearch: Decodable {
+    struct R: Decodable {
+        let id: Int
+        let title: String?
+        let name: String?
+        let poster_path: String?
+        let release_date: String?
+        let first_air_date: String?
+    }
+    let results: [R]
+}
+
 // MARK: - Store
 
 @MainActor
@@ -157,6 +169,56 @@ final class TMDBStore: ObservableObject {
             if e.notFound { seasons[sk] = [:] } else { lastError = e.message }
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: Poster search
+
+    struct PosterHit: Identifiable, Hashable {
+        let title: String
+        let year: String?
+        /// TMDB poster path ("/abc.jpg"); also the dedupe key across movie / tv results.
+        let path: String
+        var id: String { path }
+        var thumbURL: URL? { URL(string: "https://image.tmdb.org/t/p/w185" + path) }
+        var fullURL: URL? { URL(string: "https://image.tmdb.org/t/p/w500" + path) }
+    }
+
+    /// Searches movies and TV together, de-duplicated by poster; the preferred kind comes first.
+    func searchPosters(_ query: String, preferSeries: Bool) async -> (hits: [PosterHit], error: String?) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return ([], nil) }
+        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        let apiKey = self.apiKey
+        return await Task.detached(priority: .userInitiated) { () async -> (hits: [PosterHit], error: String?) in
+            async let movies = Self.searchOne("search/movie", q, apiKey: apiKey)
+            async let shows = Self.searchOne("search/tv", q, apiKey: apiKey)
+            let (m, s) = await (movies, shows)
+            var seen = Set<String>()
+            var out: [PosterHit] = []
+            for batch in (preferSeries ? [s, m] : [m, s]) {
+                for hit in batch.hits where seen.insert(hit.path).inserted { out.append(hit) }
+            }
+            return (Array(out.prefix(40)), out.isEmpty ? (m.error ?? s.error) : nil)
+        }.value
+    }
+
+    private nonisolated static func searchOne(_ path: String, _ q: String,
+                                              apiKey: String) async -> (hits: [PosterHit], error: String?) {
+        do {
+            let r = try await get(TMDBPosterSearch.self, path: path,
+                                  query: [.init(name: "query", value: q)], apiKey: apiKey)
+            let hits = r.results.compactMap { e -> PosterHit? in
+                guard let p = e.poster_path, !p.isEmpty else { return nil }
+                let date = e.release_date ?? e.first_air_date ?? ""
+                return PosterHit(title: e.title ?? e.name ?? "Untitled",
+                                 year: date.count >= 4 ? String(date.prefix(4)) : nil, path: p)
+            }
+            return (hits, nil)
+        } catch let e as TMDBError {
+            return ([], e.notFound ? nil : e.message)
+        } catch {
+            return ([], error.localizedDescription)
         }
     }
 

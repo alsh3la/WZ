@@ -7,7 +7,7 @@
 
 
 //  AddonsManagerView.swift
-//  Install add-ons by manifest link, enable / disable them, remove them.
+//  Install add-ons by manifest link, enable / disable them, remove them, refresh them.
 //
 
 import SwiftUI
@@ -18,8 +18,15 @@ final class AddonsModel {
     private(set) var addons: [AddonInfo] = []
     private(set) var isLoading = true
     private(set) var isInstalling = false
+    private(set) var isRefreshing = false
     private(set) var errorMessage: String?
+    /// Result of the last manual refresh ("All add-ons are up to date." / "2 add-ons updated.").
+    private(set) var statusMessage: String?
     private(set) var didChange = false
+    /// A refresh may have changed catalogs, so Discover should reload when this screen closes.
+    private(set) var needsCatalogReload = false
+    /// Version changes found since launch, by manifest link.
+    private(set) var updates: [URL: AddonUpdate] = [:]
     /// Set when an add-on needs configuring first: the add-on's own configure page.
     private(set) var configureURL: URL?
 
@@ -29,7 +36,24 @@ final class AddonsModel {
 
     func load() async {
         addons = await client.addons()
+        updates = await client.recentUpdates()
         isLoading = false
+    }
+
+    /// Re-fetches every add-on's manifest, then reloads the list.
+    func refresh() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        statusMessage = nil
+        defer { isRefreshing = false }
+        let found = await client.refreshAddons()
+        needsCatalogReload = true
+        await load()
+        let failed = addons.filter { !$0.isLoaded }.count
+        var parts: [String] = []
+        parts.append(found.isEmpty ? "All add-ons are up to date." : "\(found.count) add-on\(found.count == 1 ? "" : "s") updated.")
+        if failed > 0 { parts.append("\(failed) couldn't be reached.") }
+        statusMessage = parts.joined(separator: " ")
     }
 
     func install(_ text: String) async -> Bool {
@@ -92,15 +116,17 @@ struct AddonsManagerView: View {
                     }
                 }
             }
+            refreshSection
             installedSection
         }
         .task { await model.load() }
+        .refreshable { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .streamAddonsImported)) { _ in
             Task { await model.load() }
         }
         .onDisappear {
+            if model.didChange || model.needsCatalogReload { hub.catalogVersion += 1 }
             if model.didChange {
-                hub.catalogVersion += 1
                 NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
             }
         }
@@ -138,6 +164,23 @@ struct AddonsManagerView: View {
                 trailing: model.isInstalling ? AnyView(ProgressView().tint(.white)) : nil
             ) {
                 Task { if await model.install(urlText) { urlText = "" } }
+            }
+        }
+    }
+
+    @ViewBuilder private var refreshSection: some View {
+        if !model.isLoading, !model.addons.isEmpty {
+            BSSection(
+                title: "Updates",
+                footer: model.statusMessage ?? "Add-ons also refresh by themselves when you return to the app after 6 hours. Pull down to refresh."
+            ) {
+                BSActionRow(
+                    title: model.isRefreshing ? "Refreshing…" : "Refresh Add-ons",
+                    isDisabled: model.isRefreshing,
+                    trailing: model.isRefreshing ? AnyView(ProgressView().tint(.white)) : nil
+                ) {
+                    Task { await model.refresh() }
+                }
             }
         }
     }
@@ -188,7 +231,8 @@ struct AddonsManagerView: View {
     private func subtitle(_ addon: AddonInfo) -> String {
         guard addon.isLoaded else { return "Couldn't load. Check the link or your connection." }
         var bits: [String] = []
-        if let v = addon.version { bits.append("v\(v)") }
+        if let u = model.updates[addon.manifestURL] { bits.append("Updated \(u.text)") }
+        else if let v = addon.version { bits.append("v\(v)") }
         if !addon.types.isEmpty { bits.append(addon.types.joined(separator: ", ")) }
         if let d = addon.description, !d.isEmpty { bits.append(d) }
         return bits.joined(separator: " · ")

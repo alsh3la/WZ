@@ -32,7 +32,7 @@ struct RSCodView: View {
 
     var body: some View {
         RSCodHost(bottomInset: bottomInset)
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.container, edges: [.top, .bottom]) // top too: gradient runs under the status bar (no black strip)
             .background(Color.black.ignoresSafeArea())
     }
 }
