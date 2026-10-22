@@ -2,24 +2,25 @@
 //  LyricsCorrectorHostView.swift
 //  Wz
 //
-//  Created by rs on 25/07/2026.
-//
-
-
-//
-//  LyricsCorrectorHostView.swift
-//  Wz
-//
 //  Hosts the Lyrics Timestamp Corrector flow (Upload -> Player)
 //  so it can be dropped into the "Menu" tab of MainAppView.
 //
-//  A small pill button (styled like the AR/EN language toggle) lets you
-//  jump into the UIKit-based LRCEditorViewController ("Pro Editor
+//  Built on the app's design system: AppHeaderTheme eyebrow + heavy rounded
+//  title, Menu tokens, Accent Theme and the shared screen background.
+//  A pill jumps into the UIKit-based LRCEditorViewController ("Pro Editor
 //  Workspace"); a nav-bar button on that screen brings you back.
+//
+//  NEW: "Transcribe" pill (iOS 26+) -> pick an MP3, run SpeechAnalyzer,
+//  and load the timed result straight into the Player.
 //
 
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private func tr(_ lang: AppLanguage, _ en: String, _ ar: String) -> String {
+    lang == .ar ? ar : en
+}
 
 struct LyricsCorrectorHostView: View {
     @StateObject private var audioManager = AudioManager()
@@ -27,6 +28,14 @@ struct LyricsCorrectorHostView: View {
     @State private var songTitle: String = ""
     @State private var artistName: String = ""
     @State private var showPlayer: Bool = false
+    @State private var showTranscribe: Bool = false
+    /// Bumped whenever lyrics are replaced from outside PlayerView so it rebuilds its capture state.
+    @State private var reloadToken = UUID()
+
+    @Environment(\.menuTokens) private var tokens
+    @ObservedObject private var settingsStore = AppSettingsStore.shared
+    /// Re-renders live when the Accent Theme changes.
+    @ObservedObject private var themeManager = AccentThemeManager.shared
 
     /// Which top-level workspace is currently visible. Backed by the shared
     /// `AppWorkspace` switcher defined in Theme.swift.
@@ -50,16 +59,18 @@ struct LyricsCorrectorHostView: View {
         )
     }
 
+    private var theme: AccentTheme { themeManager.current }
+    private var language: AppLanguage { languageBinding.wrappedValue }
+
     var body: some View {
         Group {
             switch activeWorkspace.wrappedValue {
             case .corrector:
-                correctorFlow
-                    .overlay(alignment: .topLeading) {
-                        workspaceToggleButton
-                            .padding(.leading, 20)
-                            .padding(.top, 8)
-                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    correctorFlow
+                }
+                .menuScreenBackground(image: settingsStore.backgroundImage)
             case .proEditor:
                 LRCEditorRepresentable {
                     activeWorkspace.wrappedValue = .corrector
@@ -67,28 +78,106 @@ struct LyricsCorrectorHostView: View {
                 .ignoresSafeArea(edges: .bottom)
             }
         }
-        .environment(\.layoutDirection, languageBinding.wrappedValue.layoutDirection)
+        .environment(\.layoutDirection, language.layoutDirection)
         .preferredColorScheme(.dark)
-    }
-
-    /// Pill button that jumps into the Pro Editor, styled to match the
-    /// existing AR/EN language toggle pill.
-    private var workspaceToggleButton: some View {
-        Button {
-            activeWorkspace.wrappedValue = .proEditor
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.left.slash.chevron.right")
-                Text(AppWorkspace.proEditor.label)
+        .sheet(isPresented: $showTranscribe) {
+            TranscribeSheet(
+                language: language,
+                initialURL: audioManager.loadedURL
+            ) { url, lines in
+                applyTranscription(url: url, lines: lines)
             }
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(Theme.textBright)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Theme.cardBg, in: Capsule())
-            .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+            .environment(\.layoutDirection, language.layoutDirection)
         }
     }
+
+    // MARK: Header
+
+    private var eyebrowText: String {
+        if showPlayer, !artistName.isEmpty { return artistName.uppercased() }
+        return L.t("eyebrow_corrector", language)
+    }
+
+    private var titleText: String {
+        showPlayer ? songTitle : L.t("upload_title", language)
+    }
+
+    /// Eyebrow + heavy rounded title (same as Menu / Settings) with the pills above it.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                workspaceToggleButton
+                if #available(iOS 26.0, *) {
+                    transcribeButton
+                }
+                Spacer(minLength: 0)
+                languageToggleButton
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                AppHeaderTheme.eyebrowText(eyebrowText)
+                    .lineLimit(1)
+                Text(titleText)
+                    .font(AppHeaderTheme.largeTitleFont)
+                    .foregroundColor(tokens.colors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+        }
+        .padding(.horizontal, tokens.spacing.horizontalPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private func pill(icon: String, title: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(theme.soft)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundColor(tokens.colors.textPrimary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(tokens.colors.groupBackground))
+        .overlay(Capsule().stroke(tokens.colors.divider, lineWidth: 1))
+    }
+
+    /// Jumps into the Pro Editor.
+    private var workspaceToggleButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            activeWorkspace.wrappedValue = .proEditor
+        } label: {
+            pill(icon: "chevron.left.slash.chevron.right", title: AppWorkspace.proEditor.label)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Opens the auto-transcribe sheet (SpeechAnalyzer).
+    private var transcribeButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showTranscribe = true
+        } label: {
+            pill(icon: "waveform.badge.mic", title: tr(language, "Transcribe", "تفريغ"))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var languageToggleButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                languageBinding.wrappedValue = language == .ar ? .en : .ar
+            }
+        } label: {
+            pill(icon: "globe", title: language.toggleLabel)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Flow
 
     @ViewBuilder
     private var correctorFlow: some View {
@@ -101,6 +190,7 @@ struct LyricsCorrectorHostView: View {
                 showPlayer: $showPlayer,
                 language: languageBinding
             )
+            .id(reloadToken)
         } else {
             UploadView(
                 audioManager: audioManager,
@@ -110,6 +200,319 @@ struct LyricsCorrectorHostView: View {
                 showPlayer: $showPlayer,
                 language: languageBinding
             )
+        }
+    }
+
+    // MARK: Transcription
+
+    /// Loads the audio + transcribed lines into the Player.
+    private func applyTranscription(url: URL, lines: [TranscribedLine]) {
+        let sameSong = showPlayer && audioManager.loadedURL == url
+
+        audioManager.loadAudio(from: url)
+        lyrics = lines.map {
+            LyricLine(time: $0.start, text: $0.text, hasOriginalTime: true)
+        }
+        if !sameSong || songTitle.isEmpty {
+            songTitle = url.deletingPathExtension().lastPathComponent
+            artistName = ""
+        }
+        reloadToken = UUID()
+        showTranscribe = false
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation(.easeInOut(duration: 0.3)) {
+            showPlayer = true
+        }
+    }
+}
+
+// MARK: - Transcribe sheet
+
+private struct TranscribeSheet: View {
+    let language: AppLanguage
+    let initialURL: URL?
+    let onDone: (URL, [TranscribedLine]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.menuTokens) private var tokens
+    @ObservedObject private var themeManager = AccentThemeManager.shared
+    @StateObject private var model = TranscribeModel()
+
+    @State private var url: URL?
+    @State private var localeID: String
+    @State private var showImporter = false
+    @State private var showLibrary = false
+    @State private var pickError = ""
+
+    private static let locales: [(id: String, name: String)] = [
+        ("ar-SA", "العربية"),
+        ("en-US", "English (US)"),
+        ("en-GB", "English (UK)"),
+        ("fr-FR", "Français"),
+        ("es-ES", "Español"),
+        ("de-DE", "Deutsch"),
+        ("tr-TR", "Türkçe"),
+    ]
+
+    private var theme: AccentTheme { themeManager.current }
+    private var localeName: String {
+        Self.locales.first { $0.id == localeID }?.name ?? localeID
+    }
+
+    init(language: AppLanguage, initialURL: URL?, onDone: @escaping (URL, [TranscribedLine]) -> Void) {
+        self.language = language
+        self.initialURL = initialURL
+        self.onDone = onDone
+        _url = State(initialValue: initialURL)
+        _localeID = State(initialValue: language == .ar ? "ar-SA" : "en-US")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
+                    Text(tr(language,
+                            "Pick a song. On-device speech recognition writes the lyrics and timestamps for you.",
+                            "اختر أغنية، والتعرف الصوتي على الجهاز يكتب الكلمات مع التوقيت"))
+                        .font(tokens.typography.subtitle)
+                        .foregroundColor(tokens.colors.textSecondary)
+                        .padding(.horizontal, 4)
+
+                    fileSection
+                    languageSection
+                    runButton
+                    statusView
+                }
+                .padding(.horizontal, tokens.spacing.horizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 32)
+            }
+            .scrollIndicators(.hidden)
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle(tr(language, "Transcribe", "تفريغ"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(L.t("cancel", language)) {
+                        model.cancel()
+                        dismiss()
+                    }
+                    .foregroundColor(theme.accent)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(theme.accent)
+        .interactiveDismissDisabled(model.running)
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [UTType.audio],
+            allowsMultipleSelection: false
+        ) { result in
+            handleImport(result)
+        }
+        .sheet(isPresented: $showLibrary) {
+            LibraryAudioPicker(language: language) { picked in
+                url = picked
+                pickError = ""
+            }
+        }
+    }
+
+    // MARK: Sections
+
+    private var fileSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L.t("section_file", language)).menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                Button { showImporter = true } label: {
+                    HStack(spacing: 12) {
+                        iconTile(url == nil ? "doc.badge.plus" : "music.note")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(url?.lastPathComponent ?? L.t("no_file_chosen", language))
+                                .font(tokens.typography.title)
+                                .foregroundColor(url == nil ? tokens.colors.textSecondary : tokens.colors.textPrimary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Text(L.t("choose_file", language))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(theme.accent))
+                    }
+                    .padding(tokens.spacing.cardPadding)
+                }
+                .buttonStyle(PressableRowStyle())
+                .disabled(model.running)
+
+                tokens.colors.divider.frame(height: 0.5)
+
+                Button { showLibrary = true } label: {
+                    HStack(spacing: 12) {
+                        iconTile("internaldrive")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("internal_storage", language))
+                                .font(tokens.typography.title)
+                                .foregroundColor(tokens.colors.textPrimary)
+                                .lineLimit(1)
+                            Text(L.t("internal_storage_sub", language))
+                                .font(tokens.typography.subtitle)
+                                .foregroundColor(tokens.colors.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(tokens.colors.textSecondary)
+                    }
+                    .padding(tokens.spacing.cardPadding)
+                }
+                .buttonStyle(PressableRowStyle())
+                .disabled(model.running)
+            }
+        }
+    }
+
+    private var languageSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(tr(language, "Song language", "لغة الأغنية")).menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                Menu {
+                    ForEach(Self.locales, id: \.id) { loc in
+                        Button(loc.name) { localeID = loc.id }
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        iconTile("globe")
+                        Text(localeName)
+                            .font(tokens.typography.title)
+                            .foregroundColor(tokens.colors.textPrimary)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(tokens.colors.textSecondary)
+                    }
+                    .padding(tokens.spacing.cardPadding)
+                    .contentShape(Rectangle())
+                }
+                .disabled(model.running)
+            }
+        }
+    }
+
+    private var runButton: some View {
+        Button {
+            guard let src = url else {
+                pickError = L.t("error_choose_mp3", language)
+                return
+            }
+            pickError = ""
+            model.start(url: src, localeID: localeID) { lines in
+                onDone(src, lines)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if model.running { ProgressView().tint(.white) }
+                Text(model.running
+                     ? tr(language, "Transcribing…", "جارٍ التفريغ…")
+                     : tr(language, "Transcribe & Load", "تفريغ وتحميل"))
+            }
+            .font(.system(size: 16, weight: .bold, design: .rounded))
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LinearGradient(colors: [theme.fab, theme.accent],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            )
+            .shadow(color: theme.accent.opacity(0.35), radius: 14, y: 6)
+        }
+        .buttonStyle(PressStyle())
+        .disabled(model.running)
+        .opacity(model.running ? 0.7 : 1)
+    }
+
+    @ViewBuilder
+    private var statusView: some View {
+        if let stage = model.stage {
+            Text(stageText(stage))
+                .font(tokens.typography.subtitle.weight(.semibold))
+                .foregroundColor(theme.soft)
+                .padding(.horizontal, 4)
+        }
+        if !pickError.isEmpty {
+            Text(pickError)
+                .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.destructive)
+                .padding(.horizontal, 4)
+        }
+        if let err = model.error {
+            Text(errorText(err))
+                .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.destructive)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: Helpers
+
+    private func stageText(_ stage: TranscribeStage) -> String {
+        switch stage {
+        case .preparing:
+            return tr(language, "Preparing…", "جارٍ التحضير…")
+        case .downloadingModel:
+            return tr(language, "Downloading speech model…", "جارٍ تنزيل نموذج الصوت…")
+        case .analyzing(let n):
+            return n == 0
+                ? tr(language, "Analyzing audio…", "جارٍ تحليل الصوت…")
+                : tr(language, "Analyzing audio… \(n) words", "جارٍ تحليل الصوت… \(n) كلمة")
+        }
+    }
+
+    private func errorText(_ error: Error) -> String {
+        if let e = error as? TranscribeError {
+            switch e {
+            case .unsupportedLocale:
+                return tr(language, "This language isn't supported on-device", "هذه اللغة غير مدعومة على الجهاز")
+            case .unavailable:
+                return tr(language, "Requires iOS 26 or later", "يتطلب iOS 26 أو أحدث")
+            case .empty:
+                return tr(language, "No speech was recognised", "لم يتم التعرف على أي كلام")
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private func iconTile(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundColor(theme.soft)
+            .frame(width: 40, height: 40)
+            .background(theme.tile, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let picked = urls.first else { return }
+            let scoped = picked.startAccessingSecurityScopedResource()
+            defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent(picked.lastPathComponent)
+            try? FileManager.default.removeItem(at: dest)
+            do {
+                try FileManager.default.copyItem(at: picked, to: dest)
+                url = dest
+                pickError = ""
+            } catch {
+                pickError = L.t("error_copy_failed", language) + error.localizedDescription
+            }
+        case .failure(let error):
+            pickError = error.localizedDescription
         }
     }
 }

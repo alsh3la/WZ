@@ -45,6 +45,7 @@ final class StreamingHub {
     private init() {
         PlaybackEngine.configureAudioSession()
         engine = PlaybackEngine(client: QrmziClient.shared)
+        PluginHost.tmdbKeyProvider = { TMDBStore.shared.apiKey }
 
         // Re-check add-on manifests whenever the app comes back to the foreground
         // (the client only does it if the last refresh is over 6 hours old).

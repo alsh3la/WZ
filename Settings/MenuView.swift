@@ -47,10 +47,18 @@ private struct TwitterSearchView: UIViewControllerRepresentable {
 // MARK: - VideoManagerView
 
 private struct VideoManagerView: UIViewControllerRepresentable {
+    /// MainTab's measured tab bar height. A SwiftUI safeAreaInset doesn't reach UIKit
+    /// here, so it's handed straight to the controller (selection bar + scroll insets).
+    var bottomInset: CGFloat = 0
+
     func makeUIViewController(context: Context) -> UINavigationController {
-        UINavigationController(rootViewController: VideoViewController())
+        let vc = VideoViewController()
+        vc.bottomInset = bottomInset
+        return UINavigationController(rootViewController: vc)
     }
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+    func updateUIViewController(_ nav: UINavigationController, context: Context) {
+        (nav.viewControllers.first as? VideoViewController)?.bottomInset = bottomInset
+    }
 }
 
 // MARK: - SubDLTesterView
@@ -758,10 +766,7 @@ struct MenuView: View {
                 .enableSwipeBack()
 
         case .tineyeSearch:
-            ReverseImageSearchView()
-                .safeAreaInset(edge: .bottom) {
-                    Color.clear.frame(height: bottomInset)
-                }
+            ReverseImageSearchView(bottomInset: bottomInset)
                 .toolbar(.hidden, for: .navigationBar)
                 .enableSwipeBack()
 
@@ -800,9 +805,8 @@ struct MenuView: View {
                 }
 
         case .videoManager:
-            VideoManagerView()
+            VideoManagerView(bottomInset: bottomInset)
                 .ignoresSafeArea()
-                .safeAreaInset(edge: .bottom) { Color.clear.frame(height: bottomInset) }
                 .toolbar(.hidden, for: .navigationBar)
                 .enableSwipeBack()
 

@@ -1,7 +1,7 @@
 //
 //  StreamDriveSync.swift
 //  Drive sync payloads for the streaming add-ons and stream Continue Watching
-//  (which also carries the Private Library favorites, collections and custom posters).
+//  (which also carries the Private Library favorites, collections, custom posters, season layouts, thumbnail IMDb pins and OMDB sources).
 //  Wired into DriveSyncTarget (.streamAddons / .streamContinue) in DriveSyncTarget.swift.
 //
 
@@ -25,6 +25,14 @@ struct StreamContinueBundle: Codable {
     var collections: [LibraryCollection]?
     /// Custom posters; optional so files uploaded before it existed still load.
     var posters: [PosterOverrideEntry]?
+    /// Season layouts (e.g. 29, 31); optional so files uploaded before it existed still load.
+    var seasonLayouts: [SeasonLayoutEntry]?
+    /// Thumbnail IMDb ID pins (Thumbnails → From IMDb ID…); optional so older files still load.
+    var thumbnailSources: [TMDBOverrideEntry]?
+    /// Manual OMDB sources (Edit Source → IMDb ID); optional so older files still load.
+    var infoSources: [OMDBOverrideEntry]?
+    /// Plugins (Add-ons → Plugins); optional so older files still load.
+    var plugins: [PluginLink]?
 }
 
 @MainActor
@@ -34,14 +42,20 @@ enum StreamDriveSync {
 
     static func exportContinue() throws -> Data {
         let hub = StreamingHub.shared
+        let plugins = UserDefaults.standard.data(forKey: QrmziClient.pluginKey)
+            .flatMap { try? JSONDecoder().decode([PluginLink].self, from: $0) } ?? []
         let bundle = StreamContinueBundle(
             entries: hub.history.entries,
             progress: hub.engine.progress.snapshot(),
             favorites: hub.favorites.snapshot(),
             collections: hub.collections.snapshot(),
-            posters: hub.posters.snapshot()
+            posters: hub.posters.snapshot(),
+            seasonLayouts: SeasonLayoutStore.shared.snapshot(),
+            thumbnailSources: TMDBStore.shared.snapshotOverrides(),
+            infoSources: OMDBStore.shared.snapshotOverrides(),
+            plugins: plugins
         )
-        guard !bundle.entries.isEmpty || !bundle.progress.isEmpty || !(bundle.favorites ?? []).isEmpty || !(bundle.collections ?? []).isEmpty || !(bundle.posters ?? []).isEmpty else {
+        guard !bundle.entries.isEmpty || !bundle.progress.isEmpty || !(bundle.favorites ?? []).isEmpty || !(bundle.collections ?? []).isEmpty || !(bundle.posters ?? []).isEmpty || !(bundle.seasonLayouts ?? []).isEmpty || !(bundle.thumbnailSources ?? []).isEmpty || !(bundle.infoSources ?? []).isEmpty || !plugins.isEmpty else {
             throw DriveSyncError.nothingToUpload(DriveSyncTarget.streamContinue.title)
         }
         return try JSONEncoder().encode(bundle)
@@ -55,6 +69,16 @@ enum StreamDriveSync {
         if let favorites = bundle.favorites { hub.favorites.merge(favorites) }
         if let collections = bundle.collections { hub.collections.merge(collections) }
         if let posters = bundle.posters { hub.posters.merge(posters) }
+        if let layouts = bundle.seasonLayouts { SeasonLayoutStore.shared.merge(layouts) }
+        if let sources = bundle.thumbnailSources { TMDBStore.shared.mergeOverrides(sources) }
+        if let sources = bundle.infoSources { OMDBStore.shared.mergeOverrides(sources) }
+        if let plugins = bundle.plugins, !plugins.isEmpty {
+            Task {
+                if await QrmziClient.shared.mergePlugins(plugins) > 0 {
+                    NotificationCenter.default.post(name: .streamAddonsImported, object: nil)   // open Add-ons screen reloads
+                }
+            }
+        }
         hub.didSync(addons: false)
     }
 

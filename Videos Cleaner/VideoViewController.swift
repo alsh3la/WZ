@@ -113,35 +113,64 @@ private extension UIFont {
     }
 }
 
+// MARK: - UIFont+Rounded
+
+extension UIFont {
+    /// Rounded system font — the app's "Display Titles / Item Titles" face.
+    static func appRounded(size: CGFloat, weight: UIFont.Weight) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        guard let d = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return UIFont(descriptor: d, size: size)
+    }
+}
+
 // MARK: - Palette
 
+/// UIKit bridge to the app's SwiftUI design system: AppHeaderTheme (background),
+/// AccentTheme (accent / gradient — follows the theme picked in Settings) and
+/// MenuDesignTokens (text, divider, destructive, badge colors).
 enum Palette {
-    // "Pro Utility" background wash — same navy-to-black stops as AppHeaderTheme.
-    static let backgroundGradient: [UIColor] = [
-        UIColor(red: 0.05, green: 0.055, blue: 0.075, alpha: 1),
-        UIColor.black
-    ]
-    static let background      = UIColor.black // flat fallback where a gradient layer isn't set up
-    // Glassmorphism card: translucent white fill over the background gradient,
-    // plus a hairline stroke for edge definition.
-    static let card            = UIColor.white.withAlphaComponent(0.045)
-    static let cardStroke      = UIColor.white.withAlphaComponent(0.09)
-    static let cardSelected    = UIColor(red: 0.36, green: 0.82, blue: 0.98, alpha: 0.16)
-    static let accent          = UIColor(red: 0.36, green: 0.82, blue: 0.98, alpha: 1) // Cyan
-    static let accentSecondary = UIColor(red: 0.62, green: 0.50, blue: 0.98, alpha: 1) // Violet
-    static let signatureGradient: [UIColor] = [accent, accentSecondary]
-    static let danger          = UIColor(red: 0.95, green: 0.35, blue: 0.35, alpha: 1)
-    static let secondaryText   = UIColor.white.withAlphaComponent(0.5)
-    static let tertiaryText    = UIColor.white.withAlphaComponent(0.32)
-    static let hairline        = UIColor.white.withAlphaComponent(0.09)
-    static let groupedHeader   = UIColor(red: 0.18, green: 0.18, blue: 0.20, alpha: 1)
-    // Icon-badge accents for stat cards — Cyan / Violet / Archive-orange,
-    // matching the theme's category accent language.
-    static let badgeTeal       = UIColor(red: 0.36, green: 0.82, blue: 0.98, alpha: 1)
-    static let badgePurple     = UIColor(red: 0.72, green: 0.50, blue: 0.98, alpha: 1)
-    static let badgeOrange     = UIColor(red: 0.98, green: 0.66, blue: 0.32, alpha: 1)
+    typealias Badge = (background: UIColor, foreground: UIColor)
 
-    /// Paints the Cyan → Violet signature gradient (top-leading to bottom-trailing)
+    private static var theme: AccentTheme { AccentThemeManager.shared.current }
+    private static let tokens = DefaultMenuTokens()
+
+    // Background — identical stops to AppHeaderTheme.backgroundGradient.
+    static var backgroundGradient: [UIColor] { AppHeaderTheme.backgroundGradient.map { UIColor($0) } }
+    static let background = UIColor.black
+    static let card = UIColor.white.withAlphaComponent(0.05)          // tokens.groupBackground
+    static let cardStroke = UIColor.white.withAlphaComponent(0.08)    // tokens.divider
+    static let hairline = UIColor.white.withAlphaComponent(0.08)
+    /// Floating capsule / popup surface (same fill as the tab bar and Watch menu).
+    static let panel = UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 0.98)
+    static let groupedHeader = UIColor(red: 0.18, green: 0.18, blue: 0.20, alpha: 1)
+
+    // Accent Theme
+    static var accent: UIColor { UIColor(theme.accent) }
+    static var accentSecondary: UIColor { UIColor(theme.fab) }
+    static var cardSelected: UIColor { accent.withAlphaComponent(0.16) }
+    static var signatureGradient: [UIColor] { [UIColor(theme.fab), UIColor(theme.accent)] }
+    static var eyebrowGradient: [UIColor] { theme.gradient.map { UIColor($0) } }
+
+    // Text / status
+    static var danger: UIColor { UIColor(tokens.colors.destructive) }
+    static var secondaryText: UIColor { UIColor(tokens.colors.textSecondary) }
+    static var tertiaryText: UIColor { UIColor(tokens.colors.textEyebrow) }
+
+    // Icon badges — tile + soft icon like the Library tiles; purple / amber from the Menu accents.
+    static var badgeAccent: Badge { (UIColor(theme.tile), UIColor(theme.soft)) }
+    static var badgePurpleSet: Badge {
+        (UIColor(tokens.colors.accents.purple.background), UIColor(tokens.colors.accents.purple.foreground))
+    }
+    static var badgeAmberSet: Badge {
+        (UIColor(tokens.colors.accents.amber.background), UIColor(tokens.colors.accents.amber.foreground))
+    }
+    // Legacy single-color names, kept so other files keep compiling.
+    static var badgeTeal: UIColor { UIColor(theme.soft) }
+    static var badgePurple: UIColor { UIColor(tokens.colors.accents.purple.foreground) }
+    static var badgeOrange: UIColor { UIColor(tokens.colors.accents.amber.foreground) }
+
+    /// Paints the accent signature gradient (top-leading to bottom-trailing)
     /// as a sublayer filling `view`'s bounds. Safe to call repeatedly from
     /// layoutSubviews — reuses the existing gradient layer if present.
     @discardableResult
@@ -195,18 +224,37 @@ final class VideoViewController: UIViewController {
     private var fetchResult: PHFetchResult<PHAsset>?
     private var sortOrder: VideoSortOrder = .dateNewest
     private var filter = VideoFilter()
-    private var viewMode: VideoViewMode = .list
+    private var viewMode: VideoViewMode =
+        VideoViewMode(rawValue: UserDefaults.standard.string(forKey: "videos.viewMode") ?? "") ?? .list
     private var isLoadingSizes = false
 
     private var isSelecting = false { didSet { selectionStateDidChange() } }
     private var selectedIdentifiers: Set<String> = [] { didSet { updateSummaryBar() } }
 
     private var dataSource: UICollectionViewDiffableDataSource<Section, VideoItem>!
-    private let imageManager = PHCachingImageManager()
-    private lazy var thumbnailSize: CGSize = {
-        let scale = UIScreen.main.scale
-        return CGSize(width: 160 * scale, height: 160 * scale)
+    private let imageManager: PHCachingImageManager = {
+        let m = PHCachingImageManager()
+        m.allowsCachingHighQualityImages = false   // thumbnails only
+        return m
     }()
+    /// id → current item. Diffable items compare by id only, so cells read the live
+    /// value (fresh size / asset) from here when they're configured or reconfigured.
+    private var itemLookup: [String: VideoItem] = [:]
+    private var thumbnailContentMode: PHImageContentMode { viewMode == .grid ? .aspectFit : .aspectFill }
+    /// One shared options object: PHCachingImageManager only serves prefetched images
+    /// to requests whose size, content mode AND options match.
+    private let thumbnailOptions: PHImageRequestOptions = {
+        let o = PHImageRequestOptions()
+        o.deliveryMode = .opportunistic
+        o.isNetworkAccessAllowed = true
+        return o
+    }()
+
+    /// Grid cells are ~190pt wide, so they get a sharper request than the 64pt list thumbnail.
+    private var thumbnailSize: CGSize {
+        let side = (viewMode == .grid ? 300 : 160) * UIScreen.main.scale
+        return CGSize(width: side, height: side)
+    }
 
     // MARK: UI
 
@@ -221,6 +269,7 @@ final class VideoViewController: UIViewController {
         return cv
     }()
 
+    private let headerView = VideoScreenHeaderView(eyebrow: "LIBRARY · VIDEOS", title: "Videos")
     private let statsHeader = VideoStatsHeaderView()
 
     private let wzemptyStateView = wzEmptyStateView()
@@ -244,6 +293,13 @@ final class VideoViewController: UIViewController {
     /// AppHeaderTheme.backgroundView(image:) and MenuScreenBackground honor
     /// elsewhere in the app. Pass it in from whoever instantiates this
     /// screen; nil falls back to the plain gradient wash.
+    /// Height of whatever the host draws over the bottom of this screen (MainAppView's
+    /// floating tab bar — pass its `tabBarHeight`, like the SwiftUI tabs get). The
+    /// selection bar and scroll insets sit above it instead of underneath.
+    var bottomInset: CGFloat = 0 {
+        didSet { if isViewLoaded { applyBottomInsets() } }
+    }
+
     var customBackgroundImage: UIImage? {
         didSet { updateBackgroundImage() }
     }
@@ -262,14 +318,17 @@ final class VideoViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Videos"
+        navigationItem.title = ""
+        navigationItem.backButtonTitle = "Videos"
         view.backgroundColor = Palette.background
         setupBackground()
         setupNavigationBar()
+        setupHeader()
         setupStatsHeader()
         setupCollectionView()
         setupEmptyState()
         setupSummaryBar()
+        applyBottomInsets(layout: false)
         configureDataSource()
         actionPopupPresenter.install()
         requestAuthorizationAndLoad()
@@ -277,6 +336,14 @@ final class VideoViewController: UIViewController {
         // new/removed/edited videos (recorded, imported, deleted elsewhere)
         // are picked up as soon as the Photos library reports them.
         PHPhotoLibrary.shared().register(self)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Pick up a new accent theme / background image changed in Settings.
+        headerView.refreshColors()
+        navigationController?.navigationBar.tintColor = Palette.accent
+        updateBackgroundImage()
     }
 
     deinit {
@@ -291,7 +358,7 @@ final class VideoViewController: UIViewController {
     /// applies on other tabs.
     private func setupBackground() {
         backgroundGradientLayer.colors = Palette.backgroundGradient.map(\.cgColor)
-        backgroundGradientLayer.locations = [0, 1]
+        backgroundGradientLayer.locations = [0, 0.5, 1]
         view.layer.insertSublayer(backgroundGradientLayer, at: 0)
 
         backgroundImageView.contentMode = .scaleAspectFill
@@ -317,8 +384,10 @@ final class VideoViewController: UIViewController {
     }
 
     private func updateBackgroundImage() {
-        backgroundImageView.image = customBackgroundImage
-        backgroundImageView.isHidden = customBackgroundImage == nil
+        // Falls back to the Settings background so this screen matches Menu / Settings.
+        let image = customBackgroundImage ?? AppSettingsStore.shared.backgroundImage
+        backgroundImageView.image = image
+        backgroundImageView.isHidden = image == nil
     }
 
     override func viewDidLayoutSubviews() {
@@ -327,18 +396,18 @@ final class VideoViewController: UIViewController {
     }
 
     private func setupNavigationBar() {
-        navigationController?.navigationBar.prefersLargeTitles = true
-        navigationItem.largeTitleDisplayMode = .always
+        // The title lives in the in-content header (eyebrow + heavy rounded title,
+        // same as Menu / Settings), so the bar stays transparent and only carries buttons.
+        navigationController?.navigationBar.prefersLargeTitles = false
+        navigationItem.largeTitleDisplayMode = .never
 
-        // "Display Titles" typography: heavy rounded, matching AppHeaderTheme.largeTitleFont.
-        let roundedHeavy = UIFont.systemFont(ofSize: 32, weight: .heavy)
-            .withDesign(.rounded) ?? .boldSystemFont(ofSize: 32)
         let appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
-        appearance.largeTitleTextAttributes = [.font: roundedHeavy, .foregroundColor: UIColor.white]
         appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
         navigationController?.navigationBar.standardAppearance = appearance
         navigationController?.navigationBar.scrollEdgeAppearance = appearance
+        navigationController?.navigationBar.compactAppearance = appearance
+        navigationController?.navigationBar.tintColor = Palette.accent
 
         sortBarButton = UIBarButtonItem(
             image: UIImage(systemName: "arrow.up.arrow.down.circle"),
@@ -361,6 +430,7 @@ final class VideoViewController: UIViewController {
     private func setupCollectionView() {
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.refreshControl = refreshControl
         // Selection state lives entirely in `selectedIdentifiers`, not in UIKit's
         // native selection tracking — every tap is deselected right after we
@@ -377,6 +447,16 @@ final class VideoViewController: UIViewController {
         ])
     }
 
+    private func setupHeader() {
+        headerView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerView)
+        NSLayoutConstraint.activate([
+            headerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            headerView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            headerView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        ])
+    }
+
     private func setupStatsHeader() {
         statsHeader.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statsHeader)
@@ -386,7 +466,7 @@ final class VideoViewController: UIViewController {
         // so it silently never appeared; this replaces that dead behavior
         // outright rather than trying to patch its reveal logic.)
         NSLayoutConstraint.activate([
-            statsHeader.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            statsHeader.topAnchor.constraint(equalTo: headerView.bottomAnchor, constant: 14),
             statsHeader.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             statsHeader.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
         ])
@@ -487,6 +567,7 @@ final class VideoViewController: UIViewController {
     }
 
     private func configureListCell(_ cell: VideoListCell, item: VideoItem) {
+        let item = itemLookup[item.asset.localIdentifier] ?? item
         cell.configure(with: item.asset, fileSize: item.fileSize, viewMode: .list)
         cell.setSelectingMode(isSelecting)
         cell.setSelected(selectedIdentifiers.contains(item.asset.localIdentifier), animated: false)
@@ -494,6 +575,7 @@ final class VideoViewController: UIViewController {
     }
 
     private func configureGridCell(_ cell: VideoGridCell, item: VideoItem) {
+        let item = itemLookup[item.asset.localIdentifier] ?? item
         cell.configure(with: item.asset, fileSize: item.fileSize)
         cell.setSelectingMode(isSelecting)
         cell.setSelected(selectedIdentifiers.contains(item.asset.localIdentifier), animated: false)
@@ -513,15 +595,13 @@ final class VideoViewController: UIViewController {
             imageManager.cancelImageRequest(inFlight)
         }
 
-        let opts = PHImageRequestOptions()
-        opts.deliveryMode = .opportunistic
-        opts.isNetworkAccessAllowed = true
+        let opts = thumbnailOptions
         // Grid cells show the full video frame letterboxed (aspectFit) rather
         // than cropped to fill the square (aspectFill) — cropping to fill was
         // what made every grid thumbnail look zoomed in on a slice of the
         // frame instead of the whole shot. The list row's small thumbnail is
         // unaffected and keeps its aspectFill crop.
-        let contentMode: PHImageContentMode = (cell is VideoGridCell) ? .aspectFit : .aspectFill
+        let contentMode = thumbnailContentMode
         let requestID = imageManager.requestImage(
             for: item.asset, targetSize: thumbnailSize,
             contentMode: contentMode, options: opts
@@ -544,10 +624,15 @@ final class VideoViewController: UIViewController {
 
     // MARK: Snapshot
 
-    private func applySnapshot(animated: Bool = true) {
+    private func applySnapshot(animated: Bool = true, reconfigure: Set<String> = []) {
         var snapshot = NSDiffableDataSourceSnapshot<Section, VideoItem>()
         snapshot.appendSections([.all])
         snapshot.appendItems(filteredItems, toSection: .all)
+        // Items compare by id, so a changed size / asset would otherwise leave the
+        // visible cell (and its skeleton) untouched.
+        if !reconfigure.isEmpty {
+            snapshot.reconfigureItems(filteredItems.filter { reconfigure.contains($0.asset.localIdentifier) })
+        }
         dataSource.apply(snapshot, animatingDifferences: animated)
         updateEmptyState()
         updateStorageStats()
@@ -649,25 +734,33 @@ final class VideoViewController: UIViewController {
             }
             DispatchQueue.main.async {
                 self.isLoadingSizes = false
+                var touched = Set<String>()
+                // Only items that were part of this pass may become "unknown"; ones
+                // inserted mid-resolve are still waiting for their own pass.
+                let attempted = Set(itemsSnapshot.filter { $0.fileSize == 0 }.map { $0.asset.localIdentifier })
                 for i in self.allItems.indices {
                     let id = self.allItems[i].asset.localIdentifier
                     if let s = resolved[id] {
                         self.allItems[i].fileSize = s
-                    } else if self.allItems[i].fileSize == 0 {
+                        touched.insert(id)
+                    } else if self.allItems[i].fileSize == 0, attempted.contains(id) {
                         // No resource reported a size at all (e.g. an iCloud
                         // asset not yet downloaded locally) — stop claiming
                         // we're still calculating it.
                         self.allItems[i].fileSize = -1
+                        touched.insert(id)
                     }
                 }
-                self.rebuildFiltered()
+                self.rebuildFiltered(reconfigure: touched)
+                self.resolveFileSizes()   // picks up anything inserted while this pass ran
             }
         }
     }
 
     // MARK: Filter + Sort + Search Pipeline
 
-    private func rebuildFiltered(animated: Bool = false) {
+    private func rebuildFiltered(animated: Bool = false, reconfigure: Set<String> = []) {
+        itemLookup = Dictionary(allItems.map { ($0.asset.localIdentifier, $0) }, uniquingKeysWith: { $1 })
         var items = allItems
         // Filter
         items = items.filter { filter.matches($0) }
@@ -683,7 +776,7 @@ final class VideoViewController: UIViewController {
         case .durationShortest: items.sort { $0.duration < $1.duration }
         }
         filteredItems = items
-        applySnapshot(animated: animated)
+        applySnapshot(animated: animated, reconfigure: reconfigure)
     }
 
     private func applySort(_ order: VideoSortOrder) {
@@ -716,6 +809,8 @@ final class VideoViewController: UIViewController {
 
     @objc private func toggleViewMode() {
         viewMode = viewMode == .list ? .grid : .list
+        UserDefaults.standard.set(viewMode.rawValue, forKey: "videos.viewMode")
+        imageManager.stopCachingImagesForAllAssets()   // cached size / content mode no longer match
         viewModeBarButton.image = UIImage(systemName: viewMode.icon)
         collectionView.collectionViewLayout.invalidateLayout()
 
@@ -782,7 +877,7 @@ final class VideoViewController: UIViewController {
             navigationItem.setRightBarButtonItems(
                 [selectBarButton, sortBarButton, viewModeBarButton, filterBarButton], animated: true)
         }
-        summaryBarBottomConstraint.constant = isSelecting ? SummaryBarLayout.visibleOffset : SummaryBarLayout.hiddenOffset
+        applyBottomInsets(layout: false)
         if isSelecting { summaryBar.isHidden = false }
         UIView.animate(withDuration: 0.28, delay: 0,
                        usingSpringWithDamping: 0.9, initialSpringVelocity: 0.4,
@@ -792,10 +887,22 @@ final class VideoViewController: UIViewController {
         } completion: { _ in
             if !self.isSelecting { self.summaryBar.isHidden = true }
         }
-        collectionView.contentInset.bottom = isSelecting ? SummaryBarLayout.contentInsetWhileSelecting : 100
+        applyBottomInsets(layout: false)
         for cell in collectionView.visibleCells {
             (cell as? SelectableVideoCell)?.setSelectingMode(isSelecting)
         }
+    }
+
+    /// Positions the selection bar and collection insets relative to `bottomInset`.
+    private func applyBottomInsets(layout: Bool = true) {
+        summaryBarBottomConstraint.constant = isSelecting
+            ? SummaryBarLayout.visibleOffset - bottomInset
+            : SummaryBarLayout.hiddenOffset
+        let rest = bottomInset > 0 ? bottomInset + 16 : 100
+        collectionView.contentInset.bottom = isSelecting
+            ? bottomInset + SummaryBarLayout.contentInsetWhileSelecting
+            : rest
+        if layout { view.layoutIfNeeded() }
     }
 
     private func toggleSelectAll() {
@@ -983,8 +1090,74 @@ extension VideoViewController: PHPhotoLibraryChangeObserver {
             guard let self, let fetchResult = self.fetchResult,
                   let details = changeInstance.changeDetails(for: fetchResult) else { return }
             self.fetchResult = details.fetchResultAfterChanges
-            self.loadVideos()
+            self.applyLibraryChanges(details)
         }
+    }
+}
+
+// MARK: - Incremental library updates
+
+extension VideoViewController {
+    /// Applies only what Photos reports as removed / inserted / changed instead of
+    /// refetching and rebuilding every item. Known sizes are kept; only new or
+    /// re-encoded assets are re-measured. Falls back to a full reload when Photos
+    /// can't describe the change incrementally.
+    fileprivate func applyLibraryChanges(_ details: PHFetchResultChangeDetails<PHAsset>) {
+        guard details.hasIncrementalChanges else { loadVideos(); return }
+
+        let removedIDs = Set(details.removedObjects.map(\.localIdentifier))
+        let inserted = details.insertedObjects
+        let changed = details.changedObjects
+        guard !removedIDs.isEmpty || !inserted.isEmpty || !changed.isEmpty else { return }
+
+        var touched = Set<String>()
+
+        if !removedIDs.isEmpty {
+            allItems.removeAll { removedIDs.contains($0.asset.localIdentifier) }
+            selectedIdentifiers.subtract(removedIDs)
+        }
+
+        var indexByID = Dictionary(allItems.enumerated().map { ($1.asset.localIdentifier, $0) },
+                                   uniquingKeysWith: { $1 })
+
+        for asset in changed {
+            guard let i = indexByID[asset.localIdentifier] else { continue }
+            let old = allItems[i].asset
+            // Metadata-only edits (favorite, caption) keep the measured size;
+            // a different duration / resolution means the file was re-encoded.
+            let sameFile = old.duration == asset.duration
+                && old.pixelWidth == asset.pixelWidth
+                && old.pixelHeight == asset.pixelHeight
+            allItems[i] = VideoItem(asset: asset, fileSize: sameFile ? allItems[i].fileSize : 0)
+            touched.insert(asset.localIdentifier)
+        }
+
+        for asset in inserted where indexByID[asset.localIdentifier] == nil {
+            allItems.append(VideoItem(asset: asset, fileSize: 0))
+            indexByID[asset.localIdentifier] = allItems.count - 1
+        }
+
+        rebuildFiltered(animated: true, reconfigure: touched)
+        updateSummaryBar()
+        resolveFileSizes()
+    }
+}
+
+// MARK: - Prefetching
+
+extension VideoViewController: UICollectionViewDataSourcePrefetching {
+    func collectionView(_ cv: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let assets = indexPaths.compactMap { dataSource.itemIdentifier(for: $0)?.asset }
+        guard !assets.isEmpty else { return }
+        imageManager.startCachingImages(for: assets, targetSize: thumbnailSize,
+                                        contentMode: thumbnailContentMode, options: thumbnailOptions)
+    }
+
+    func collectionView(_ cv: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        let assets = indexPaths.compactMap { dataSource.itemIdentifier(for: $0)?.asset }
+        guard !assets.isEmpty else { return }
+        imageManager.stopCachingImages(for: assets, targetSize: thumbnailSize,
+                                       contentMode: thumbnailContentMode, options: thumbnailOptions)
     }
 }
 
@@ -1009,6 +1182,14 @@ extension VideoViewController: UICollectionViewDelegate {
         // which is why selection sometimes silently failed or toggled backwards.
         // Every tap now always arrives here, so behavior is consistent.
         cv.deselectItem(at: indexPath, animated: false)
+    }
+
+    func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if let c = cell as? VideoListCell, let id = c.thumbnailRequestID {
+            imageManager.cancelImageRequest(id); c.thumbnailRequestID = nil
+        } else if let c = cell as? VideoGridCell, let id = c.thumbnailRequestID {
+            imageManager.cancelImageRequest(id); c.thumbnailRequestID = nil
+        }
     }
 
     private func toggleSelection(at indexPath: IndexPath, item: VideoItem, in cv: UICollectionView) {
@@ -1047,6 +1228,8 @@ extension VideoViewController: UICollectionViewDelegate {
         let totalSeconds = Int(asset.duration.rounded())
         let duration = String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 
+        let snapshot = cell.snapshotView(afterScreenUpdates: false)
+
         let popup = VideoActionPopupController(
             thumbnail: thumbnail,
             title: resolution,
@@ -1055,6 +1238,12 @@ extension VideoViewController: UICollectionViewDelegate {
                 VideoAction(title: "Play", systemImage: "play.circle") { [weak self] in
                     self?.presentVideoPreview(for: asset)
                 },
+                VideoAction(title: "Select", systemImage: "checkmark.circle") { [weak self] in
+                    guard let self else { return }
+                    self.isSelecting = true
+                    self.selectedIdentifiers.insert(asset.localIdentifier)
+                    self.refreshSelectionBadges()
+                },
                 VideoAction(title: "Share", systemImage: "square.and.arrow.up") { [weak self] in
                     self?.shareSingle(asset: asset)
                 },
@@ -1062,7 +1251,8 @@ extension VideoViewController: UICollectionViewDelegate {
                     self?.performDelete(identifiers: [asset.localIdentifier])
                 }
             ],
-            anchorFrame: anchorFrame
+            anchorFrame: anchorFrame,
+            anchorSnapshot: snapshot
         )
         present(popup, animated: false)
     }
@@ -1107,11 +1297,12 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
     private let subtitleLabel = UILabel()
     private let checkmarkBadge = UIImageView()
     private var thumbnailLeadingConstraint: NSLayoutConstraint!
+    private let sizeShimmer = VideoShimmerView()
+    private let thumbShimmer = VideoShimmerView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        contentView.translatesAutoresizingMaskIntoConstraints = false
 
         // Glassmorphism card: translucent fill + hairline stroke, 18pt radius
         // (radiusM) per the Pro Utility "Medium Cards/Rows" spec.
@@ -1155,6 +1346,7 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
         checkmarkBadge.tintColor = Palette.accent
         checkmarkBadge.backgroundColor = Palette.background
         checkmarkBadge.layer.cornerRadius = 11
+        checkmarkBadge.clipsToBounds = true
         checkmarkBadge.alpha = 0
         checkmarkBadge.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1164,6 +1356,8 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
         cardView.addSubview(textStack)
         cardView.addSubview(checkmarkBadge)
 
+        thumbnailView.insertSubview(thumbShimmer, at: 0)
+        cardView.addSubview(sizeShimmer)
         thumbnailLeadingConstraint = thumbnailView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 14)
 
         NSLayoutConstraint.activate([
@@ -1191,6 +1385,17 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
             checkmarkBadge.widthAnchor.constraint(equalToConstant: 22),
             checkmarkBadge.heightAnchor.constraint(equalToConstant: 22)
         ])
+        NSLayoutConstraint.activate([
+            thumbShimmer.topAnchor.constraint(equalTo: thumbnailView.topAnchor),
+            thumbShimmer.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor),
+            thumbShimmer.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor),
+            thumbShimmer.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor),
+
+            sizeShimmer.leadingAnchor.constraint(equalTo: subtitleLabel.leadingAnchor),
+            sizeShimmer.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
+            sizeShimmer.widthAnchor.constraint(equalToConstant: 84),
+            sizeShimmer.heightAnchor.constraint(equalToConstant: 12)
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1211,12 +1416,17 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
         } else if fileSize < 0 {
             subtitleLabel.text = "Unknown size"
         } else {
-            subtitleLabel.text = "Calculating size…"
+            subtitleLabel.text = " "   // keeps the line height; the skeleton bar covers it
         }
+        sizeShimmer.setActive(fileSize == 0)
+        thumbShimmer.setActive(thumbnailView.image == nil)
         durationLabel.text = " \(VideoListCell.formattedDuration(asset.duration)) "
     }
 
-    func setThumbnail(_ image: UIImage?) { thumbnailView.image = image }
+    func setThumbnail(_ image: UIImage?) {
+        thumbnailView.image = image
+        thumbShimmer.setActive(image == nil)
+    }
     var currentThumbnail: UIImage? { thumbnailView.image }
 
     func setSelectingMode(_ selecting: Bool) {
@@ -1238,12 +1448,10 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
     private func setCardSelected(_ selected: Bool) {
         let symbol = selected ? "checkmark.circle.fill" : "circle"
         checkmarkBadge.image = UIImage(systemName: symbol)
-        checkmarkBadge.tintColor = selected ? .white : UIColor.white.withAlphaComponent(0.5)
-        if selected {
-            Palette.applySignatureGradient(to: checkmarkBadge, cornerRadius: checkmarkBadge.bounds.width / 2)
-        } else {
-            checkmarkBadge.layer.sublayers?.first(where: { $0 is CAGradientLayer })?.removeFromSuperlayer()
-        }
+        // (A gradient sublayer would paint *over* the symbol, so the filled look is
+        // an accent glyph on a white disc instead.)
+        checkmarkBadge.tintColor = selected ? Palette.accent : UIColor.white.withAlphaComponent(0.5)
+        checkmarkBadge.backgroundColor = selected ? .white : Palette.background
         cardView.backgroundColor = selected ? Palette.cardSelected : Palette.card
         cardView.layer.borderColor = (selected ? Palette.accent : Palette.cardStroke).cgColor
     }
@@ -1261,15 +1469,86 @@ private final class VideoListCell: UICollectionViewCell, SelectableVideoCell {
     }
 }
 
+// MARK: - VideoScreenHeaderView
+
+/// Text filled with a horizontal gradient (the app's eyebrow treatment).
+private final class GradientTextLabel: UIView {
+    private let label = UILabel()
+    private let gradient = CAGradientLayer()
+
+    var attributedText: NSAttributedString? {
+        didSet { label.attributedText = attributedText; invalidateIntrinsicContentSize() }
+    }
+    var colors: [UIColor] = [] {
+        didSet { gradient.colors = colors.map(\.cgColor) }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.addSublayer(gradient)
+        gradient.mask = label.layer
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize { label.intrinsicContentSize }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        gradient.frame = bounds
+        label.frame = bounds
+    }
+}
+
+/// "Eyebrow + heavy rounded title" header — UIKit twin of AppHeaderTheme's
+/// eyebrowText / largeTitleFont used on Menu, Settings and Inbox.
+private final class VideoScreenHeaderView: UIView {
+    private let eyebrowLabel = GradientTextLabel()
+    private let titleLabel = UILabel()
+
+    init(eyebrow: String, title: String) {
+        super.init(frame: .zero)
+        eyebrowLabel.attributedText = NSAttributedString(string: eyebrow, attributes: [
+            .font: UIFont.appRounded(size: 13, weight: .bold),
+            .kern: 2.5,
+            .foregroundColor: UIColor.white
+        ])
+        titleLabel.text = title
+        titleLabel.font = .appRounded(size: 42, weight: .heavy)
+        titleLabel.textColor = .white
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.6
+
+        let stack = UIStackView(arrangedSubviews: [eyebrowLabel, titleLabel])
+        stack.axis = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
+        ])
+        refreshColors()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshColors() { eyebrowLabel.colors = Palette.eyebrowGradient }
+}
+
 // MARK: - VideoStatsHeaderView
 
 /// Three stat cards — count / storage / total duration — replacing the old
 /// single progress-bar card with the icon-badge card language (colored
 /// rounded-square badge, big bold value, small uppercase caption).
 private final class VideoStatsHeaderView: UIView {
-    private let countCard = StatCard(icon: "film.fill", tint: Palette.badgeTeal)
-    private let storageCard = StatCard(icon: "internaldrive.fill", tint: Palette.badgePurple)
-    private let durationCard = StatCard(icon: "clock.fill", tint: Palette.badgeOrange)
+    private let countCard = StatCard(icon: "film.fill", colors: Palette.badgeAccent)
+    private let storageCard = StatCard(icon: "internaldrive.fill", colors: Palette.badgePurpleSet)
+    private let durationCard = StatCard(icon: "clock.fill", colors: Palette.badgeAmberSet)
 
     var onTap: (() -> Void)?
 
@@ -1327,7 +1606,7 @@ private final class StatCard: UIView {
     private let valueLabel = UILabel()
     private let captionLabel = UILabel()
 
-    init(icon: String, tint: UIColor) {
+    init(icon: String, colors: Palette.Badge) {
         super.init(frame: .zero)
         backgroundColor = Palette.card
         layer.cornerRadius = 18
@@ -1336,13 +1615,13 @@ private final class StatCard: UIView {
         layer.borderColor = Palette.cardStroke.cgColor
         translatesAutoresizingMaskIntoConstraints = false
 
-        badge.backgroundColor = tint.withAlphaComponent(0.18)
+        badge.backgroundColor = colors.background
         badge.layer.cornerRadius = 10
         badge.layer.cornerCurve = .continuous
         badge.translatesAutoresizingMaskIntoConstraints = false
 
         iconView.image = UIImage(systemName: icon)
-        iconView.tintColor = tint
+        iconView.tintColor = colors.foreground
         iconView.contentMode = .scaleAspectFit
         iconView.translatesAutoresizingMaskIntoConstraints = false
         badge.addSubview(iconView)
@@ -1474,7 +1753,7 @@ private final class wzEmptyStateView: UIView {
     func showNoMatches() {
         iconView.image = UIImage(systemName: "magnifyingglass")
         titleLabel.text = "No Matches"
-        messageLabel.text = "Try adjusting your filters or search query."
+        messageLabel.text = "Try adjusting your filters."
         actionButton.isHidden = true
         isHidden = false
     }
@@ -1525,7 +1804,7 @@ private final class SelectionSummaryBar: UIView {
         super.init(frame: frame)
         // Near-opaque glass so content underneath doesn't distract, with the
         // theme's radiusL (26) corner and hairline stroke.
-        backgroundColor = UIColor(red: 0.08, green: 0.085, blue: 0.10, alpha: 0.96)
+        backgroundColor = Palette.panel
         layer.cornerRadius = 26
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
@@ -1669,11 +1948,13 @@ private final class FilterSheetViewController: UIViewController {
         let durationSegmented = UISegmentedControl(items: VideoFilter.DurationBucket.allCases.map { $0.rawValue })
         durationSegmented.selectedSegmentIndex = VideoFilter.DurationBucket.allCases.firstIndex(of: current.duration) ?? 0
         durationSegmented.addTarget(self, action: #selector(durationChanged(_:)), for: .valueChanged)
+        styleSegmented(durationSegmented)
 
         let sizeHeader = makeSectionHeader("File Size")
         let sizeSegmented = UISegmentedControl(items: VideoFilter.SizeBucket.allCases.map { $0.rawValue })
         sizeSegmented.selectedSegmentIndex = VideoFilter.SizeBucket.allCases.firstIndex(of: current.size) ?? 0
         sizeSegmented.addTarget(self, action: #selector(sizeChanged(_:)), for: .valueChanged)
+        styleSegmented(sizeSegmented)
 
         let resetButton = UIButton(type: .system)
         var resetConfig = UIButton.Configuration.plain()
@@ -1711,6 +1992,15 @@ private final class FilterSheetViewController: UIViewController {
         super.viewDidLayoutSubviews()
         backgroundGradientLayer?.frame = view.bounds
         Palette.applySignatureGradient(to: applyButton, cornerRadius: 10)
+    }
+
+    private func styleSegmented(_ s: UISegmentedControl) {
+        s.selectedSegmentTintColor = Palette.accent
+        s.backgroundColor = Palette.card
+        s.setTitleTextAttributes([.foregroundColor: UIColor.white,
+                                  .font: UIFont.appRounded(size: 11, weight: .bold)], for: .selected)
+        s.setTitleTextAttributes([.foregroundColor: Palette.secondaryText,
+                                  .font: UIFont.appRounded(size: 11, weight: .semibold)], for: .normal)
     }
 
     private func makeSectionHeader(_ text: String) -> UILabel {

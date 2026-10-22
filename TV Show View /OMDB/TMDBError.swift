@@ -56,6 +56,17 @@ private struct TMDBPosterSearch: Decodable {
     let results: [R]
 }
 
+// MARK: - Synced IMDb pin
+
+/// A thumbnail IMDb ID pinned for a show (Thumbnails → From IMDb ID…). Keyed by the show's item id.
+/// "Auto" stays as a "removed" record so it syncs; the newest record wins when merging devices.
+struct TMDBOverrideEntry: Codable, Identifiable, Hashable {
+    var id: String
+    var imdbID: String?
+    var updated: Date
+    var removed: Bool
+}
+
 // MARK: - Store
 
 @MainActor
@@ -77,6 +88,10 @@ final class TMDBStore: ObservableObject {
 
     private let keyDefaults = "tmdb.apiKey"
     private let idsDefaults = "tmdb.showIDs"
+    private let overridesDefaults = "tmdb.imdbOverrides"          // v1: plain dictionary (migrated)
+    private let overridesV2Defaults = "tmdb.imdbOverrides.v2"
+    /// showKey -> IMDb pin typed by the user (used instead of the add-on / OMDB id). Includes "removed" records for sync.
+    private var overrideRecords: [String: TMDBOverrideEntry]
     private var showIDs: [String: Int]
     private var missingShows: Set<String> = []
     private var inflight: Set<String> = []
@@ -86,6 +101,21 @@ final class TMDBStore: ObservableObject {
     private init() {
         apiKey = UserDefaults.standard.string(forKey: keyDefaults) ?? ""
         showIDs = (UserDefaults.standard.dictionary(forKey: idsDefaults) as? [String: Int]) ?? [:]
+        let d = UserDefaults.standard
+        var migrated = false
+        if let data = d.data(forKey: "tmdb.imdbOverrides.v2"),
+           let decoded = try? JSONDecoder().decode([TMDBOverrideEntry].self, from: data) {
+            overrideRecords = Self.overridesByID(Self.prunedOverrides(decoded))
+        } else if let old = d.dictionary(forKey: "tmdb.imdbOverrides") as? [String: String] {
+            let now = Date()
+            overrideRecords = old.reduce(into: [:]) { out, pair in
+                out[pair.key] = TMDBOverrideEntry(id: pair.key, imdbID: pair.value, updated: now, removed: false)
+            }
+            migrated = true
+        } else {
+            overrideRecords = [:]
+        }
+        if migrated { persistOverrides() }
     }
 
     func setKey(_ key: String) {
@@ -99,7 +129,61 @@ final class TMDBStore: ObservableObject {
     }
 
     private func resolveKey(_ showKey: String, _ imdbID: String?) -> String {
-        "\(showKey)|\(imdbID ?? "")"
+        "\(showKey)|\(imdbOverride(for: showKey) ?? imdbID ?? "")"
+    }
+
+    /// The IMDb ID the user pinned for this show, if any.
+    func imdbOverride(for showKey: String) -> String? {
+        guard let r = overrideRecords[showKey], !r.removed else { return nil }
+        return r.imdbID
+    }
+
+    /// Pins a manual IMDb ID for the show (nil goes back to automatic lookup).
+    func setIMDbOverride(_ imdbID: String?, for showKey: String) {
+        guard imdbOverride(for: showKey) != imdbID else { return }
+        overrideRecords[showKey] = TMDBOverrideEntry(id: showKey, imdbID: imdbID, updated: Date(), removed: imdbID == nil)
+        persistOverrides()
+        missingShows = []
+        lastError = nil
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+    }
+
+    // MARK: Sync (thumbnail IMDb pins)
+
+    /// Copy of every pin (resets included), for Drive sync.
+    func snapshotOverrides() -> [TMDBOverrideEntry] { Array(overrideRecords.values) }
+
+    /// Merges pins from another device: per show the most recently changed one wins.
+    /// Does not post `streamSyncDirty` (no sync loop). Bumps `generation` so open episode rows reload their stills.
+    func mergeOverrides(_ remote: [TMDBOverrideEntry]) {
+        var changed = false
+        for r in remote {
+            if let l = overrideRecords[r.id], l.updated >= r.updated { continue }
+            overrideRecords[r.id] = r
+            changed = true
+        }
+        guard changed else { return }
+        overrideRecords = Self.overridesByID(Self.prunedOverrides(Array(overrideRecords.values)))
+        persistOverrides()
+        missingShows = []
+        lastError = nil
+        generation += 1
+    }
+
+    private func persistOverrides() {
+        if let data = try? JSONEncoder().encode(Array(overrideRecords.values)) {
+            UserDefaults.standard.set(data, forKey: overridesV2Defaults)
+        }
+    }
+
+    private static func overridesByID(_ list: [TMDBOverrideEntry]) -> [String: TMDBOverrideEntry] {
+        Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.updated >= b.updated ? a : b })
+    }
+
+    /// Reset records older than 180 days are dropped.
+    private static func prunedOverrides(_ list: [TMDBOverrideEntry]) -> [TMDBOverrideEntry] {
+        let cutoff = Date().addingTimeInterval(-180 * 24 * 60 * 60)
+        return list.filter { !($0.removed && $0.updated < cutoff) }
     }
 
     /// Full image URL for an episode thumbnail, if already loaded.
@@ -122,6 +206,7 @@ final class TMDBStore: ObservableObject {
         guard hasKey else { return }
         let apiKey = self.apiKey
         let rk = resolveKey(showKey, imdbID)
+        let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
 
         // 1. Resolve the TMDB show ID.
         var tvID = showIDs[rk]
@@ -132,7 +217,7 @@ final class TMDBStore: ObservableObject {
             defer { inflight.remove(token) }
             do {
                 let id = try await Task.detached(priority: .userInitiated) {
-                    try await Self.resolveShow(apiKey: apiKey, imdbID: imdbID, title: title)
+                    try await Self.resolveShow(apiKey: apiKey, imdbID: lookupIMDb, title: title)
                 }.value
                 showIDs[rk] = id
                 UserDefaults.standard.set(showIDs, forKey: idsDefaults)
@@ -170,6 +255,21 @@ final class TMDBStore: ObservableObject {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    /// Forces a fresh download of a season's stills (drops memory + disk cache first).
+    func reloadSeason(showKey: String, title: String, imdbID: String?, season: Int) async {
+        guard hasKey else { return }
+        let rk = resolveKey(showKey, imdbID)
+        missingShows.remove(rk)
+        if let id = showIDs[rk] {
+            let sk = "\(id)|\(season)"
+            seasons[sk] = nil
+            await Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: Self.file(sk))
+            }.value
+        }
+        await loadSeason(showKey: showKey, title: title, imdbID: imdbID, season: season)
     }
 
     // MARK: Poster search

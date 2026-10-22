@@ -1,6 +1,6 @@
 //
 //  PerkTierListService.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  PerkTierListService.swift
-//  Wz
+//  Grim
 //
 //  Cache/fallback wrapper around PerkTierListWebScanner, same shape as
 //  WeaponLoadoutService. Deliberately NO bundled fallback data this time

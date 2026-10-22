@@ -2,13 +2,9 @@
 //  PlayerView.swift
 //  Wz
 //
-//  Created by rs on 25/07/2026.
-//
-
-
-//
-//  PlayerView.swift
-//  LyricsCorrector
+//  Step 2 of the Lyrics Corrector: listen, capture timings, export LRC.
+//  Built on the app's design system (Menu tokens, AppHeaderTheme, Accent Theme).
+//  The screen header (title, language, Pro Editor) lives in LyricsCorrectorHostView.
 //
 
 import SwiftUI
@@ -22,6 +18,10 @@ struct PlayerView: View {
     @Binding var showPlayer: Bool
     @Binding var language: AppLanguage
 
+    @Environment(\.menuTokens) private var tokens
+    /// Re-renders live when the Accent Theme changes.
+    @ObservedObject private var themeManager = AccentThemeManager.shared
+
     @State private var mode: PlayerMode = .listening
     @State private var activeIndex: Int = -1
     @State private var captureIndex: Int = 0
@@ -29,39 +29,37 @@ struct PlayerView: View {
     @State private var showShareSheet = false
     @State private var shareURL: URL?
     @State private var showResetAlert = false
+    @State private var embedMessage = ""
+
+    private var theme: AccentTheme { themeManager.current }
+    private var accentGradient: LinearGradient {
+        LinearGradient(colors: [theme.fab, theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
 
     var body: some View {
-        ZStack {
-            Theme.bgGradient
-                .ignoresSafeArea()
+        VStack(spacing: 0) {
+            Text(L.t("player_subtitle", language))
+                .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, tokens.spacing.horizontalPadding + 4)
+                .padding(.bottom, 10)
 
-            VStack(spacing: 0) {
-                // Header
-                playerHeader
-                    .padding(.horizontal, 24)
-                    .padding(.top, 12)
-                    .padding(.bottom, 12)
+            modeToggle
+                .padding(.horizontal, tokens.spacing.horizontalPadding)
+                .padding(.bottom, 12)
 
-                // Mode Toggle
-                modeToggle
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 12)
-
-                // Content
-                if mode == .listening {
-                    lyricsScrollView
-                } else {
-                    capturePanel
-                }
-
-                // Spacer
-                Spacer(minLength: 8)
-
-                // Player Controls
-                playerControls
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 16)
+            if mode == .listening {
+                lyricsScrollView
+            } else {
+                capturePanel
             }
+
+            Spacer(minLength: 8)
+
+            playerControls
+                .padding(.horizontal, tokens.spacing.horizontalPadding)
+                .padding(.bottom, 16)
         }
         .sheet(isPresented: $showShareSheet) {
             if let url = shareURL {
@@ -82,52 +80,15 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Header
+    // MARK: - Shared card chrome
 
-    var playerHeader: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Spacer()
-                languageToggleButton
-            }
-
-            Text(artistName.isEmpty ? L.t("kicker", language) : artistName)
-                .font(.system(size: 11, weight: .medium))
-                .tracking(0.25)
-                .foregroundColor(Theme.textDim)
-
-            Text(songTitle)
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(Theme.titleGradient)
-                .lineLimit(1)
-
-            Text(L.t("player_subtitle", language))
-                .font(.system(size: 13))
-                .foregroundColor(Theme.textDim)
-        }
-    }
-
-    var languageToggleButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                language = language == .ar ? .en : .ar
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "globe")
-                Text(language.toggleLabel)
-            }
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundColor(Theme.textMid)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(
-                Capsule()
-                    .fill(Color.white.opacity(0.05))
-                    .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+    private func card(radius: CGFloat = 18, stroke: Color? = nil) -> some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(tokens.colors.groupBackground)
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(stroke ?? tokens.colors.divider, lineWidth: 1)
             )
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Mode Toggle
@@ -140,7 +101,8 @@ struct PlayerView: View {
             modeButton(title: L.t("mode_capture", language), isActive: mode == .capturing) {
                 withAnimation { mode = .capturing }
             }
-            modeButton(title: L.t("mode_new_song", language), isActive: false, isGhost: true) {
+            Spacer(minLength: 0)
+            modeButton(title: L.t("mode_new_song", language), isActive: false) {
                 audioManager.stop()
                 withAnimation(.easeInOut(duration: 0.3)) {
                     showPlayer = false
@@ -149,23 +111,20 @@ struct PlayerView: View {
         }
     }
 
-    func modeButton(title: String, isActive: Bool, isGhost: Bool = false, action: @escaping () -> Void) -> some View {
+    func modeButton(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(isActive ? Theme.textBright : Theme.textMid)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundColor(isActive ? .white : tokens.colors.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
                 .background(
                     Capsule()
-                        .fill(isActive ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Color.white.opacity(0.04)))
-                        .overlay(
-                            Capsule()
-                                .stroke(
-                                    isActive ? Color.clear : (isGhost ? Color.white.opacity(0.12) : Theme.border),
-                                    lineWidth: 1
-                                )
-                        )
+                        .fill(isActive ? AnyShapeStyle(accentGradient) : AnyShapeStyle(Color.white.opacity(0.06)))
+                )
+                .overlay(
+                    Capsule().stroke(isActive ? Color.clear : tokens.colors.divider, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -178,9 +137,7 @@ struct PlayerView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 0) {
-                        // Top spacer
                         Color.clear.frame(height: geo.size.height * 0.4)
-                            .id("top")
 
                         ForEach(Array(lyrics.enumerated()), id: \.element.id) { index, line in
                             lyricLineView(line: line, index: index)
@@ -195,9 +152,7 @@ struct PlayerView: View {
                                 }
                         }
 
-                        // Bottom spacer
                         Color.clear.frame(height: geo.size.height * 0.4)
-                            .id("bottom")
                     }
                 }
                 .mask(
@@ -220,32 +175,30 @@ struct PlayerView: View {
         let isActive = index == activeIndex
         let isNear = abs(index - activeIndex) == 1
 
-        return HStack(spacing: 4) {
+        return HStack(spacing: 6) {
             Text(line.text)
                 .font(line.isInstrumental
-                      ? .system(size: 14, weight: .light, design: .default)
-                      : .system(size: 21, weight: .bold, design: .default))
+                      ? .system(size: 14, weight: .light, design: .rounded)
+                      : .system(size: 22, weight: .bold, design: .rounded))
                 .italic(line.isInstrumental)
                 .multilineTextAlignment(.center)
                 .foregroundColor(
-                    isActive ? Theme.textBright
-                    : isNear ? Theme.textMid
-                    : Theme.textDim
+                    isActive ? tokens.colors.textPrimary
+                    : isNear ? tokens.colors.textSecondary
+                    : tokens.colors.textEyebrow
                 )
-                .opacity(isActive ? 1 : isNear ? 0.75 : 0.45)
-                .scaleEffect(isActive ? 1.08 : 1)
-                .shadow(
-                    color: isActive ? Theme.accent.opacity(0.45) : .clear,
-                    radius: 12
-                )
+                .opacity(isActive ? 1 : isNear ? 0.8 : 0.55)
+                .scaleEffect(isActive ? 1.06 : 1)
+                .shadow(color: isActive ? theme.accent.opacity(0.5) : .clear, radius: 12)
                 .animation(.easeOut(duration: 0.4), value: isActive)
                 .animation(.easeOut(duration: 0.4), value: isNear)
 
+            // Dot = this line has no timestamp yet (its time is estimated).
             if !line.hasOriginalTime {
-                Text("•")
-                    .font(.system(size: 21, weight: .bold))
-                    .foregroundColor(Theme.gold)
-                    .opacity(isActive ? 1 : 0.45)
+                Circle()
+                    .fill(theme.soft)
+                    .frame(width: 6, height: 6)
+                    .opacity(isActive ? 1 : 0.5)
             }
         }
         .padding(.horizontal, 16)
@@ -256,15 +209,13 @@ struct PlayerView: View {
 
     var capturePanel: some View {
         VStack(spacing: 0) {
-            // Target Card
             captureTargetCard
-                .padding(.horizontal, 24)
+                .padding(.horizontal, tokens.spacing.horizontalPadding)
                 .padding(.bottom, 12)
 
-            // Capture List
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 2) {
                         ForEach(Array(lyrics.enumerated()), id: \.element.id) { index, line in
                             captureRowView(line: line, index: index)
                                 .id(index)
@@ -274,6 +225,7 @@ struct PlayerView: View {
                                 }
                         }
                     }
+                    .padding(.horizontal, tokens.spacing.horizontalPadding - 4)
                     .padding(.bottom, 80)
                 }
                 .onChange(of: captureIndex) { _, idx in
@@ -282,9 +234,8 @@ struct PlayerView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            // Fixed Mark Button
             markButton
-                .padding(.horizontal, 24)
+                .padding(.horizontal, tokens.spacing.horizontalPadding)
                 .padding(.bottom, 8)
         }
     }
@@ -294,34 +245,25 @@ struct PlayerView: View {
         let currentLine = captureIndex < lyrics.count ? lyrics[captureIndex] : nil
 
         return VStack(spacing: 8) {
-            Text(L.t("next_line", language))
-                .font(.system(size: 10, weight: .bold))
-                .tracking(0.2)
-                .foregroundColor(Theme.gold)
+            AppHeaderTheme.eyebrowText(L.t("next_line", language).uppercased())
 
             Text(currentLine?.text ?? (isDone ? L.t("all_done", language) : "—"))
-                .font(.system(size: 22, weight: .bold))
-                .foregroundColor(isDone ? Theme.textDim : Theme.textBright)
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .foregroundColor(isDone ? tokens.colors.textSecondary : tokens.colors.textPrimary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
 
             if let line = currentLine {
                 let label = line.hasOriginalTime ? L.t("current_time_label", language) : L.t("estimated_time_label", language)
                 Text(label + LyricsParser.fmtTime(line.time ?? 0))
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.textDim)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundColor(tokens.colors.textSecondary)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 20)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Theme.cardBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(isDone ? Theme.border : Theme.gold.opacity(0.25), lineWidth: 1)
-                )
-        )
+        .padding(.horizontal, 12)
+        .background(card(stroke: isDone ? nil : theme.accent.opacity(0.35)))
     }
 
     var markButton: some View {
@@ -330,57 +272,56 @@ struct PlayerView: View {
             doMark()
         } label: {
             Text(L.t("mark_now", language))
-                .font(.system(size: 15, weight: .bold))
-                .foregroundColor(isDone ? Theme.textDim : Color(red: 0.094, green: 0.067, blue: 0.035))
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundColor(isDone ? tokens.colors.textSecondary : .white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
                 .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(isDone ? AnyShapeStyle(Color(red: 0.157, green: 0.141, blue: 0.196)) : AnyShapeStyle(Theme.goldGradient))
-                        .shadow(
-                            color: isDone ? .clear : Color.black.opacity(0.5),
-                            radius: 14, y: 8
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(isDone ? Color.clear : Theme.gold.opacity(0.25), lineWidth: 1)
-                        )
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(isDone ? AnyShapeStyle(Color.white.opacity(0.06)) : AnyShapeStyle(accentGradient))
                 )
+                .shadow(color: isDone ? .clear : theme.accent.opacity(0.35), radius: 14, y: 6)
         }
         .buttonStyle(PressStyle())
         .disabled(isDone)
     }
 
     func captureRowView(line: LyricLine, index: Int) -> some View {
-        let isCaptured = capturedTimes[index] != nil
+        let captured = capturedTime(at: index)
+        let isCaptured = captured != nil
         let isCurrent = index == captureIndex
         let noOriginal = !line.hasOriginalTime && !isCaptured
 
         return HStack(spacing: 10) {
             Text(line.text)
-                .font(.system(size: 13))
-                .foregroundColor(isCaptured ? Theme.textBright : Theme.textMid)
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundColor(isCaptured ? tokens.colors.textPrimary : tokens.colors.textSecondary)
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             Text(timeDisplay(for: line, index: index))
-                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundColor(
-                    noOriginal ? Theme.danger
-                    : isCaptured ? Theme.gold
-                    : Theme.textDim
+                    noOriginal ? tokens.colors.destructive
+                    : isCaptured ? theme.soft
+                    : tokens.colors.textEyebrow
                 )
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isCurrent ? Theme.accent.opacity(0.12) : Color.clear)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isCurrent ? theme.accent.opacity(0.16) : Color.clear)
         )
+        .contentShape(Rectangle())
+    }
+
+    private func capturedTime(at index: Int) -> TimeInterval? {
+        index < capturedTimes.count ? capturedTimes[index] : nil
     }
 
     func timeDisplay(for line: LyricLine, index: Int) -> String {
-        if let captured = capturedTimes[index] {
+        if let captured = capturedTime(at: index) {
             return LyricsParser.fmtTime(captured)
         } else if let original = line.time {
             return LyricsParser.fmtTime(original) + (line.hasOriginalTime ? L.t("tag_original", language) : L.t("tag_estimated", language))
@@ -392,47 +333,40 @@ struct PlayerView: View {
 
     var playerControls: some View {
         VStack(spacing: 0) {
-            // Scrubber
             ScrubberView(
                 progress: audioManager.progress,
                 onSeek: { audioManager.seekToProgress($0) }
             )
             .padding(.bottom, 10)
 
-            // Times
             HStack {
                 Text(LyricsParser.fmtTime(audioManager.currentTime))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(Theme.textDim)
                 Spacer()
                 Text(LyricsParser.fmtTime(audioManager.duration))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(Theme.textDim)
             }
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .foregroundColor(tokens.colors.textSecondary)
             .padding(.bottom, 14)
             .environment(\.layoutDirection, .leftToRight)
 
-            // Control Buttons
-            HStack(spacing: 28) {
-                // Back 10
+            HStack(spacing: 30) {
                 Button {
                     audioManager.skip(seconds: -10)
                 } label: {
                     Image(systemName: "gobackward.10")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundColor(Theme.textBright)
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(tokens.colors.textPrimary)
                 }
                 .buttonStyle(ControlButtonStyle())
 
-                // Play/Pause
                 Button {
                     audioManager.togglePlayPause()
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(Theme.accentGradient)
-                            .frame(width: 58, height: 58)
-                            .shadow(color: Theme.accent.opacity(0.35), radius: 12, y: 4)
+                            .fill(accentGradient)
+                            .frame(width: 60, height: 60)
+                            .shadow(color: theme.accent.opacity(0.4), radius: 12, y: 4)
 
                         Image(systemName: audioManager.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 22, weight: .semibold))
@@ -440,96 +374,104 @@ struct PlayerView: View {
                             .offset(x: audioManager.isPlaying ? 0 : 2)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ControlButtonStyle())
 
-                // Forward 10
                 Button {
                     audioManager.skip(seconds: 10)
                 } label: {
                     Image(systemName: "goforward.10")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundColor(Theme.textBright)
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(tokens.colors.textPrimary)
                 }
                 .buttonStyle(ControlButtonStyle())
             }
+            .environment(\.layoutDirection, .leftToRight)
 
-            // Status
             Text(audioManager.statusText(language))
-                .font(.system(size: 11))
-                .foregroundColor(Theme.textDim)
-                .tracking(0.04)
+                .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.textSecondary)
                 .padding(.top, 12)
 
-            // Capture Actions (only in capture mode)
             if mode == .capturing {
                 captureActionButtons
                     .padding(.top, 12)
             }
         }
         .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 20)
-                .fill(Theme.cardBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20)
-                        .stroke(Theme.border, lineWidth: 1)
-                )
-        )
+        .background(card(radius: 22))
     }
 
     var captureActionButtons: some View {
-        HStack(spacing: 8) {
-            Button { doUndo() } label: {
-                Text(L.t("undo_last", language))
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.textMid)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Color.white.opacity(0.05))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                ghostActionButton(L.t("undo_last", language)) { doUndo() }
+                ghostActionButton(L.t("reset_all", language)) { showResetAlert = true }
 
-            Button { showResetAlert = true } label: {
-                Text(L.t("reset_all", language))
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.textMid)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Color.white.opacity(0.05))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                            )
-                    )
+                Button { doExport() } label: {
+                    Text(L.t("export_lrc", language))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accentGradient)
+                        )
+                }
+                .buttonStyle(PressStyle())
             }
-            .buttonStyle(.plain)
 
-            Button { doExport() } label: {
-                Text(L.t("export_lrc", language))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Theme.textBright)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Theme.accent.opacity(0.15))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Theme.accent.opacity(0.3), lineWidth: 1)
-                            )
-                    )
+            Button { doEmbed() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(L.t("embed_in_song", language))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                }
+                .foregroundColor(theme.soft)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(tokens.colors.divider, lineWidth: 1)
+                        )
+                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle())
+
+            if !embedMessage.isEmpty {
+                Text(embedMessage)
+                    .font(tokens.typography.subtitle.weight(.semibold))
+                    .foregroundColor(theme.soft)
+                    .multilineTextAlignment(.center)
+                    .transition(.opacity)
+            }
         }
+    }
+
+    private func ghostActionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundColor(tokens.colors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(tokens.colors.divider, lineWidth: 1)
+                        )
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Capture Logic
@@ -549,15 +491,16 @@ struct PlayerView: View {
     }
 
     private func doMark() {
-        guard captureIndex < lyrics.count else { return }
+        guard captureIndex < lyrics.count, captureIndex < capturedTimes.count else { return }
         capturedTimes[captureIndex] = audioManager.currentTime
         captureIndex += 1
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     private func doUndo() {
         guard captureIndex > 0 else { return }
         captureIndex -= 1
-        capturedTimes[captureIndex] = nil
+        if captureIndex < capturedTimes.count { capturedTimes[captureIndex] = nil }
     }
 
     private func resetCapture() {
@@ -565,14 +508,18 @@ struct PlayerView: View {
         captureIndex = 0
     }
 
-    private func doExport() {
+    private func currentLRC() -> String {
         var exportLines = lyrics
         for i in 0..<exportLines.count {
-            if let captured = capturedTimes[i] {
+            if let captured = capturedTime(at: i) {
                 exportLines[i].time = captured
             }
         }
-        let lrcString = LyricsParser.exportLRC(exportLines, title: songTitle)
+        return LyricsParser.exportLRC(exportLines, title: songTitle)
+    }
+
+    private func doExport() {
+        let lrcString = currentLRC()
         let safeName = songTitle.replacingOccurrences(of: "[^\\w\\u0600-\\u06FF-]+", with: "-", options: .regularExpression)
 
         // Save into Documents/LyricsExports (not the temp dir) so the file the
@@ -588,6 +535,46 @@ struct PlayerView: View {
 
         InboxStore.shared.addExportedLRC(fileURL: url, songTitle: songTitle)
     }
+
+    /// Writes the corrected lyrics into the loaded song. Songs picked from Files are
+    /// only a temp copy, so those get a tagged copy in Documents/LyricsExports instead.
+    private func doEmbed() {
+        guard var target = audioManager.loadedURL else { return }
+        let fm = FileManager.default
+        let docs = LibraryStore.documents.resolvingSymlinksInPath().path
+        let inLibrary = target.resolvingSymlinksInPath().path.hasPrefix(docs + "/")
+        var copied = false
+
+        do {
+            if !inLibrary {
+                let dir = LibraryStore.documents.appendingPathComponent("LyricsExports", isDirectory: true)
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent(target.lastPathComponent)
+                try? fm.removeItem(at: dest)
+                try fm.copyItem(at: target, to: dest)
+                target = dest
+                copied = true
+            }
+
+            let outcome = try LyricsEmbedder.embed(currentLRC(), into: target)
+            let songURL = target
+            Task { await MusicLyricsStore.shared.invalidate(songURL) }
+
+            switch outcome {
+            case .embedded: embedMessage = L.t(copied ? "embedded_copy" : "embedded_ok", language)
+            case .sidecar:  embedMessage = L.t("embedded_sidecar", language)
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
+        } catch {
+            embedMessage = L.t("embed_failed", language) + error.localizedDescription
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+            withAnimation(.easeInOut(duration: 0.2)) { embedMessage = "" }
+        }
+    }
 }
 
 // MARK: - Scrubber View
@@ -595,6 +582,7 @@ struct PlayerView: View {
 struct ScrubberView: View {
     let progress: Double
     let onSeek: (Double) -> Void
+    @ObservedObject private var themeManager = AccentThemeManager.shared
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
 
@@ -603,35 +591,31 @@ struct ScrubberView: View {
     }
 
     var body: some View {
+        let theme = themeManager.current
         GeometryReader { geo in
             let width = geo.size.width
             ZStack(alignment: .leading) {
-                // Track
-                Rectangle()
+                Capsule()
                     .fill(Color.white.opacity(0.08))
                     .frame(height: 4)
-                    .clipShape(Capsule())
 
-                // Fill
-                Rectangle()
-                    .fill(Theme.accentGradient)
+                Capsule()
+                    .fill(LinearGradient(colors: [theme.fab, theme.accent], startPoint: .leading, endPoint: .trailing))
                     .frame(width: max(0, width * currentProgress), height: 4)
-                    .clipShape(Capsule())
 
-                // Handle
                 Circle()
-                    .fill(Theme.textBright)
-                    .frame(width: 12, height: 12)
-                    .shadow(color: Theme.accent.opacity(0.7), radius: 6)
-                    .offset(x: max(0, width * currentProgress) - 6)
+                    .fill(Color.white)
+                    .frame(width: 13, height: 13)
+                    .shadow(color: theme.accent.opacity(0.7), radius: 6)
+                    .offset(x: max(0, width * currentProgress) - 6.5)
             }
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         isDragging = true
-                        let pct = max(0, min(1, value.location.x / width))
-                        dragProgress = pct
+                        dragProgress = max(0, min(1, value.location.x / max(width, 1)))
                     }
                     .onEnded { _ in
                         onSeek(dragProgress)
@@ -640,6 +624,7 @@ struct ScrubberView: View {
             )
         }
         .frame(height: 20)
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -648,8 +633,8 @@ struct ScrubberView: View {
 struct ControlButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : (configuration.isPressed ? 1.08 : 1))
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }
 

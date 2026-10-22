@@ -1,6 +1,6 @@
 //
 //  PerkTierListWebScanner.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  PerkTierListWebScanner.swift
-//  Wz
+//  Grim
 //
 //  Loads the live Resurgence perks tier list page and parses it. Unlike
 //  WebBrowserLoadoutScanner there's no discovery step and no per-item

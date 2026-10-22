@@ -77,6 +77,17 @@ struct OMDBInfo: Codable, Hashable {
     }
 }
 
+// MARK: - Synced IMDb pin
+
+/// A manual IMDb ID ("Source") chosen for a library title. Keyed by the library key.
+/// "Reset to Automatic" stays as a "removed" record so it syncs; the newest record wins when merging devices.
+struct OMDBOverrideEntry: Codable, Identifiable, Hashable {
+    var id: String
+    var imdbID: String?
+    var updated: Date
+    var removed: Bool
+}
+
 // MARK: - Store
 
 @MainActor
@@ -97,6 +108,20 @@ final class OMDBStore: ObservableObject {
 
     private init() {
         apiKey = UserDefaults.standard.string(forKey: keyDefaults) ?? ""
+        let d = UserDefaults.standard
+        var migrated = false
+        if let data = d.data(forKey: "omdb.imdbOverrides.v2"),
+           let decoded = try? JSONDecoder().decode([OMDBOverrideEntry].self, from: data) {
+            overrideRecords = Self.overridesByID(Self.prunedOverrides(decoded))
+        } else if let old = d.dictionary(forKey: "omdb.imdbOverrides") as? [String: String] {
+            let now = Date()
+            overrideRecords = old.reduce(into: [:]) { out, pair in
+                out[pair.key] = OMDBOverrideEntry(id: pair.key, imdbID: pair.value, updated: now, removed: false)
+            }
+            migrated = true
+        }
+        overrides = Self.activeOverrides(overrideRecords)
+        if migrated { persistOverrides() }
     }
 
     func setKey(_ key: String) {
@@ -112,11 +137,13 @@ final class OMDBStore: ObservableObject {
 
     // MARK: Manual source (IMDb ID override)
 
-    private let overridesDefaults = "omdb.imdbOverrides"
+    private let overridesV2Defaults = "omdb.imdbOverrides.v2"   // v1 was a plain dictionary (migrated)
 
-    /// library key -> IMDb ID chosen by the user (fixes wrong / missing matches).
-    @Published private(set) var overrides: [String: String] =
-        (UserDefaults.standard.dictionary(forKey: "omdb.imdbOverrides") as? [String: String]) ?? [:]
+    /// Every record, including "removed" ones (needed for sync).
+    private var overrideRecords: [String: OMDBOverrideEntry] = [:]
+
+    /// library key -> IMDb ID chosen by the user (fixes wrong / missing matches). Active pins only.
+    @Published private(set) var overrides: [String: String] = [:]
 
     func hasOverride(_ key: String) -> Bool { overrides[key] != nil }
 
@@ -127,17 +154,70 @@ final class OMDBStore: ObservableObject {
     }
 
     func setOverride(key: String, imdbID: String) {
-        overrides[key] = imdbID
+        overrideRecords[key] = OMDBOverrideEntry(id: key, imdbID: imdbID, updated: Date(), removed: false)
+        overridesChanged()
         resetEntry(key)
     }
 
     func clearOverride(key: String) {
-        overrides[key] = nil
+        if hasOverride(key) {
+            overrideRecords[key] = OMDBOverrideEntry(id: key, imdbID: nil, updated: Date(), removed: true)
+            overridesChanged()
+        }
         resetEntry(key)
     }
 
+    // MARK: Sync (manual sources)
+
+    /// Copy of every record (resets included), for Drive sync.
+    func snapshotOverrides() -> [OMDBOverrideEntry] { Array(overrideRecords.values) }
+
+    /// Merges records from another device: per title the most recently changed one wins.
+    /// Does not post `streamSyncDirty` (no sync loop). Titles whose source changed are re-fetched.
+    func mergeOverrides(_ remote: [OMDBOverrideEntry]) {
+        var changedKeys: [String] = []
+        var touched = false
+        for r in remote {
+            if let l = overrideRecords[r.id], l.updated >= r.updated { continue }
+            let before = overrides[r.id]
+            overrideRecords[r.id] = r
+            touched = true
+            if before != (r.removed ? nil : r.imdbID) { changedKeys.append(r.id) }
+        }
+        guard touched else { return }
+        overrideRecords = Self.overridesByID(Self.prunedOverrides(Array(overrideRecords.values)))
+        overrides = Self.activeOverrides(overrideRecords)
+        persistOverrides()
+        for k in changedKeys { resetEntry(k) }
+    }
+
+    private func overridesChanged() {
+        overrides = Self.activeOverrides(overrideRecords)
+        persistOverrides()
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
+    }
+
+    private func persistOverrides() {
+        if let data = try? JSONEncoder().encode(Array(overrideRecords.values)) {
+            UserDefaults.standard.set(data, forKey: overridesV2Defaults)
+        }
+    }
+
+    private static func activeOverrides(_ records: [String: OMDBOverrideEntry]) -> [String: String] {
+        records.compactMapValues { $0.removed ? nil : $0.imdbID }
+    }
+
+    private static func overridesByID(_ list: [OMDBOverrideEntry]) -> [String: OMDBOverrideEntry] {
+        Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.updated >= b.updated ? a : b })
+    }
+
+    /// Reset records older than 180 days are dropped.
+    private static func prunedOverrides(_ list: [OMDBOverrideEntry]) -> [OMDBOverrideEntry] {
+        let cutoff = Date().addingTimeInterval(-180 * 24 * 60 * 60)
+        return list.filter { !($0.removed && $0.updated < cutoff) }
+    }
+
     private func resetEntry(_ key: String) {
-        UserDefaults.standard.set(overrides, forKey: overridesDefaults)
         items[key] = nil
         missing.remove(key)
         lastError = nil

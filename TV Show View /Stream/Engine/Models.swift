@@ -82,6 +82,8 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
     public let avFriendly: Bool
     /// Audio the add-on advertises in the stream's title / description (languages, Dual Audio, 5.1...), if any.
     public let audio: String?
+    /// True when it came from a plugin (Add-ons > Plugins). Kept out of the normal source list.
+    public var isPlugin = false
 
     public var healthKey: String { "\(addonID)|\(server)" }
 }
@@ -118,5 +120,14 @@ extension URL {
     static func lenient(_ s: String?) -> URL? {
         guard let s, !s.isEmpty else { return nil }
         return URL(string: s)
+    }
+
+    /// Like `lenient`, but upgrades http:// to https:// (ATS blocks cleartext).
+    static func lenientSecure(_ s: String?) -> URL? {
+        guard let u = lenient(s) else { return nil }
+        guard u.scheme?.lowercased() == "http",
+              var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return u }
+        c.scheme = "https"
+        return c.url ?? u
     }
 }

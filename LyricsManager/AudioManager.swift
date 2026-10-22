@@ -37,12 +37,16 @@ final class AudioManager: ObservableObject {
         }
     }
 
+    /// File currently loaded into the player (used by the lyrics embedder).
+    private(set) var loadedURL: URL?
+
     private var player: AVAudioPlayer?
     private var timer: Timer?
     private var displayLink: CADisplayLink?
 
     func loadAudio(from url: URL) {
         stop()
+        loadedURL = url
         do {
             try configureAudioSession()
             player = try AVAudioPlayer(contentsOf: url)
@@ -87,6 +91,7 @@ final class AudioManager: ObservableObject {
     }
 
     func stop() {
+        loadedURL = nil
         player?.stop()
         player = nil
         isPlaying = false

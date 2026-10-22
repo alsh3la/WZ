@@ -127,8 +127,16 @@ final class YandexBrowserSearchDriver: NSObject, WKNavigationDelegate {
             throw ImgBBError.encodingFailed
         }
 
-        let dispatched = try await runUploadScript(webView, base64: jpeg.base64EncodedString())
-        guard dispatched else { throw DriverError.noFileInput }
+        let b64 = jpeg.base64EncodedString()
+        print("[YandexBrowserSearchDriver] uploading \(jpeg.count) bytes, image \(image.size)")
+        if let resultURL = await directUpload(webView, base64: b64) {
+            try await load(webView, url: resultURL)
+            try checkUserCancelled()
+        } else {
+            // Fallback: drive the page's own upload UI.
+            let dispatched = try await runUploadScript(webView, base64: b64)
+            guard dispatched else { throw DriverError.noFileInput }
+        }
 
         try await waitForResults(webView)
         await waitForResultImages(webView)
@@ -136,6 +144,76 @@ final class YandexBrowserSearchDriver: NSObject, WKNavigationDelegate {
         let upgradedSiteMatches = await upgradeResultsWithDetailView(webView, results: siteMatches)
         let similarMatches = await extractSimilarImages(webView)
         return upgradedSiteMatches + similarMatches
+    }
+
+    /// Uploads the JPEG from inside the page (same origin, same cookies), bypassing the Smart Camera UI.
+    /// Tries Yandex's own image-download endpoint first (raw bytes), then the older multipart one.
+    /// Returns the results-page URL, or nil if neither response is understood.
+    private func directUpload(_ webView: WKWebView, base64: String) async -> URL? {
+        let prelude = """
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+        """
+        let raw = prelude + """
+        const r = await fetch('/images-apphost/image-download?cbird=111&images_avatars_size=preview&images_avatars_namespace=images-cbir',
+                              { method: 'POST', body: bytes, headers: { 'Content-Type': 'image/jpeg' }, credentials: 'include' });
+        return r.status + ' ' + await r.text();
+        """
+        let multipart = prelude + """
+        const fd = new FormData();
+        fd.append('upfile', new Blob([bytes], { type: 'image/jpeg' }), 'blob');
+        const req = encodeURIComponent(JSON.stringify({ blocks: [{ block: 'cbir-uploader__get-cbir-id', params: {}, version: 2 }] }));
+        const r = await fetch('/images/search?rpt=imageview&format=json&request=' + req,
+                              { method: 'POST', body: fd, credentials: 'include' });
+        return r.status + ' ' + await r.text();
+        """
+
+        for (name, script) in [("image-download", raw), ("multipart", multipart)] {
+            guard let text = try? await webView.callAsyncJavaScript(
+                script, arguments: ["b64": base64], in: nil, contentWorld: .page
+            ) as? String else {
+                print("[YandexBrowserSearchDriver] \(name): fetch failed")
+                continue
+            }
+            print("[YandexBrowserSearchDriver] \(name) response: \(text.prefix(600))")
+            if let url = resultsURL(fromUploadResponse: text) {
+                print("[YandexBrowserSearchDriver] \(name) -> \(url.absoluteString)")
+                return url
+            }
+        }
+        return nil
+    }
+
+    private func resultsURL(fromUploadResponse text: String) -> URL? {
+        func match(_ pattern: String) -> String? {
+            guard let r = text.range(of: pattern, options: .regularExpression) else { return nil }
+            let hit = String(text[r])
+            guard let colon = hit.firstIndex(of: ":") else { return nil }
+            return hit[hit.index(after: colon)...].trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+        }
+        var imageURL: String?
+        var cbirID: String?
+
+        if let shard = match(#""image_shard"\s*:\s*"?\d+"?"#), let id = match(#""image_id"\s*:\s*"[^"]+""#) {
+            cbirID = "\(shard)/\(id)"
+            imageURL = "https://avatars.mds.yandex.net/get-images-cbir/\(shard)/\(id)/orig"
+        } else if let data = text.drop(while: { $0 != "{" }).data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let params = (obj["blocks"] as? [[String: Any]])?.first?["params"] as? [String: Any] {
+            imageURL = params["url"] as? String
+            cbirID = (params["cbirId"] ?? params["cbir_id"]) as? String
+        }
+        guard var u = imageURL, !u.isEmpty else { return nil }
+        if u.hasPrefix("//") { u = "https:" + u }
+
+        var comps = URLComponents(string: "https://yandex.com/images/touch/search")!
+        var items = [URLQueryItem(name: "rpt", value: "imageview"),
+                     URLQueryItem(name: "url", value: u),
+                     URLQueryItem(name: "cbir_page", value: "sites")]
+        if let cbirID { items.append(URLQueryItem(name: "cbir_id", value: cbirID)) }
+        comps.queryItems = items
+        return comps.url
     }
 
     private func checkUserCancelled() throws {
@@ -171,7 +249,24 @@ final class YandexBrowserSearchDriver: NSObject, WKNavigationDelegate {
 
     private func makeOrReuseWebView() -> WKWebView {
         if let webView { return webView }
-        let newWebView = WKWebView(frame: .zero)
+        // Yandex's "cbir" button opens Smart Camera (live camera) when getUserMedia works, and
+        // the upload then analyses the camera feed instead of our file. Rejecting camera access
+        // makes the page fall back to its plain file-upload path.
+        let blockCamera = WKUserScript(source: """
+        (function() {
+            var deny = function() {
+                return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+            };
+            try {
+                if (navigator.mediaDevices) { navigator.mediaDevices.getUserMedia = deny; }
+                navigator.getUserMedia = function(c, ok, fail) { if (fail) { fail(new Error('denied')); } };
+                navigator.webkitGetUserMedia = navigator.getUserMedia;
+            } catch (e) {}
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(blockCamera)
+        let newWebView = WKWebView(frame: .zero, configuration: config)
         newWebView.navigationDelegate = self
         newWebView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         webView = newWebView
@@ -214,7 +309,9 @@ final class YandexBrowserSearchDriver: NSObject, WKNavigationDelegate {
     /// triggers first, then polls for the input to show up, rather than checking exactly once
     /// right after page load.
     private func runUploadScript(_ webView: WKWebView, base64: String) async throws -> Bool {
-        _ = try? await webView.evaluateJavaScript(Self.triggerUploadUIScript)
+        let hasInput = (try? await webView.evaluateJavaScript(
+            "document.querySelectorAll('\(Selectors.fileInput)').length > 0;")) as? Bool ?? false
+        if !hasInput { _ = try? await webView.evaluateJavaScript(Self.triggerUploadUIScript) }
 
         guard try await waitForFileInput(webView) else {
             if let diagnostics = try? await webView.evaluateJavaScript(Self.diagnosticsScript) as? String {
@@ -237,13 +334,15 @@ final class YandexBrowserSearchDriver: NSObject, WKNavigationDelegate {
                 const byteArray = new Uint8Array(byteNumbers);
                 return new Blob([byteArray], { type: contentType });
             }
-            const input = document.querySelector('\(Selectors.fileInput)');
+            const inputs = Array.from(document.querySelectorAll('\(Selectors.fileInput)'));
+            const input = inputs.reverse().find(function(i) { return /image/i.test(i.accept || ''); }) || inputs[0];
             if (!input) { return false; }
             const blob = b64toBlob("\(base64)", "image/jpeg");
             const file = new File([blob], "search.jpg", { type: "image/jpeg" });
             const dt = new DataTransfer();
             dt.items.add(file);
             input.files = dt.files;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
             return true;
         })();

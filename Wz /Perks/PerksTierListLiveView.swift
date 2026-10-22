@@ -1,6 +1,6 @@
 //
 //  PerksTierListLiveView.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  PerksTierListLiveView.swift
-//  Wz
+//  Grim
 //
 //  Matches wzstats.gg/warzone-2/loadouts/best-perks-tier-list/resurgence:
 //  Perk 1/2/3 filter row, tier band headers (gradient bars), rows with

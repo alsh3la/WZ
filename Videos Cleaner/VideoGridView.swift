@@ -3,34 +3,21 @@
 //  Grid view mode for VideoViewController — the compositional layout section
 //  and the cell used to render each thumbnail in the grid.
 //
-//  Fully isolated from VideoViewController: `VideoGridLayout` is a
-//  standalone enum and `VideoGridCell` a standalone cell type. Neither
-//  reads or captures `self`, `viewMode`, or any other state owned by
-//  VideoViewController, and neither references any type declared there
-//  (the cell used to take a `VideoViewMode` parameter it never even
-//  read — that's gone now). VideoViewController only calls
-//  `VideoGridLayout.makeSection(env:)` and dequeues `VideoGridCell` by
-//  its `reuseID` string, so nothing about this file's geometry or cell
-//  behavior can be affected by anything in that controller, and nothing
-//  in this file needs to change if that controller's internals change.
+//  Fully isolated from VideoViewController: `VideoGridLayout` is a standalone
+//  enum and `VideoGridCell` a standalone cell type. VideoViewController only
+//  calls `VideoGridLayout.makeSection(env:)` and dequeues `VideoGridCell` by
+//  its `reuseID`.
 //
-//  Fixed 2-per-row layout: `columnCount` is a flat constant, not derived
-//  from the environment, so the grid is always exactly 2 items wide
-//  regardless of size class or rotation — never more.
+//  Fixed 2-per-row layout: `columnCount` is a flat constant, so the grid is
+//  always exactly 2 items wide regardless of size class or rotation.
 //
-//  Overlap-proofing: every cell's visible thumbnail sits inside a fixed
-//  `itemSpacing` inset on ALL FOUR sides of its own layout slot (not a
-//  shared inter-item/inter-group spacing value split across neighbors).
-//  Two adjacent cells can only ever touch if their combined insets shrink
-//  to zero, which they never do — so there is a hard, guaranteed gap
-//  between every cell and its neighbors in both directions, independent
-//  of anything UIKit's spacing APIs are doing. Row height and column
-//  width are pure fractions of the section's own width (no `.absolute()`
-//  sizing, no `env.container.contentSize` reads) — the width/height
-//  fractions are set to cancel out to a perfect square regardless of how
-//  wide the section ends up being, so every cell is guaranteed square
-//  with no measurement race and no chance of a stretched or overlapping
-//  thumbnail.
+//  Overlap-proofing: every cell's thumbnail sits inside a fixed `itemSpacing`
+//  inset on ALL FOUR sides of its own slot, and row height / column width are
+//  pure fractions of the section width that cancel out to a perfect square —
+//  no measurement race, no stretched or overlapping thumbnails.
+//
+//  Colors come from `Palette` (VideoViewController.swift), which follows the
+//  Accent Theme chosen in Settings.
 //
 
 import UIKit
@@ -38,7 +25,6 @@ import Photos
 
 // MARK: - Grid Layout
 
-/// Builds the grid section on its own — no dependency on VideoViewController.
 enum VideoGridLayout {
     /// Always exactly 2 videos per row.
     static let columnCount = 2
@@ -48,18 +34,10 @@ enum VideoGridLayout {
     static let outerInset: CGFloat = 16
 
     static func makeSection(env: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
-        // Square cells: item width is a fraction of the row's width; item
-        // height is `.fractionalHeight(1.0)` of that same row, and the
-        // row's own height is set to the *same* fraction of the section's
-        // width — so width and height cancel out to a perfect square
-        // regardless of how wide the section actually ends up being.
         let item = NSCollectionLayoutItem(layoutSize: .init(
             widthDimension: .fractionalWidth(1.0 / CGFloat(columnCount)),
             heightDimension: .fractionalHeight(1.0)
         ))
-        // The full spacing value on every edge of every item — see the
-        // overlap-proofing note above. This is what actually guarantees
-        // the gap between cells; it's never relaxed or overridden below.
         item.contentInsets = .init(
             top: itemSpacing, leading: itemSpacing,
             bottom: itemSpacing, trailing: itemSpacing
@@ -75,10 +53,8 @@ enum VideoGridLayout {
         )
 
         let section = NSCollectionLayoutSection(group: row)
-        // Each edge item already carries a full `itemSpacing` inset on its
-        // outer edge, so pull the section's own margin in by that much —
-        // otherwise the screen edge would show double the gap the grid
-        // uses everywhere else.
+        // Edge items already carry a full `itemSpacing` inset, so pull the
+        // section margin in by that much to keep the screen-edge gap equal.
         section.contentInsets = .init(
             top: outerInset - itemSpacing, leading: outerInset - itemSpacing,
             bottom: 8, trailing: outerInset - itemSpacing
@@ -87,72 +63,168 @@ enum VideoGridLayout {
     }
 }
 
+// MARK: - VideoShimmerView
+
+/// Skeleton placeholder with a sweeping highlight. Shared by the grid and list cells.
+/// `setActive(false)` hides it. Animation restarts itself when the view re-enters a
+/// window (cells scrolling back in, app returning from the background) and is
+/// skipped entirely when Reduce Motion is on.
+final class VideoShimmerView: UIView {
+    private let gradient = CAGradientLayer()
+    private var isActiveShimmer = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor.white.withAlphaComponent(0.06)
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 6
+        isUserInteractionEnabled = false
+        isHidden = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        gradient.colors = [UIColor.clear.cgColor,
+                           UIColor.white.withAlphaComponent(0.14).cgColor,
+                           UIColor.clear.cgColor]
+        gradient.locations = [0, 0.5, 1]
+        gradient.startPoint = CGPoint(x: -1, y: 0.5)
+        gradient.endPoint = CGPoint(x: 0, y: 0.5)
+        layer.addSublayer(gradient)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setActive(_ on: Bool) {
+        isActiveShimmer = on
+        isHidden = !on
+        refreshAnimation()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        gradient.frame = bounds
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        refreshAnimation()
+    }
+
+    private func refreshAnimation() {
+        gradient.removeAnimation(forKey: "shimmer")
+        guard isActiveShimmer, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        let start = CABasicAnimation(keyPath: "startPoint")
+        start.fromValue = CGPoint(x: -1, y: 0.5)
+        start.toValue = CGPoint(x: 1, y: 0.5)
+        let end = CABasicAnimation(keyPath: "endPoint")
+        end.fromValue = CGPoint(x: 0, y: 0.5)
+        end.toValue = CGPoint(x: 2, y: 0.5)
+        let group = CAAnimationGroup()
+        group.animations = [start, end]
+        group.duration = 1.4
+        group.repeatCount = .infinity
+        group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        gradient.add(group, forKey: "shimmer")
+    }
+}
+
+// MARK: - ChipLabel
+
+/// Monospaced status chip (duration / size) — same look as the list row's duration chip.
+private final class ChipLabel: UILabel {
+    private let insets = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        font = .monospacedSystemFont(ofSize: 10, weight: .bold)
+        textColor = .white
+        backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        layer.cornerRadius = 5
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: insets)) }
+
+    override var intrinsicContentSize: CGSize {
+        let s = super.intrinsicContentSize
+        return CGSize(width: s.width + insets.left + insets.right,
+                      height: s.height + insets.top + insets.bottom)
+    }
+}
+
+// MARK: - FlexibleImageView
+
+/// Image view that never reports its image's size to Auto Layout, so a large
+/// thumbnail can't push the cell (or its neighbors) out of the grid slot.
+private final class FlexibleImageView: UIImageView {
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
+    }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.defaultLow, for: .vertical)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 // MARK: - VideoGridCell
 
 final class VideoGridCell: UICollectionViewCell, SelectableVideoCell {
     static let reuseID = "VideoGridCell"
 
-    private var isSelectingMode = false
     var currentAssetID: String?
     var thumbnailRequestID: PHImageRequestID?
-    private let thumbnailView = UIImageView()
-    private let durationLabel = UILabel()
-    private let sizeLabel = UILabel()
+    private let thumbnailView = FlexibleImageView(frame: .zero)
+    private let selectionWash = UIView()
+    private let durationChip = ChipLabel()
+    private let sizeChip = ChipLabel()
+    private let sizeShimmer = VideoShimmerView()
+    private let thumbShimmer = VideoShimmerView()
     private let checkmarkBadge = UIImageView()
-    private let scrimLayer = CAGradientLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.translatesAutoresizingMaskIntoConstraints = false
+        // contentView must keep its autoresizing mask so it always tracks the cell's
+        // layout-assigned frame; otherwise the image's pixel size sizes the cell.
+        contentView.clipsToBounds = true
         backgroundColor = .clear
 
-        // Glass thumbnail: rounded corners + hairline stroke, matching the
-        // list cell's card treatment.
-        // .scaleAspectFit shows the whole delivered frame (see the aspectFit
-        // request in VideoViewController.requestThumbnail) rather than
-        // cropping into it a second time — a square backgroundColor fills
-        // any letterboxed edges so it never looks like empty space.
+        // Glass thumbnail: rounded corners + hairline stroke, like the list card.
+        // aspectFit shows the whole delivered frame (see requestThumbnail in the
+        // controller); the faint fill covers any letterboxed edges.
         thumbnailView.contentMode = .scaleAspectFit
         thumbnailView.clipsToBounds = true
-        thumbnailView.layer.cornerRadius = 12
+        thumbnailView.layer.cornerRadius = 14
         thumbnailView.layer.cornerCurve = .continuous
         thumbnailView.layer.borderWidth = 1
         thumbnailView.layer.borderColor = Palette.cardStroke.cgColor
-        thumbnailView.backgroundColor = UIColor.white.withAlphaComponent(0.06)
+        thumbnailView.backgroundColor = Palette.card
         thumbnailView.translatesAutoresizingMaskIntoConstraints = false
 
-        // Bottom scrim so the duration/size labels stay legible over any thumbnail.
-        scrimLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.7).cgColor
-        ]
-        scrimLayer.startPoint = .init(x: 0.5, y: 0.6)
-        scrimLayer.endPoint = .init(x: 0.5, y: 1)
-        thumbnailView.layer.addSublayer(scrimLayer)
-
-        // Data point → monospaced, per the theme's "Data & Metrics" spec.
-        durationLabel.font = .monospacedSystemFont(ofSize: 10, weight: .bold)
-        durationLabel.textColor = .white
-        durationLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        sizeLabel.font = .monospacedSystemFont(ofSize: 9, weight: .semibold)
-        sizeLabel.textColor = .white.withAlphaComponent(0.85)
-        sizeLabel.translatesAutoresizingMaskIntoConstraints = false
+        // Accent wash shown while selected.
+        selectionWash.backgroundColor = Palette.accent.withAlphaComponent(0.18)
+        selectionWash.alpha = 0
+        selectionWash.isUserInteractionEnabled = false
+        selectionWash.translatesAutoresizingMaskIntoConstraints = false
 
         checkmarkBadge.contentMode = .scaleAspectFit
-        checkmarkBadge.tintColor = UIColor.white.withAlphaComponent(0.5)
-        checkmarkBadge.backgroundColor = Palette.background
         checkmarkBadge.layer.cornerRadius = 12
         checkmarkBadge.clipsToBounds = true
         checkmarkBadge.alpha = 0
         checkmarkBadge.translatesAutoresizingMaskIntoConstraints = false
 
-        // thumbnailView fills contentView; the real overlap guarantee comes
-        // from the layout section's per-item insets above, not from margins
-        // inside the cell itself.
         contentView.addSubview(thumbnailView)
-        thumbnailView.addSubview(durationLabel)
-        thumbnailView.addSubview(sizeLabel)
+        thumbnailView.addSubview(thumbShimmer)
+        thumbnailView.addSubview(selectionWash)
+        thumbnailView.addSubview(durationChip)
+        thumbnailView.addSubview(sizeChip)
+        thumbnailView.addSubview(sizeShimmer)
+        sizeShimmer.layer.cornerRadius = 5
         contentView.addSubview(checkmarkBadge)
 
         NSLayoutConstraint.activate([
@@ -161,28 +233,39 @@ final class VideoGridCell: UICollectionViewCell, SelectableVideoCell {
             thumbnailView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             thumbnailView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            durationLabel.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: -6),
-            durationLabel.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -6),
+            selectionWash.topAnchor.constraint(equalTo: thumbnailView.topAnchor),
+            selectionWash.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor),
+            selectionWash.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor),
+            selectionWash.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor),
 
-            sizeLabel.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 6),
-            sizeLabel.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -6),
+            thumbShimmer.topAnchor.constraint(equalTo: thumbnailView.topAnchor),
+            thumbShimmer.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor),
+            thumbShimmer.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor),
+            thumbShimmer.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor),
 
-            checkmarkBadge.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            checkmarkBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
+            sizeShimmer.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 6),
+            sizeShimmer.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -6),
+            sizeShimmer.widthAnchor.constraint(equalToConstant: 54),
+            sizeShimmer.heightAnchor.constraint(equalToConstant: 18),
+
+            durationChip.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: -6),
+            durationChip.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -6),
+
+            sizeChip.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 6),
+            sizeChip.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -6),
+            sizeChip.trailingAnchor.constraint(lessThanOrEqualTo: durationChip.leadingAnchor, constant: -4),
+
+            checkmarkBadge.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            checkmarkBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
             checkmarkBadge.widthAnchor.constraint(equalToConstant: 24),
             checkmarkBadge.heightAnchor.constraint(equalToConstant: 24)
         ])
+
+        sizeChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setCardSelected(false)
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        scrimLayer.frame = thumbnailView.bounds
-        if let gradient = checkmarkBadge.layer.sublayers?.first(where: { $0 is CAGradientLayer }) {
-            gradient.frame = checkmarkBadge.bounds
-        }
-    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -195,21 +278,27 @@ final class VideoGridCell: UICollectionViewCell, SelectableVideoCell {
 
     func configure(with asset: PHAsset, fileSize: Int64) {
         currentAssetID = asset.localIdentifier
-        durationLabel.text = VideoGridCell.formattedDuration(asset.duration)
+        durationChip.text = VideoGridCell.formattedDuration(asset.duration)
         if fileSize > 0 {
-            sizeLabel.text = VideoGridCell.byteFormatter.string(fromByteCount: fileSize)
+            sizeChip.text = VideoGridCell.byteFormatter.string(fromByteCount: fileSize)
         } else if fileSize < 0 {
-            sizeLabel.text = "Unknown"
+            sizeChip.text = "Unknown"
         } else {
-            sizeLabel.text = ""
+            sizeChip.text = ""
         }
+        // fileSize == 0 means "still resolving": show a skeleton chip instead of text.
+        sizeShimmer.setActive(fileSize == 0)
+        sizeChip.isHidden = (sizeChip.text ?? "").isEmpty
+        thumbShimmer.setActive(thumbnailView.image == nil)
     }
 
-    func setThumbnail(_ image: UIImage?) { thumbnailView.image = image }
+    func setThumbnail(_ image: UIImage?) {
+        thumbnailView.image = image
+        thumbShimmer.setActive(image == nil)
+    }
     var currentThumbnail: UIImage? { thumbnailView.image }
 
     func setSelectingMode(_ selecting: Bool) {
-        isSelectingMode = selecting
         UIView.animate(withDuration: 0.22) {
             self.checkmarkBadge.alpha = selecting ? 1 : 0
         }
@@ -223,14 +312,12 @@ final class VideoGridCell: UICollectionViewCell, SelectableVideoCell {
     }
 
     private func setCardSelected(_ selected: Bool) {
-        let symbol = selected ? "checkmark.circle.fill" : "circle"
-        checkmarkBadge.image = UIImage(systemName: symbol)
-        checkmarkBadge.tintColor = selected ? .white : UIColor.white.withAlphaComponent(0.5)
-        if selected {
-            Palette.applySignatureGradient(to: checkmarkBadge, cornerRadius: checkmarkBadge.bounds.width / 2)
-        } else {
-            checkmarkBadge.layer.sublayers?.first(where: { $0 is CAGradientLayer })?.removeFromSuperlayer()
-        }
+        // Filled look = accent glyph on a white disc. (A gradient sublayer would
+        // paint over the symbol, since sublayers draw above a layer's contents.)
+        checkmarkBadge.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "circle")
+        checkmarkBadge.tintColor = selected ? Palette.accent : UIColor.white.withAlphaComponent(0.6)
+        checkmarkBadge.backgroundColor = selected ? .white : UIColor.black.withAlphaComponent(0.45)
+        selectionWash.alpha = selected ? 1 : 0
         thumbnailView.layer.borderColor = (selected ? Palette.accent : Palette.cardStroke).cgColor
         thumbnailView.layer.borderWidth = selected ? 2 : 1
     }

@@ -41,10 +41,29 @@ struct MediaDetailView: View {
     @State private var selectedSeason: Int?
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
+    @ObservedObject private var tmdb = TMDBStore.shared
+    @State private var importing = false
+    @State private var importNote: String?
+    @State private var showKeyAlert = false
+    @State private var keyText = ""
+    @State private var showIMDbAlert = false
+    @State private var imdbText = ""
+    @State private var pendingIMDb: String?
+    @State private var showLayoutAlert = false
+    @State private var layoutText = ""
+    @State private var layoutVersion = 0
 
-    private var detail: MediaDetail? {
+    private var rawDetail: MediaDetail? {
         if case .loaded(let d) = model.phase { return d }
         return nil
+    }
+
+    /// Add-on detail with the saved season layout applied (numbers only; ids untouched).
+    private var detail: MediaDetail? {
+        _ = layoutVersion          // local layout change
+        _ = hub.progressVersion    // Drive sync merged a layout from another device
+        guard let d = rawDetail else { return nil }
+        return SeasonLayoutStore.shared.apply(to: d)
     }
 
     var body: some View {
@@ -60,7 +79,7 @@ struct MediaDetailView: View {
                     switch model.phase {
                     case .loading: ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 30)
                     case .failed(let message): failure(message)
-                    case .loaded(let d): loaded(d)
+                    case .loaded: if let d = detail { loaded(d) }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -74,6 +93,43 @@ struct MediaDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .swipeBack()
+        .alert("TMDB API Key", isPresented: $showKeyAlert) {
+            TextField("API key or read token", text: $keyText)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Save") {
+                tmdb.setKey(keyText)
+                if let d = detail { importThumbnails(d, imdbID: pendingIMDb) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Needed to import episode thumbnails.")
+        }
+        .alert("IMDb ID", isPresented: $showIMDbAlert) {
+            TextField("tt1234567 or IMDb link", text: $imdbText)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Import") {
+                guard let d = detail else { return }
+                if let id = OMDBStore.parseIMDbID(imdbText) { importThumbnails(d, imdbID: id) }
+                else { importNote = "That isn't a valid IMDb ID." }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Fetch this show's thumbnails from TMDB using its IMDb ID.")
+        }
+        .alert("Season Layout", isPresented: $showLayoutAlert) {
+            TextField("29, 31", text: $layoutText)
+                .keyboardType(.numbersAndPunctuation)
+                .autocorrectionDisabled()
+            Button("Save") { saveLayout() }
+            if let d = detail, SeasonLayoutStore.shared.has(d.id) {
+                Button("Reset", role: .destructive) { resetLayout(d) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Episodes per season, comma separated. Example: 29, 31")
+        }
         .task {
             await model.load(item, client: hub.client)
             if let d = detail, selectedSeason == nil { selectedSeason = hub.target(for: d).episode.season }
@@ -221,7 +277,7 @@ struct MediaDetailView: View {
             BSCard {
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, ep in
                     if index > 0 { BSDivider() }
-                    EpisodeRow(episode: ep, selectionMode: selecting, isSelected: selectedIDs.contains(ep.id)) {
+                    EpisodeRow(episode: ep, selectionMode: selecting, isSelected: selectedIDs.contains(ep.id), showTitle: d.name) {
                         if selecting { toggleSelection(ep.id) } else { hub.play(ep, in: d) }
                     }
                     .contextMenu {
@@ -246,26 +302,120 @@ struct MediaDetailView: View {
 
     private func selectionHeader(_ list: [Episode]) -> some View {
         let allSelected = !list.isEmpty && list.allSatisfy { selectedIDs.contains($0.id) }
-        return HStack(spacing: 14) {
-            Text(selecting ? (selectedIDs.isEmpty ? "Select episodes" : "\(selectedIDs.count) selected") : "Episodes")
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundColor(.white)
-            Spacer()
-            if selecting {
-                Button(allSelected ? "None" : "All") {
-                    if allSelected { list.forEach { selectedIDs.remove($0.id) } }
-                    else { list.forEach { selectedIDs.insert($0.id) } }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 14) {
+                Text(selecting ? (selectedIDs.isEmpty ? "Select episodes" : "\(selectedIDs.count) selected") : "Episodes")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Spacer()
+                if selecting {
+                    Button(allSelected ? "None" : "All") {
+                        if allSelected { list.forEach { selectedIDs.remove($0.id) } }
+                        else { list.forEach { selectedIDs.insert($0.id) } }
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BS.link)
+                } else if let d = detail {
+                    Menu {
+                        Button { importThumbnails(d) } label: {
+                            Label("Auto (from title)", systemImage: "text.magnifyingglass")
+                        }
+                        Button {
+                            imdbText = tmdb.imdbOverride(for: d.itemID) ?? OMDBStore.parseIMDbID(d.itemID) ?? ""
+                            showIMDbAlert = true
+                        } label: {
+                            Label("From IMDb ID…", systemImage: "number")
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if importing { ProgressView().tint(BS.link).scaleEffect(0.7) }
+                            else { Image(systemName: "photo.on.rectangle.angled") }
+                            Text("Thumbnails")
+                        }
+                    }
+                    .disabled(importing)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    Button {
+                        layoutText = currentLayoutText(d)
+                        showLayoutAlert = true
+                    } label: {
+                        Image(systemName: "list.number")
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BS.link)
+                }
+                Button(selecting ? "Done" : "Select") {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation { selecting.toggle() }
+                    if !selecting { selectedIDs = [] }
                 }
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(BS.link)
             }
-            Button(selecting ? "Done" : "Select") {
-                UISelectionFeedbackGenerator().selectionChanged()
-                withAnimation { selecting.toggle() }
-                if !selecting { selectedIDs = [] }
+            if let importNote {
+                Text(importNote).font(.system(size: 12)).foregroundColor(BS.tertiary)
             }
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundColor(BS.link)
+        }
+    }
+
+    // MARK: Season layout
+
+    private func currentLayoutText(_ d: MediaDetail) -> String {
+        let regular = d.episodes.filter { $0.season != 0 }
+        return Dictionary(grouping: regular, by: \.season)
+            .sorted { $0.key < $1.key }
+            .map { String($0.value.count) }
+            .joined(separator: ", ")
+    }
+
+    private func saveLayout() {
+        guard let d = rawDetail else { return }
+        let sizes = layoutText
+            .split(whereSeparator: { !$0.isNumber })
+            .compactMap { Int($0) }
+            .filter { $0 > 0 }
+        guard !sizes.isEmpty else { return }
+        SeasonLayoutStore.shared.set(sizes, for: d.id)
+        afterLayoutChange()
+    }
+
+    private func resetLayout(_ d: MediaDetail) {
+        SeasonLayoutStore.shared.clear(d.id)
+        afterLayoutChange()
+    }
+
+    private func afterLayoutChange() {
+        selectedSeason = 1
+        selectedIDs = []
+        layoutVersion += 1
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    // MARK: TMDB thumbnails
+
+    /// `imdbID` nil = automatic (clears any pinned ID); a value pins that IMDb ID for this show.
+    private func importThumbnails(_ d: MediaDetail, imdbID manual: String? = nil) {
+        guard tmdb.hasKey else { pendingIMDb = manual; keyText = ""; showKeyAlert = true; return }
+        guard !importing else { return }
+        importing = true
+        importNote = nil
+        tmdb.setIMDbOverride(manual, for: d.itemID)
+        Task {
+            let imdb = OMDBStore.parseIMDbID(d.itemID)
+            for s in Set(d.episodes.map(\.season)).sorted() {
+                await tmdb.reloadSeason(showKey: d.itemID, title: d.name, imdbID: imdb, season: s)
+            }
+            let got = d.episodes.filter {
+                tmdb.stillURL(showKey: d.itemID, imdbID: imdb, season: $0.season, episode: $0.number) != nil
+            }.count
+            importing = false
+            if got > 0 {
+                importNote = "Imported \(got) of \(d.episodes.count) thumbnails" + (manual.map { " (\($0))." } ?? ".")
+            } else {
+                importNote = tmdb.lastError ?? "No thumbnails found on TMDB for this title."
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(got > 0 ? .success : .warning)
         }
     }
 

@@ -33,6 +33,12 @@ public struct AddonUpdate: Sendable, Hashable {
     }
 }
 
+/// A plugin's manifest link and on/off state, as stored locally and carried in the Drive backup.
+public struct PluginLink: Codable, Sendable, Hashable {
+    public var url: URL
+    public var enabled: Bool
+}
+
 public actor QrmziClient {
     public static let shared = QrmziClient()
 
@@ -55,6 +61,9 @@ public actor QrmziClient {
     private var refreshing = false
     /// Version changes found by refreshes since launch (shown in the Add-ons screen).
     private var updates: [URL: AddonUpdate] = [:]
+    /// Plugins: stream-only providers kept apart from add-ons (not in Discover, search, auto-play or failover).
+    private var pluginSaved: [Saved] = []
+    static let pluginKey = "qrmzi.plugins.v1"
 
     public init(defaults: UserDefaults = .standard, key: String = "qrmzi.addons.v1") {
         self.defaults = defaults
@@ -65,6 +74,10 @@ public actor QrmziClient {
         } else {
             saved = []
         }
+        if let data = defaults.data(forKey: Self.pluginKey),
+           let decoded = try? JSONDecoder().decode([Saved].self, from: data) {
+            pluginSaved = decoded
+        }
     }
 
     // MARK: Add-ons
@@ -74,7 +87,7 @@ public actor QrmziClient {
             let m = l.manifest
             return AddonInfo(
                 id: m?.id ?? l.url.absoluteString, name: m?.name ?? l.url.host ?? "Add-on",
-                version: m?.version, description: m?.description, logo: .lenient(m?.logo),
+                version: m?.version, description: m?.description, logo: .lenientSecure(m?.logo),
                 manifestURL: l.url, enabled: l.enabled, isLoaded: m != nil,
                 resources: m?.resources.map(\.name) ?? [], types: m?.types ?? []
             )
@@ -115,6 +128,25 @@ public actor QrmziClient {
         guard Date().timeIntervalSince(lastRefresh) >= maxAge else { return [] }
         return await refreshAddons()
     }
+    // Paste inside `actor QrmziClient`, under `refreshAddons()`.
+     
+    /// Re-fetches ONE add-on's manifest. `ok` is false when it couldn't be downloaded (last good copy is kept).
+    public func refreshAddon(manifestURL: URL) async -> (ok: Bool, update: AddonUpdate?) {
+        guard saved.contains(where: { $0.url == manifestURL }) else { return (false, nil) }
+        let c = client(for: manifestURL)
+        let old = (try? await c.manifest())?.version
+        guard let fresh = try? await c.manifest(refresh: true) else { return (false, nil) }
+        guard let new = fresh.version, let old, new != old else { return (true, nil) }
+        let u = AddonUpdate(manifestURL: manifestURL, oldVersion: old, newVersion: new)
+        updates[manifestURL] = u
+        return (true, u)
+    }
+     
+    /// Re-fetches ONE plugin repo's manifest.
+    public func refreshPlugin(manifestURL: URL) async -> Bool {
+        (try? await PluginHost.shared.manifest(manifestURL, refresh: true)) != nil
+    }
+     
 
     public func recentUpdates() -> [URL: AddonUpdate] { updates }
 
@@ -193,6 +225,130 @@ public actor QrmziClient {
         guard let i = saved.firstIndex(where: { $0.url == manifestURL }) else { return }
         saved[i].enabled = enabled
         persist()
+    }
+
+    // MARK: Plugins (Nuvio-style provider repositories, see PluginRuntime.swift)
+
+    public func hasEnabledPlugins() -> Bool { pluginSaved.contains { $0.enabled } }
+
+    /// One entry per installed repo (name, version and "N providers" come from its manifest).
+    func plugins() async -> [AddonInfo] {
+        let links = pluginSaved
+        var manifests = [PluginManifest?](repeating: nil, count: links.count)
+        await withTaskGroup(of: (Int, PluginManifest?).self) { group in
+            for (i, link) in links.enumerated() {
+                let url = link.url
+                group.addTask { (i, try? await PluginHost.shared.manifest(url)) }
+            }
+            for await (i, m) in group { manifests[i] = m }
+        }
+        return links.enumerated().map { i, link in
+            let m = manifests[i]
+            let count = m?.providers.count
+            return AddonInfo(
+                id: link.url.absoluteString, name: m?.name ?? link.url.host ?? "Plugin",
+                version: m?.version,
+                description: count.map { "\($0) provider\($0 == 1 ? "" : "s")" },
+                logo: nil, manifestURL: link.url, enabled: link.enabled, isLoaded: m != nil,
+                resources: ["stream"], types: []
+            )
+        }
+    }
+
+    /// The providers of one repo, with the user's on/off choices applied.
+    func pluginScrapers(manifestURL: URL) async -> [PluginScraperInfo] {
+        guard let m = try? await PluginHost.shared.manifest(manifestURL) else { return [] }
+        let state = PluginHost.scraperState()
+        return m.providers.map {
+            PluginScraperInfo(repo: manifestURL, scraper: $0,
+                              enabled: state[PluginHost.stateKey(manifestURL, $0.id)] ?? ($0.enabled ?? true))
+        }
+    }
+
+    /// Install by repo manifest link (also GitHub blob / repo links). Needs plugin-polyfills.js in the app.
+    public func addPlugin(from text: String) async throws {
+        guard PluginHost.polyfillsAvailable() else { throw PluginError.missingPolyfills }
+        let url = try PluginHost.normalizeRepo(text)
+        if pluginSaved.contains(where: { $0.url == url }) { throw AddonError.alreadyInstalled }
+        let manifest: PluginManifest
+        do { manifest = try await PluginHost.shared.manifest(url, refresh: true) }
+        catch is DecodingError { throw AddonError.invalidManifest("That isn't a plugin repository manifest.") }
+        guard !manifest.providers.isEmpty else { throw AddonError.invalidManifest("It lists no providers.") }
+        guard !pluginSaved.contains(where: { $0.url == url }) else { return }
+        pluginSaved.append(Saved(url: url, enabled: true))
+        persistPlugins()
+    }
+
+    /// Adds plugins that exist on Drive but not here; local ones and their on/off state are kept.
+    @discardableResult
+    public func mergePlugins(_ incoming: [PluginLink]) -> Int {
+        func key(_ u: URL) -> String { ((try? Self.normalize(u.absoluteString)) ?? u).absoluteString.lowercased() }
+        var known = Set(pluginSaved.map { key($0.url) })
+        var added = 0
+        for r in incoming where known.insert(key(r.url)).inserted {
+            pluginSaved.append(Saved(url: r.url, enabled: r.enabled))
+            added += 1
+        }
+        if added > 0 { persistPlugins() }
+        return added
+    }
+
+    public func removePlugin(manifestURL: URL) {
+        pluginSaved.removeAll { $0.url == manifestURL }
+        persistPlugins()
+    }
+
+    public func setPluginEnabled(_ enabled: Bool, manifestURL: URL) {
+        guard let i = pluginSaved.firstIndex(where: { $0.url == manifestURL }) else { return }
+        pluginSaved[i].enabled = enabled
+        persistPlugins()
+    }
+
+    /// Runs every enabled provider of every enabled repo for this episode (6 at a time) and yields each
+    /// provider's streams as soon as it answers. Tagged `isPlugin`. Finishes when all have answered.
+    public func pluginStreamBatches(for episode: Episode) -> AsyncStream<[StreamSource]> {
+        let repos = pluginSaved.filter(\.enabled).map(\.url)
+        return AsyncStream { continuation in
+            guard !repos.isEmpty else { continuation.finish(); return }
+            let task = Task {
+                if let target = await PluginHost.shared.tmdbTarget(for: episode) {
+                    let state = PluginHost.scraperState()
+                    var jobs: [(URL, PluginManifest.Scraper)] = []
+                    for repo in repos {
+                        guard let m = try? await PluginHost.shared.manifest(repo) else { continue }
+                        for s in m.providers where PluginHost.eligible(s, repo: repo, mediaType: target.type, state: state) {
+                            jobs.append((repo, s))
+                        }
+                    }
+                    let isTV = target.type == "tv"
+                    let season: Int? = isTV ? episode.season : nil
+                    let number: Int? = isTV ? episode.number : nil
+                    await withTaskGroup(of: [StreamSource].self) { group in
+                        var next = 0
+                        func addNext() {
+                            guard next < jobs.count, !Task.isCancelled else { return }
+                            let (repo, scraper) = jobs[next]
+                            next += 1
+                            group.addTask {
+                                await PluginHost.shared.streams(repo: repo, scraper: scraper, tmdbID: target.id,
+                                                                mediaType: target.type, season: season, episode: number)
+                            }
+                        }
+                        for _ in 0..<6 { addNext() }
+                        for await batch in group {
+                            if !batch.isEmpty { continuation.yield(batch) }
+                            addNext()
+                        }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func persistPlugins() {
+        if let data = try? JSONEncoder().encode(pluginSaved) { defaults.set(data, forKey: Self.pluginKey) }
     }
 
     // MARK: Catalogs

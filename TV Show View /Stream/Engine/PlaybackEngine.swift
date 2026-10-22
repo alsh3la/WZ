@@ -55,6 +55,10 @@ public final class PlaybackEngine {
     public private(set) var rate: Float = 1
     /// True while add-ons are still being asked for streams (the list keeps growing; playback may already run).
     public private(set) var sourcesLoading = false
+    /// Plugin streams for the current episode. Separate from `sources`: loaded on demand, never auto-played or used for failover.
+    public private(set) var pluginSources: [StreamSource] = []
+    public private(set) var pluginsLoading = false
+    public private(set) var pluginsLoaded = false
 
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
@@ -73,6 +77,7 @@ public final class PlaybackEngine {
     @ObservationIgnored private var playTask: Task<Void, Never>?
     @ObservationIgnored private var collectTask: Task<Void, Never>?
     @ObservationIgnored private var collectGeneration = 0
+    @ObservationIgnored private var pluginTask: Task<Void, Never>?
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastSavedPosition: TimeInterval = 0
     @ObservationIgnored private var prefetchedFor: String?
@@ -116,6 +121,7 @@ public final class PlaybackEngine {
         self.episode = episode
         source = nil
         sources = []
+        resetPlugins()
         position = 0
         duration = 0
         lastSavedPosition = 0
@@ -172,6 +178,41 @@ public final class PlaybackEngine {
         }
     }
 
+    // MARK: Plugin sources
+
+    private func resetPlugins() {
+        pluginTask?.cancel()
+        pluginTask = nil
+        pluginSources = []
+        pluginsLoading = false
+        pluginsLoaded = false
+    }
+
+    /// Asks the installed plugins for streams of the current episode (once per episode). Each provider's
+    /// answer is merged into `pluginSources` as it arrives; pick one with `switchSource`.
+    public func loadPluginSources() {
+        guard let episode, !pluginsLoading, !pluginsLoaded else { return }
+        pluginsLoading = true
+        let id = episode.id
+        pluginTask = Task { [weak self] in
+            guard let self else { return }
+            let batches = await self.client.pluginStreamBatches(for: episode)
+            for await batch in batches {
+                guard !Task.isCancelled, self.episode?.id == id else { return }
+                var seen = Set(self.pluginSources.map(\.id))
+                let fresh = batch.filter { seen.insert($0.id).inserted }
+                guard !fresh.isEmpty else { continue }
+                let ranked = await StreamRanker.rank(self.pluginSources + fresh, health: self.health)
+                guard !Task.isCancelled, self.episode?.id == id else { return }
+                self.pluginSources = ranked
+                self.addTracks(fresh.flatMap(\.subtitles))
+            }
+            guard !Task.isCancelled, self.episode?.id == id else { return }
+            self.pluginsLoading = false
+            self.pluginsLoaded = true
+        }
+    }
+
     // MARK: Preferred source
 
     private func rememberSource(_ s: StreamSource) {
@@ -224,6 +265,7 @@ public final class PlaybackEngine {
         episode = nil
         source = nil
         sources = []
+        resetPlugins()
         resetSubtitles()
         clearAudio()
         state = .idle

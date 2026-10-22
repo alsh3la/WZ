@@ -19,9 +19,14 @@ import UIKit
 /// UIKit controller for the actual behavior.
 struct ReverseImageSearchView: View {
     @State private var controller = ReverseImageSearchViewController()
+    /// MainTab's measured tab bar height (see MenuView). The list runs full-bleed under the tab bar
+    /// and pads itself by this much, instead of the host shrinking the view and leaving a black band.
+    var bottomInset: CGFloat = 0
 
     var body: some View {
-        ReverseImageSearchControllerRepresentable(controller: controller)
+        ReverseImageSearchControllerRepresentable(controller: controller, bottomInset: bottomInset)
+            .ignoresSafeArea(.container, edges: [.top, .bottom])   // background runs under the nav bar
+            .toolbarBackground(.hidden, for: .navigationBar)        // transparent bar
             .navigationTitle("Reverse Image Search")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -60,9 +65,15 @@ struct ReverseImageSearchView: View {
 
 private struct ReverseImageSearchControllerRepresentable: UIViewControllerRepresentable {
     let controller: ReverseImageSearchViewController
+    var bottomInset: CGFloat = 0
 
-    func makeUIViewController(context: Context) -> ReverseImageSearchViewController { controller }
-    func updateUIViewController(_ uiViewController: ReverseImageSearchViewController, context: Context) {}
+    func makeUIViewController(context: Context) -> ReverseImageSearchViewController {
+        controller.bottomInset = bottomInset
+        return controller
+    }
+    func updateUIViewController(_ uiViewController: ReverseImageSearchViewController, context: Context) {
+        uiViewController.bottomInset = bottomInset
+    }
 }
 
 /// Surfaces once to explain the long-press switcher on the + button, since a long-press
@@ -89,6 +100,33 @@ final class ReverseImageSearchViewController: UIViewController {
 
     private let providerSwitchTip = ProviderSwitchTip()
     private var tipObservationTask: Task<Void, Never>?
+    private var themeCancellable: AnyCancellable?
+    private var backgroundCancellable: AnyCancellable?
+    /// The user's custom background (Settings), dimmed like every other themed screen.
+    private let backgroundImageView: UIImageView = {
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFill
+        iv.clipsToBounds = true
+        iv.isUserInteractionEnabled = false
+        let dim = UIView()
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        dim.frame = iv.bounds
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        iv.addSubview(dim)
+        return iv
+    }()
+    private let backgroundGradient = CAGradientLayer()
+    private var fabBottomConstraint: NSLayoutConstraint?
+
+    /// Height of the host's floating tab bar. The view extends beneath it.
+    var bottomInset: CGFloat = 0 {
+        didSet { if isViewLoaded { applyBottomInset() } }
+    }
+
+    /// Bottom room kept for the floating + button (and the host's tab bar, via `bottomGap`).
+    private static let fabClearance: CGFloat = 92
+
+    private var accent: UIColor { UIColor(AccentThemeManager.shared.current.accent) }
     private weak var presentedTipController: UIViewController?
 
     private var selectedImage: UIImage? {
@@ -131,13 +169,11 @@ final class ReverseImageSearchViewController: UIViewController {
 
     private let imageContainer: UIView = {
         let v = UIView()
-        v.backgroundColor = .secondarySystemGroupedBackground
+        v.backgroundColor = UIColor.white.withAlphaComponent(0.05)
         v.layer.cornerRadius = 20
         v.layer.cornerCurve = .continuous
-        v.layer.shadowColor = UIColor.black.cgColor
-        v.layer.shadowOpacity = 0.06
-        v.layer.shadowRadius = 10
-        v.layer.shadowOffset = CGSize(width: 0, height: 4)
+        v.layer.borderWidth = 1
+        v.layer.borderColor = UIColor.white.withAlphaComponent(0.08).cgColor
         return v
     }()
     private let dashedBorderLayer: CAShapeLayer = {
@@ -154,7 +190,7 @@ final class ReverseImageSearchViewController: UIViewController {
         iv.layer.cornerRadius = 14
         iv.layer.cornerCurve = .continuous
         iv.clipsToBounds = true
-        iv.backgroundColor = .tertiarySystemGroupedBackground
+        iv.backgroundColor = UIColor.white.withAlphaComponent(0.06)
         iv.isUserInteractionEnabled = true
         return iv
     }()
@@ -250,7 +286,7 @@ final class ReverseImageSearchViewController: UIViewController {
         label.layer.cornerRadius = 9
         label.clipsToBounds = true
         label.layer.borderWidth = 1.5
-        label.layer.borderColor = UIColor.systemBackground.cgColor
+        label.layer.borderColor = UIColor.black.cgColor
         return label
     }()
 
@@ -277,10 +313,26 @@ final class ReverseImageSearchViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Reverse Image Search"
-        view.backgroundColor = .systemBackground
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = .black
+        backgroundGradient.colors = AppHeaderTheme.backgroundGradient.map { UIColor($0).cgColor }
+        backgroundGradient.startPoint = CGPoint(x: 0.5, y: 0)
+        backgroundGradient.endPoint = CGPoint(x: 0.5, y: 1)
+        view.layer.insertSublayer(backgroundGradient, at: 0)
+        view.insertSubview(backgroundImageView, at: 0)
+        backgroundCancellable = AppSettingsStore.shared.$backgroundImage
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] image in
+                self?.backgroundImageView.image = image
+                self?.backgroundImageView.isHidden = image == nil
+            }
 
         Self.configureTipsOnce()
         buildLayout()
+        applyTheme()
+        themeCancellable = AccentThemeManager.shared.$current
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyTheme() }
         wireActions()
         service.presentingViewController = self
         bindService()
@@ -318,6 +370,11 @@ final class ReverseImageSearchViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(false, animated: animated)
+        let bar = UINavigationBarAppearance()
+        bar.configureWithTransparentBackground()
+        bar.titleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 17, weight: .heavy)]
+        navigationItem.standardAppearance = bar
+        navigationItem.scrollEdgeAppearance = bar
         updateAPIKeyBanner()
         updateProviderSwitcher()
     }
@@ -424,13 +481,11 @@ final class ReverseImageSearchViewController: UIViewController {
             tableView.topAnchor.constraint(equalTo: statusContainer.bottomAnchor, constant: 8),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             noMatchesView.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
             noMatchesView.topAnchor.constraint(equalTo: tableView.topAnchor, constant: 60),
 
             addButton.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
-            addButton.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -20),
             addButton.widthAnchor.constraint(equalToConstant: 52),
             addButton.heightAnchor.constraint(equalToConstant: 52),
 
@@ -440,9 +495,15 @@ final class ReverseImageSearchViewController: UIViewController {
             providerBadge.centerYAnchor.constraint(equalTo: addButton.topAnchor, constant: 3)
         ])
 
+        tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor).isActive = true
+        let fabBottom = addButton.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20)
+        fabBottom.isActive = true
+        fabBottomConstraint = fabBottom
+        applyBottomInset()
+
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.backgroundColor = .systemGroupedBackground
+        tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
 
         apiKeyBanner.isHidden = true
@@ -455,8 +516,26 @@ final class ReverseImageSearchViewController: UIViewController {
         previewImageView.addGestureRecognizer(previewTap)
     }
 
+    private func applyBottomInset() {
+        tableView.contentInset.bottom = bottomInset + Self.fabClearance
+        fabBottomConstraint?.constant = -(20 + bottomInset)
+    }
+
+    private func applyTheme() {
+        let theme = AccentThemeManager.shared.current
+        view.tintColor = UIColor(theme.accent)
+        navigationController?.navigationBar.tintColor = UIColor(theme.accent)
+        var config = addButton.configuration
+        config?.baseBackgroundColor = UIColor(theme.fab)
+        addButton.configuration = config
+        addButton.layer.shadowColor = UIColor(theme.fab).cgColor
+        tableView.reloadData()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        backgroundGradient.frame = view.bounds
+        backgroundImageView.frame = view.bounds
         dashedBorderLayer.frame = imageContainer.bounds
         dashedBorderLayer.path = UIBezierPath(roundedRect: imageContainer.bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: 20).cgPath
     }
@@ -511,10 +590,10 @@ final class ReverseImageSearchViewController: UIViewController {
 
     private func showStatus(_ text: String, icon: String, spinning: Bool, isError: Bool) {
         statusContainer.isHidden = false
-        statusContainer.backgroundColor = isError ? UIColor.systemRed.withAlphaComponent(0.1) : UIColor.systemBlue.withAlphaComponent(0.08)
+        statusContainer.backgroundColor = isError ? UIColor.systemRed.withAlphaComponent(0.1) : accent.withAlphaComponent(0.12)
         statusLabel.text = text
-        statusLabel.textColor = isError ? .systemRed : .label
-        statusIconView.tintColor = isError ? .systemRed : .systemBlue
+        statusLabel.textColor = isError ? .systemRed : .white
+        statusIconView.tintColor = isError ? .systemRed : accent
         statusIconView.image = UIImage(systemName: icon)
 
         if spinning {
@@ -818,7 +897,7 @@ extension ReverseImageSearchViewController: UITableViewDataSource, UITableViewDe
             self.present(activity, animated: true)
             completion(true)
         }
-        share.backgroundColor = .systemBlue
+        share.backgroundColor = accent
         share.image = UIImage(systemName: "square.and.arrow.up")
 
         let copy = UIContextualAction(style: .normal, title: "Copy Link") { _, _, completion in
@@ -848,13 +927,11 @@ final class ResultCell: UITableViewCell {
     /// them, instead of a flat plain-style list with hairline separators.
     private let cardView: UIView = {
         let v = UIView()
-        v.backgroundColor = .secondarySystemGroupedBackground
+        v.backgroundColor = UIColor.white.withAlphaComponent(0.05)
         v.layer.cornerRadius = 16
         v.layer.cornerCurve = .continuous
-        v.layer.shadowColor = UIColor.black.cgColor
-        v.layer.shadowOpacity = 0.05
-        v.layer.shadowRadius = 6
-        v.layer.shadowOffset = CGSize(width: 0, height: 2)
+        v.layer.borderWidth = 1
+        v.layer.borderColor = UIColor.white.withAlphaComponent(0.08).cgColor
         return v
     }()
     private let thumbnailView: UIImageView = {
@@ -862,7 +939,7 @@ final class ResultCell: UITableViewCell {
         iv.contentMode = .scaleAspectFill
         iv.clipsToBounds = true
         iv.layer.cornerRadius = 10
-        iv.backgroundColor = .tertiarySystemGroupedBackground
+        iv.backgroundColor = UIColor.white.withAlphaComponent(0.06)
         iv.isUserInteractionEnabled = true
         return iv
     }()
@@ -876,7 +953,8 @@ final class ResultCell: UITableViewCell {
 
     private let hostLabel: UILabel = {
         let l = UILabel()
-        l.font = .preferredFont(forTextStyle: .headline)
+        l.font = .systemFont(ofSize: 16, weight: .semibold)
+        l.textColor = .white
         l.numberOfLines = 1
         return l
     }()
@@ -998,7 +1076,7 @@ final class ResultCell: UITableViewCell {
     }
 
     private func setSaved(_ saved: Bool) {
-        saveButton.tintColor = saved ? .systemGreen : .systemBlue
+        saveButton.tintColor = saved ? .systemGreen : UIColor(AccentThemeManager.shared.current.accent)
         saveButton.setImage(UIImage(systemName: saved ? "checkmark.circle.fill" : "square.and.arrow.down"), for: .normal)
     }
 

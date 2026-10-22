@@ -168,11 +168,41 @@ enum L {
         "cancel": [.ar: "إلغاء", .en: "Cancel"],
         "reset_alert_message": [.ar: "إعادة تعيين كل التوقيتات المسجلة؟", .en: "Reset all captured timings?"],
 
+        "section_file": [.ar: "ملف الأغنية", .en: "Song file"],
+        "section_lyrics": [.ar: "الكلمات", .en: "Lyrics"],
+        "section_details": [.ar: "التفاصيل", .en: "Details"],
+        "paste": [.ar: "لصق", .en: "Paste"],
+        "clear": [.ar: "مسح", .en: "Clear"],
+        "detected_lines": [.ar: "%d سطر · %d بتوقيت", .en: "%d lines · %d timestamped"],
+        "timestamp_formats": [
+            .ar: "يتعرف على أي صيغة توقيت: [01:23.45] [1:23] [01: 23] [1:1.5] [01:23:45] (1:23) 01:23.456 [00:01:23.45] وحتى الأرقام العربية",
+            .en: "Any timestamp format works: [01:23.45] [1:23] [01: 23] [1:1.5] [01:23:45] (1:23) 01:23.456 [00:01:23.45], even Arabic digits"
+        ],
+        "internal_storage": [.ar: "التخزين الداخلي", .en: "Internal Storage"],
+        "internal_storage_sub": [.ar: "اختر أغنية من مكتبة التطبيق", .en: "Pick a song from the app's Library"],
+        "up_one_level": [.ar: "مجلد أعلى", .en: "Up one level"],
+        "no_audio_here": [.ar: "لا توجد ملفات صوتية هنا", .en: "No audio files here"],
+        "fix_timestamps": [.ar: "توحيد التوقيت", .en: "Fix Timestamps"],
+        "convert": [.ar: "تحويل", .en: "Convert"],
+        "converted_n": [.ar: "تم تحويل %d سطر إلى %@", .en: "Converted %d lines to %@"],
+        "fixed_n": [.ar: "تم توحيد %d سطر إلى صيغة LRC", .en: "Standardized %d lines to LRC format"],
+        "nothing_to_fix": [.ar: "كل التوقيتات بصيغة LRC أصلاً", .en: "Timestamps are already standard LRC"],
+        "eyebrow_corrector": [.ar: "LYRICS · CORRECTOR", .en: "LYRICS · CORRECTOR"],
+
         "status_idle": [.ar: "اضغط تشغيل للبدء", .en: "Tap play to start"],
         "status_ready": [.ar: "جاهز للتشغيل", .en: "Ready to play"],
         "status_failed": [.ar: "تعذّر تحميل ملف الصوت", .en: "Couldn't load the audio file"],
         "status_paused": [.ar: "متوقف", .en: "Paused"],
         "status_playing": [.ar: "يعزف الآن", .en: "Now playing"],
+
+        "embed_in_song": [.ar: "تضمين الكلمات في الأغنية", .en: "Embed Lyrics in Song"],
+        "embedded_ok": [.ar: "تم تضمين الكلمات في الملف ✓", .en: "Lyrics embedded in the file ✓"],
+        "embedded_copy": [.ar: "تم التضمين — نسخة في Library ‹ LyricsExports", .en: "Embedded — copy saved in Library › LyricsExports"],
+        "embedded_sidecar": [.ar: "تم حفظ ملف .lrc بجانب الأغنية", .en: "Saved a .lrc file next to the song"],
+        "embed_failed": [.ar: "تعذّر التضمين: ", .en: "Couldn't embed: "],
+        "load_embedded": [.ar: "تحميل من الأغنية", .en: "Load from Song"],
+        "embedded_loaded": [.ar: "تم تحميل الكلمات من الأغنية ✓", .en: "Loaded lyrics from the song ✓"],
+        "no_embedded": [.ar: "لا توجد كلمات مضمّنة في هذه الأغنية", .en: "No embedded lyrics found in this song"],
     ]
 }
 
@@ -192,32 +222,204 @@ enum PlayerMode {
     case capturing
 }
 
+// MARK: - Timestamp styles
+
+/// Output format for timestamps when converting / exporting.
+enum TimestampStyle: String, CaseIterable, Identifiable {
+    case seconds, centiseconds, milliseconds
+
+    var id: String { rawValue }
+
+    /// Shown in the Convert menu, e.g. "[mm:ss.xx]".
+    var example: String {
+        switch self {
+        case .seconds:      return "[mm:ss]"
+        case .centiseconds: return "[mm:ss.xx]"
+        case .milliseconds: return "[mm:ss.xxx]"
+        }
+    }
+}
+
 // MARK: - Parsing & Export
 
 enum LyricsParser {
-    static func parse(_ raw: String) -> [LyricLine] {
-        let lines = raw.components(separatedBy: .newlines)
-        let pattern = "^\\[(\\d+):(\\d+(?:\\.\\d+)?)\\]\\s*(.*)$"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    // MARK: Timestamp recognition
+    //
+    // Accepts, at the start of a line (several in a row are fine):
+    //   [01:23.45]  [1:23]  [01:23]  [01:23:45]  [00:01:23.45]  [01:23,456]
+    //   (01:23)  {01:23}  <01:23.45>  and a bare  01:23.45 text
+    // plus Arabic-Indic / fullwidth digits and punctuation. Inline word tags such as
+    // <01:23.45> are dropped from the text, LRC info tags ([ti:], [ar:], [by:]...) are skipped,
+    // and [offset:ms] is applied.
 
-        return lines.compactMap { line -> LyricLine? in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { return nil }
-            let range = NSRange(trimmed.startIndex..., in: trimmed)
-            if let match = regex.firstMatch(in: trimmed, range: range),
-               let minR = Range(match.range(at: 1), in: trimmed),
-               let secR = Range(match.range(at: 2), in: trimmed),
-               let txtR = Range(match.range(at: 3), in: trimmed) {
-                let minutes = Int(trimmed[minR]) ?? 0
-                let seconds = Double(trimmed[secR]) ?? 0
-                let t = TimeInterval(minutes) * 60 + seconds
-                let txt = String(trimmed[txtR]).trimmingCharacters(in: .whitespaces)
-                guard !txt.isEmpty else { return nil }
-                return LyricLine(time: t, text: txt, hasOriginalTime: true)
+    private static let stampBody = #"\d{1,3}(?::\d{1,3}){1,2}(?:[.,]\d{1,3})?"#
+    /// Bracketed stamps also tolerate stray spaces: [01: 23]  [1 :23 . 5]  (the bare form stays strict
+    /// so a lyric line like "10: 5 reasons" isn't mistaken for a time).
+    private static let stampBodyLoose = #"\d{1,3}(?:\s*:\s*\d{1,3}){1,2}(?:\s*[.,]\s*\d{1,3})?"#
+    private static let bracketedStamp = try? NSRegularExpression(
+        pattern: #"^[\[\(\{<]\s*("# + stampBodyLoose + #")\s*[\]\)\}>]"#)
+    private static let bareStamp = try? NSRegularExpression(
+        pattern: #"^("# + stampBody + #")(?=[\s\-–—|]|$)"#)
+    private static let inlineStamp = try? NSRegularExpression(
+        pattern: #"[<\[]\s*"# + stampBodyLoose + #"\s*[>\]]"#)
+    private static let infoTag = try? NSRegularExpression(pattern: #"^\[\s*([A-Za-z#]+)\s*:(.*)\]\s*$"#)
+    private static let infoKeys: Set<String> = ["ti", "ar", "al", "au", "by", "re", "ve", "length", "offset", "la", "tool", "#"]
+
+    /// 1:1 character mapping (so offsets stay valid in the original line).
+    private static func normalizeStampChars(_ s: String) -> String {
+        String(s.map { ch -> Character in
+            switch ch {
+            case "：": return ":"
+            case "．", "٫", "،": return "."
+            case "［": return "["
+            case "］": return "]"
+            case "（": return "("
+            case "）": return ")"
+            default:
+                if ch.unicodeScalars.count == 1, let u = ch.unicodeScalars.first?.value {
+                    if (0x0660...0x0669).contains(u) { return Character(String(u - 0x0660)) }
+                    if (0x06F0...0x06F9).contains(u) { return Character(String(u - 0x06F0)) }
+                    if (0xFF10...0xFF19).contains(u) { return Character(String(u - 0xFF10)) }
+                }
+                return ch
+            }
+        })
+    }
+
+    /// "1:23", "01:23.45", "01:23:45" (min:sec:centi), "1:02:03" / "00:01:23.45" (hours).
+    private static func seconds(from body: String) -> TimeInterval? {
+        var main = body.filter { !$0.isWhitespace }.replacingOccurrences(of: ",", with: ".")
+        var frac = ""
+        if let dot = main.firstIndex(of: ".") {
+            frac = String(main[main.index(after: dot)...])
+            main = String(main[..<dot])
+        }
+        let parts = main.split(separator: ":").map(String.init)
+        var h = 0.0, m = 0.0, s = 0.0
+        if parts.count == 3 {
+            let looksLikeHours = !frac.isEmpty
+                || (parts[0].count == 1 && parts[1].count == 2 && parts[2].count == 2
+                    && (Int(parts[1]) ?? 99) < 60 && (Int(parts[2]) ?? 99) < 60)
+            if looksLikeHours {
+                guard let a = Double(parts[0]), let b = Double(parts[1]), let c = Double(parts[2]) else { return nil }
+                h = a; m = b; s = c
             } else {
-                return LyricLine(time: nil, text: trimmed, hasOriginalTime: false)
+                guard let a = Double(parts[0]), let b = Double(parts[1]) else { return nil }
+                m = a; s = b; frac = parts[2]
+            }
+        } else if parts.count == 2 {
+            guard let a = Double(parts[0]), let b = Double(parts[1]) else { return nil }
+            m = a; s = b
+        } else {
+            return nil
+        }
+        let f = frac.isEmpty ? 0 : (Double("0." + frac) ?? 0)
+        return h * 3600 + m * 60 + s + f
+    }
+
+    static func parse(_ raw: String) -> [LyricLine] {
+        var out: [LyricLine] = []
+        var offset: TimeInterval = 0
+        var hadMultipleStamps = false
+
+        for rawLine in raw.replacingOccurrences(of: "\u{FEFF}", with: "").components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            var norm = normalizeStampChars(line)
+            var text = line
+
+            // [ti:...] [ar:...] [offset:...] and friends
+            if let re = infoTag,
+               let m = re.firstMatch(in: norm, range: NSRange(norm.startIndex..., in: norm)),
+               let kr = Range(m.range(at: 1), in: norm), let vr = Range(m.range(at: 2), in: norm),
+               infoKeys.contains(norm[kr].lowercased()) {
+                if norm[kr].lowercased() == "offset",
+                   let ms = Double(norm[vr].trimmingCharacters(in: .whitespaces)) { offset = ms / 1000 }
+                continue
+            }
+
+            // Leading timestamps (any number of them).
+            var stamps: [TimeInterval] = []
+            while true {
+                let ns = norm as NSString
+                let full = NSRange(location: 0, length: ns.length)
+                var hit: (body: String, length: Int, bare: Bool)?
+                if let re = bracketedStamp, let m = re.firstMatch(in: norm, range: full) {
+                    hit = (ns.substring(with: m.range(at: 1)), m.range.length, false)
+                } else if let re = bareStamp, let m = re.firstMatch(in: norm, range: full) {
+                    hit = (ns.substring(with: m.range(at: 1)), m.range.length, true)
+                }
+                guard let hit, let t = seconds(from: hit.body) else { break }
+                stamps.append(t)
+                norm = String(norm.dropFirst(hit.length))
+                text = String(text.dropFirst(hit.length))
+                var lead = 0
+                for ch in norm {
+                    if ch == " " || ch == "\t" || (hit.bare && "-–—|".contains(ch)) { lead += 1 } else { break }
+                }
+                norm = String(norm.dropFirst(lead))
+                text = String(text.dropFirst(lead))
+            }
+
+            // Inline word tags  <01:23.45>  are not lyrics.
+            if let re = inlineStamp {
+                let ranges = re.matches(in: norm, range: NSRange(location: 0, length: (norm as NSString).length)).map(\.range)
+                var t = text as NSString
+                for r in ranges.reversed() { t = t.replacingCharacters(in: r, with: "") as NSString }
+                text = t as String
+            }
+            text = text.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+
+            if stamps.isEmpty {
+                out.append(LyricLine(time: nil, text: text, hasOriginalTime: false))
+            } else {
+                if stamps.count > 1 { hadMultipleStamps = true }
+                for t in stamps { out.append(LyricLine(time: t, text: text, hasOriginalTime: true)) }
             }
         }
+
+        if offset != 0 {
+            for i in out.indices where out[i].hasOriginalTime {
+                out[i].time = max(0, (out[i].time ?? 0) - offset)
+            }
+        }
+        // A repeated chorus written as [01:00][02:30] text expands out of order.
+        if hadMultipleStamps, out.allSatisfy({ $0.time != nil }) {
+            out = out.enumerated().sorted {
+                ($0.element.time ?? 0, $0.offset) < ($1.element.time ?? 0, $1.offset)
+            }.map(\.element)
+        }
+        return out
+    }
+
+    /// Rewrites every recognised timestamp (any bracket style, bare, h:m:s, comma / Arabic
+    /// digits, stacked chorus stamps, [offset:]) into canonical LRC `[mm:ss.xx]`. Info tags
+    /// ([ti:] [ar:] ...) are kept on top; [offset:] is applied and removed; lines without a
+    /// timestamp are left as plain text. `changed` counts lines that differ from the input.
+    static func normalize(_ raw: String, style: TimestampStyle = .centiseconds) -> (text: String, changed: Int) {
+        let cleaned = raw.replacingOccurrences(of: "\u{FEFF}", with: "")
+        let originals = cleaned.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        var header: [String] = []
+        for line in originals {
+            let norm = normalizeStampChars(line)
+            if let re = infoTag,
+               let m = re.firstMatch(in: norm, range: NSRange(norm.startIndex..., in: norm)),
+               let kr = Range(m.range(at: 1), in: norm),
+               infoKeys.contains(norm[kr].lowercased()), norm[kr].lowercased() != "offset" {
+                header.append(line)
+            }
+        }
+
+        let body = parse(cleaned).map { line -> String in
+            line.hasOriginalTime ? fmtStamp(line.time ?? 0, style: style) + " " + line.text : line.text
+        }
+        let result = header + body
+        let known = Set(originals)
+        return (result.joined(separator: "\n"), result.filter { !known.contains($0) }.count)
     }
 
     static func distributeTimes(_ lines: inout [LyricLine], duration: TimeInterval) {
@@ -244,7 +446,7 @@ enum LyricsParser {
     }
 
     static func exportLRC(_ lines: [LyricLine], title: String) -> String {
-        let header = "[ti:\(title)]\n[by:LyricsCorrector]\n[re:LyricsCorrector]\n"
+        let header = "[ti:\(title)]\n[by:Grim]\n[re:LyricsCorrector]\n"
         let body = lines.map { line in
             let t = line.capturedTime ?? line.time ?? 0
             return fmtLRC(t) + " " + line.text
@@ -252,10 +454,24 @@ enum LyricsParser {
         return header + body
     }
 
+    /// `[mm:ss]`, `[mm:ss.xx]` or `[mm:ss.xxx]`, rounded so seconds never read 60.
+    static func fmtStamp(_ t: TimeInterval, style: TimestampStyle) -> String {
+        switch style {
+        case .seconds:
+            let s = Int(max(0, t).rounded())
+            return String(format: "[%02d:%02d]", s / 60, s % 60)
+        case .centiseconds:
+            return fmtLRC(t)
+        case .milliseconds:
+            let ms = Int((max(0, t) * 1000).rounded())
+            return String(format: "[%02d:%02d.%03d]", ms / 60000, (ms / 1000) % 60, ms % 1000)
+        }
+    }
+
     static func fmtLRC(_ t: TimeInterval) -> String {
-        let m = Int(t) / 60
-        let s = t - Double(m * 60)
-        return String(format: "[%02d:%05.2f]", m, s)
+        // Round to centiseconds first so 59.999s becomes [01:00.00], never [00:60.00].
+        let cs = Int((max(0, t) * 100).rounded())
+        return String(format: "[%02d:%02d.%02d]", cs / 6000, (cs / 100) % 60, cs % 100)
     }
 
     static func fmtTime(_ s: TimeInterval) -> String {

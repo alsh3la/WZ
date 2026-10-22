@@ -1,6 +1,6 @@
 //
 //  PerkScrapeError.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  PerksTierListScraper.swift
-//  Wz
+//  Grim
 //
 //  Parser for wzstats.gg/warzone-2/loadouts/best-perks-tier-list/resurgence.
 //

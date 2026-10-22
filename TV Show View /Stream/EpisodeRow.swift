@@ -14,10 +14,14 @@ import SwiftUI
 
 struct EpisodeRow: View {
     @Environment(StreamingHub.self) private var hub
+    /// Episode stills come from TMDB (when a key is saved); the add-on's thumbnail is the fallback.
+    @ObservedObject private var tmdb = TMDBStore.shared
     let episode: Episode
     /// Select mode: shows a checkbox; the caller's action toggles the selection instead of playing.
     var selectionMode = false
     var isSelected = false
+    /// Used only to find the show on TMDB when the add-on's id isn't an IMDb id.
+    var showTitle = ""
     let onPlay: () -> Void
 
     var body: some View {
@@ -60,10 +64,23 @@ struct EpisodeRow: View {
         .buttonStyle(BSRowButtonStyle())
         .animation(.easeInOut(duration: 0.18), value: selectionMode)
         .animation(.easeInOut(duration: 0.18), value: isSelected)
+        .task(id: "\(tmdb.generation)|\(episode.season)") {
+            guard tmdb.hasKey, episode.id != episode.mediaID else { return }   // series episodes only
+            await tmdb.loadSeason(showKey: episode.mediaID, title: showTitle,
+                                  imdbID: imdbID, season: episode.season)
+        }
+    }
+
+    private var imdbID: String? { OMDBStore.parseIMDbID(episode.mediaID) }
+
+    /// TMDB still when it has loaded, else whatever the add-on gave.
+    private var thumbURL: URL? {
+        tmdb.stillURL(showKey: episode.mediaID, imdbID: imdbID, season: episode.season, episode: episode.number)
+            .flatMap { URL(string: $0) } ?? episode.thumbnail
     }
 
     private func thumbnail(ratio: Double) -> some View {
-        PosterImage(url: episode.thumbnail, title: episode.title)
+        PosterImage(url: thumbURL, title: episode.title)
             .frame(width: 124, height: 70)
             .overlay { Image(systemName: "play.fill").font(.system(size: 14)).foregroundColor(.white.opacity(0.85)) }
             .overlay(alignment: .bottomLeading) {

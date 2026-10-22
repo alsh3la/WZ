@@ -25,6 +25,8 @@ struct PlayerOptionsPanel: View {
     @State private var qualityFilter: QualityFilter = .all
     @State private var addonFilter: String?              // addonID
     @State private var hideFailing = false
+    @State private var pluginFilter = false              // show plugin sources only (loaded on demand)
+    @State private var hasPlugins = false
     @State private var subtitleQuery = ""
     @State private var dragOffset: CGFloat = 0
 
@@ -74,6 +76,7 @@ struct PlayerOptionsPanel: View {
                 list.compactMap { a in a.logo.map { (a.manifestURL.absoluteString, $0) } },
                 uniquingKeysWith: { first, _ in first }
             )
+            hasPlugins = await hub.client.hasEnabledPlugins()
         }
         .onChange(of: engine.episode?.id) { _, _ in resetSourceFilters() }
         .task(id: engine.sources.map(\.id)) {
@@ -187,7 +190,7 @@ struct PlayerOptionsPanel: View {
             let list = all.filter { $0.season == current }
             ForEach(Array(list.enumerated()), id: \.element.id) { index, ep in
                 if index > 0 { BSDivider() }
-                EpisodeRow(episode: ep) {
+                EpisodeRow(episode: ep, showTitle: hub.playingTitle) {
                     if ep.id != engine.episode?.id { engine.play(ep) }
                     onClose()
                 }
@@ -209,13 +212,20 @@ struct PlayerOptionsPanel: View {
 
     @ViewBuilder private var sourcesTab: some View {
         reconnectButton
-        if engine.sources.isEmpty {
+        if engine.sources.isEmpty && !hasPlugins {
             note(engine.state == .resolving ? "Finding streams…" : "No sources for this title.")
         } else {
             sourceFilters
             let list = visibleSources
-            if list.isEmpty {
-                note("No sources match these filters.")
+            if pluginFilter && engine.pluginsLoading && list.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("Loading plugin sources…")
+                        .font(.system(size: 13)).foregroundColor(BS.tertiary)
+                }
+                .padding(.horizontal, 4)
+            } else if list.isEmpty {
+                note(emptySourcesText)
                 Button { resetSourceFilters() } label: {
                     Text("Clear filters")
                         .font(.system(size: 14, weight: .semibold))
@@ -224,8 +234,8 @@ struct PlayerOptionsPanel: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                if list.count != engine.sources.count {
-                    note("\(list.count) of \(engine.sources.count) sources")
+                if list.count != baseSources.count {
+                    note("\(list.count) of \(baseSources.count) sources")
                 }
                 BSCard {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, s in
@@ -293,8 +303,16 @@ struct PlayerOptionsPanel: View {
 
     // MARK: Source filters
 
+    /// Plugin sources are independent of the normal list: the Plugins chip swaps one for the other.
+    private var baseSources: [StreamSource] { pluginFilter ? engine.pluginSources : engine.sources }
+
+    private var emptySourcesText: String {
+        if pluginFilter { return "No plugin sources for this title. Plugins need a TMDB key and a title with an IMDb or TMDB id." }
+        return engine.sources.isEmpty ? "No sources for this title." : "No sources match these filters."
+    }
+
     private var visibleSources: [StreamSource] {
-        engine.sources.filter { s in
+        baseSources.filter { s in
             qualityFilter.matches(s.quality)
                 && (addonFilter == nil || s.addonID == addonFilter)
                 && !(hideFailing && (penalties[s.server] ?? 0) >= 2)
@@ -303,7 +321,7 @@ struct PlayerOptionsPanel: View {
 
     private var addonOptions: [(id: String, name: String)] {
         var seen = Set<String>()
-        return engine.sources.compactMap { s in
+        return baseSources.compactMap { s in
             seen.insert(s.addonID).inserted ? (s.addonID, s.addonName) : nil
         }
     }
@@ -312,6 +330,7 @@ struct PlayerOptionsPanel: View {
         qualityFilter = .all
         addonFilter = nil
         hideFailing = false
+        pluginFilter = false
     }
 
     private func pick(_ change: () -> Void) {
@@ -320,13 +339,24 @@ struct PlayerOptionsPanel: View {
     }
 
     @ViewBuilder private var sourceFilters: some View {
-        let all = engine.sources
+        let all = baseSources
         let qualities = QualityFilter.allCases.filter { f in f == .all || all.contains { f.matches($0.quality) } }
         let addons = addonOptions
         let hasFailing = all.contains { (penalties[$0.server] ?? 0) >= 2 }
-        if qualities.count > 2 || addons.count > 1 || hasFailing {
+        if qualities.count > 2 || addons.count > 1 || hasFailing || hasPlugins {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    if hasPlugins {
+                        ChipButton(
+                            title: engine.pluginsLoaded ? chipTitle("Plugins", engine.pluginSources.count) : "Plugins",
+                            isSelected: pluginFilter
+                        ) {
+                            pick {
+                                pluginFilter.toggle()
+                                if pluginFilter { engine.loadPluginSources() }
+                            }
+                        }
+                    }
                     if qualities.count > 2 {
                         ForEach(qualities) { f in
                             ChipButton(title: f.rawValue, isSelected: qualityFilter == f) { pick { qualityFilter = f } }
@@ -596,6 +626,7 @@ struct PlayerOptionsPanel: View {
         case .relayed: bits.append("Relay")
         }
         if let a = s.audio { bits.append(a) }
+        if s.isPlugin, let first = s.detail?.split(whereSeparator: \.isNewline).first { bits.append(String(first)) }
         return bits.joined(separator: " · ")
     }
 

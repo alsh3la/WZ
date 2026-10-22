@@ -20,9 +20,9 @@ import UniformTypeIdentifiers
 enum LRCEditorDS {
     static let bgColor        = UIColor(Theme.bg)
     static let cardBg         = UIColor(Theme.cardBg)
-    static let accent         = UIColor(Theme.accent)
-    static let accentDim      = UIColor(Theme.accentDim)
-    static let danger         = UIColor(Theme.danger)
+    static var accent: UIColor { UIColor(AccentThemeManager.shared.current.accent) }
+    static var accentDim: UIColor { UIColor(AccentThemeManager.shared.current.accent).withAlphaComponent(0.65) }
+    static let danger         = UIColor(DefaultMenuTokens().colors.destructive)   // app destructive red (was the Theme.danger pink)
     static let textDim        = UIColor(Theme.textDim)
     static let textSilver     = UIColor(Theme.textMid)
     static let textBright     = UIColor(Theme.textBright)
@@ -34,7 +34,7 @@ enum LRCEditorDS {
     static let inputBg        = UIColor.white.withAlphaComponent(0.04)
     static let secondaryBg    = UIColor.white.withAlphaComponent(0.06)
     static let secondaryHover = UIColor.white.withAlphaComponent(0.1)
-    static let accentHover    = UIColor(Theme.accent).withAlphaComponent(0.85)
+    static var accentHover: UIColor { UIColor(AccentThemeManager.shared.current.accent).withAlphaComponent(0.85) }
 
     static var monoFont: UIFont {
         UIFont(name: "Menlo-Regular", size: 13) ?? UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)

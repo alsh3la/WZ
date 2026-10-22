@@ -67,6 +67,44 @@ enum MainTab: Int, CaseIterable {
     }
 }
 
+// MARK: - Library source + long-press menus
+
+/// What the Library tab shows. Chosen from the Library icon's long-press menu and remembered.
+enum LibraryTabSource: String, CaseIterable {
+    case documents, r2
+
+    var title: String { self == .documents ? "Documents" : "Cloudflare R2" }
+    var symbol: String { self == .documents ? "folder.fill" : "cloud.fill" }
+}
+
+/// Tabs that own a long-press menu. One menu is open at a time.
+fileprivate enum TabMenu {
+    case watch, browser, library
+
+    var tab: MainTab {
+        switch self {
+        case .watch:   return .tvShows
+        case .browser: return .browser
+        case .library: return .folder
+        }
+    }
+    var width: CGFloat { self == .watch ? 170 : 220 }
+    var itemCount: Int { self == .watch ? 4 : 2 }
+    /// Same 44-pt pills with 10-pt gaps the menus have always used.
+    var height: CGFloat { CGFloat(itemCount) * 44 + CGFloat(itemCount - 1) * 10 }
+}
+
+fileprivate extension MainTab {
+    var menu: TabMenu? {
+        switch self {
+        case .tvShows: return .watch
+        case .browser: return .browser
+        case .folder:  return .library
+        default:       return nil
+        }
+    }
+}
+
 // MARK: - Placeholder (swap in your real views)
 
 private struct TabPlaceholderView: View {
@@ -107,19 +145,11 @@ private struct TabBarHeightKey: PreferenceKey {
     }
 }
 
-/// Where the Watch tab icon sits, so its long-press menu can float right above it.
-private struct WatchTabAnchorKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
-
-/// Where the Browser tab icon sits, so its long-press menu can float right above it.
-private struct BrowserTabAnchorKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
+/// Where every tab icon sits, so a long-press menu can float right above its icon.
+private struct TabAnchorsKey: PreferenceKey {
+    static var defaultValue: [MainTab: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [MainTab: Anchor<CGRect>], nextValue: () -> [MainTab: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
     }
 }
 
@@ -147,8 +177,11 @@ struct MainAppView: View {
     @State private var swapPulse: Bool = false
     @State private var suppressTapTab: MainTab?  // swallows the tap that follows a long-press (Browser / Watch)
     @AppStorage("library.selectedKind") private var libraryKindRaw = MediaKind.movie.rawValue  // read by MediaLibraryView
-    @State private var showWatchMenu = false
-    @State private var showBrowserMenu = false      // long-press menu on the Browser icon
+    @State private var openMenu: TabMenu?           // long-press menu currently floating above a tab icon
+    @AppStorage("library.source") private var librarySourceRaw = LibraryTabSource.documents.rawValue
+    // Owned here (not by the R2 view) so the bucket, folder and any running transfer survive
+    // switching tabs — the tab content below is rebuilt on every switch.
+    @StateObject private var r2Model = R2BrowserModel(auth: .shared)
     @State private var showPasswordManager = false  // PasswordManager.swift
     @AppStorage("watch.showsStreaming") private var watchShowsStreaming = false  // Watch tab shows the add-on streaming UI (StreamingRootView.swift)
     @AppStorage("watch.showsJellyfin") private var watchShowsJellyfin = false  // Watch tab shows Jellyfin instead of Movies / TV Shows (JellyfinSetupView.swift)
@@ -195,8 +228,14 @@ struct MainAppView: View {
                         MenuView(path: $menuPath, bottomInset: tabBarHeight, downloadEngine: downloadEngine)
 
                     case .folder:
-                        // Library: Documents browser + mini terminal (FileManager.swift)
-                        LibraryView(path: $folderPath, bottomInset: tabBarHeight)
+                        // Library: Documents browser + mini terminal (FileManager.swift), or the
+                        // Cloudflare R2 browser (long-press the Library icon to switch).
+                        // R2 has no nested NavigationStack, so like Music it needs no extra inset.
+                        if librarySource == .r2 {
+                            R2BrowserView(auth: .shared, model: r2Model)
+                        } else {
+                            LibraryView(path: $folderPath, bottomInset: tabBarHeight)
+                        }
 
                     case .browser:
                         // Rendered by `browserLayer` below (kept alive across tab switches)
@@ -240,11 +279,11 @@ struct MainAppView: View {
         }
         .onChange(of: selectedTab) { _, new in
             if new == .browser { browserLoaded = true }
+            // Close a floating menu when the user lands somewhere else (tab changed by a
+            // share import, the avatar, a deep link…); landing on its own tab keeps it.
+            if let m = openMenu, new != m.tab { openMenu = nil }
         }
-        .onChange(of: page) { _, _ in
-            showWatchMenu = false
-            showBrowserMenu = false
-        }
+        .onChange(of: page) { _, _ in openMenu = nil }
         // A page sent from the Chrome extension: jump to the Browser tab (it opens the link itself).
         .onReceive(ExtensionBridge.shared.incoming) { _ in showBrowserForExtension() }
         // A link sent from the iOS share sheet (grim://open?url=…): same behaviour. The
@@ -294,11 +333,8 @@ struct MainAppView: View {
         .onPreferenceChange(TabBarHeightKey.self) { height in
             if height > 0 { tabBarHeight = height }
         }
-        .overlayPreferenceValue(WatchTabAnchorKey.self) { anchor in
-            watchMenuOverlay(anchor)
-        }
-        .overlayPreferenceValue(BrowserTabAnchorKey.self) { anchor in
-            browserMenuOverlay(anchor)
+        .overlayPreferenceValue(TabAnchorsKey.self) { anchors in
+            tabMenuOverlay(anchors)
         }
         .sheet(isPresented: $showPasswordManager) {
             PasswordManagerView()
@@ -347,8 +383,7 @@ struct MainAppView: View {
 
     /// Jumps to Music (page 2) and plays `url` with `queue` as the playlist.
     private func openInMusicTab(_ url: URL, queue: [URL]) {
-        showWatchMenu = false
-        showBrowserMenu = false
+        openMenu = nil
         if page == .primary { lastPrimary = selectedTab }
         withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
             page = .secondary
@@ -367,6 +402,7 @@ struct MainAppView: View {
 
     /// Jumps to the Library tab (page 1) after an import.
     private func showLibrary() {
+        librarySourceRaw = LibraryTabSource.documents.rawValue   // imports land in Documents, not R2
         if page == .secondary { lastSecondary = selectedTab }
         withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
             page = .primary
@@ -375,6 +411,8 @@ struct MainAppView: View {
     }
 
     // MARK: Title bar / tab bar style
+
+    private var librarySource: LibraryTabSource { LibraryTabSource(rawValue: librarySourceRaw) ?? .documents }
 
     private var barStyle: TitleBarStyle { titleBar.config.style }
 
@@ -527,7 +565,13 @@ struct MainAppView: View {
                         menuPath.removeLast(menuPath.count)
                     }
                 case .folder:
-                    if !folderPath.isEmpty {
+                    if librarySource == .r2 {
+                        // Already on R2: folder → bucket root → buckets overview.
+                        if !r2Model.showOverview {
+                            if !r2Model.pathPrefix.isEmpty { r2Model.go(to: "") }
+                            else { r2Model.showOverviewScreen() }
+                        }
+                    } else if !folderPath.isEmpty {
                         folderPath.removeLast(folderPath.count)
                     }
                 case .perks:
@@ -549,65 +593,125 @@ struct MainAppView: View {
         .buttonStyle(TabPressStyle())
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                if tab == .browser { openBrowserMenu() }
-                else if tab == .tvShows { openWatchMenu() }
+                if let menu = tab.menu { openTabMenu(menu) }
             },
-            including: (tab == .browser || tab == .tvShows) ? .all : .none
+            including: tab.menu != nil ? .all : .none
         )
+        // VoiceOver / Switch Control can't long-press: expose the same menu as an action.
+        .accessibilityActions {
+            if let menu = tab.menu {
+                Button("\(tab.label) options") { openTabMenu(menu) }
+            }
+        }
         .frame(maxWidth: .infinity)
-        .anchorPreference(key: WatchTabAnchorKey.self, value: .bounds) { anchor in
-            tab == .tvShows ? anchor : nil
-        }
-        .anchorPreference(key: BrowserTabAnchorKey.self, value: .bounds) { anchor in
-            tab == .browser ? anchor : nil
-        }
+        .anchorPreference(key: TabAnchorsKey.self, value: .bounds) { [tab: $0] }
     }
 
-    // MARK: Watch long-press menu (Movies / TV Shows)
+    // MARK: Long-press menus (Library / Watch / Browser)
 
-    /// Long-press on the Watch icon: two floating options above it.
-    private func openWatchMenu() {
-        suppressTapTab = .tvShows
+    private func openTabMenu(_ menu: TabMenu) {
+        suppressTapTab = menu.tab
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        showBrowserMenu = false
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { showWatchMenu = true }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { openMenu = menu }
+        // Safety net: the tap that follows the long-press is swallowed once; if it never
+        // arrives, don't keep eating real taps.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if suppressTapTab == .tvShows { suppressTapTab = nil }
+            if suppressTapTab == menu.tab { suppressTapTab = nil }
         }
     }
 
-    private func closeWatchMenu() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { showWatchMenu = false }
+    private func closeTabMenu() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { openMenu = nil }
+        // Choosing an option must never leave a stale "swallow the next tap" flag behind
+        // (it used to linger for 2 s, so tapping the icon right after a choice did nothing).
+        suppressTapTab = nil
     }
 
     @ViewBuilder
-    private func watchMenuOverlay(_ anchor: Anchor<CGRect>?) -> some View {
-        if showWatchMenu, let anchor {
+    private func tabMenuOverlay(_ anchors: [MainTab: Anchor<CGRect>]) -> some View {
+        if let menu = openMenu, let anchor = anchors[menu.tab] {
             GeometryReader { proxy in
                 let rect = proxy[anchor]
-                let width: CGFloat = 170
-                let height: CGFloat = 44 * 4 + 30
-                let x = min(max(rect.midX, width / 2 + 16), proxy.size.width - width / 2 - 16)
+                let x = min(max(rect.midX, menu.width / 2 + 16), proxy.size.width - menu.width / 2 - 16)
 
                 ZStack {
                     Color.black.opacity(0.35)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
-                        .onTapGesture { closeWatchMenu() }
+                        .onTapGesture { closeTabMenu() }
                         .transition(.opacity)
 
                     VStack(spacing: 10) {
-                        streamingOption()
-                        jellyfinOption()
-                        watchOption(.movie)
-                        watchOption(.tvShow)
+                        switch menu {
+                        case .library:
+                            ForEach(LibraryTabSource.allCases, id: \.self) { libraryOption($0) }
+                        case .watch:
+                            streamingOption()
+                            jellyfinOption()
+                            watchOption(.movie)
+                            watchOption(.tvShow)
+                        case .browser:
+                            browserOption(symbol: "gearshape.fill", title: "Browser Settings") {
+                                openBrowserSettings()
+                            }
+                            browserOption(symbol: "key.fill", title: "Password Manager") {
+                                showPasswordManager = true
+                            }
+                        }
                     }
-                    .frame(width: width)
-                    .position(x: x, y: rect.minY - 16 - height / 2)
+                    .frame(width: menu.width)
+                    .position(x: x, y: rect.minY - 16 - menu.height / 2)
                     .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
                 }
             }
         }
+    }
+
+    /// Library menu entry: Documents / Cloudflare R2. R2 shows a green dot when signed in.
+    private func libraryOption(_ source: LibraryTabSource) -> some View {
+        let selected = librarySource == source
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            librarySourceRaw = source.rawValue
+            closeTabMenu()
+            if selectedTab != .folder {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .folder }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: source.symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(source == .r2 ? Color(red: 0.96, green: 0.51, blue: 0.13) : nil) // Cloudflare orange
+                Text(source.title)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                } else if source == .r2, R2AuthManager.shared.authRecord != nil {
+                    Circle().fill(Color.green).frame(width: 7, height: 7)
+                }
+            }
+            .foregroundColor(selected ? .white : .white.opacity(0.85))
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.11, green: 0.11, blue: 0.12))
+                    .overlay(Capsule().fill(Color.white.opacity(selected ? 0.14 : 0)))
+                    .overlay(
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+            )
+        }
+        .buttonStyle(TabPressStyle())
     }
 
     /// Top entry of the Watch menu (above Jellyfin). Switches the Watch tab to the
@@ -617,7 +721,7 @@ struct MainAppView: View {
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             watchShowsStreaming = true
-            closeWatchMenu()
+            closeTabMenu()
             if selectedTab != .tvShows {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
             }
@@ -664,7 +768,7 @@ struct MainAppView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             watchShowsStreaming = false
             watchShowsJellyfin = true
-            closeWatchMenu()
+            closeTabMenu()
             if selectedTab != .tvShows {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
             }
@@ -714,7 +818,7 @@ struct MainAppView: View {
             libraryKindRaw = kind.rawValue
             watchShowsJellyfin = false   // back from Jellyfin to the local library
             watchShowsStreaming = false
-            closeWatchMenu()
+            closeTabMenu()
             if selectedTab != .tvShows {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { selectedTab = .tvShows }
             }
@@ -754,57 +858,10 @@ struct MainAppView: View {
 
     // MARK: Browser long-press menu (Browser Settings / Password Manager)
 
-    /// Long-press on the Browser icon: two floating options above it.
-    private func openBrowserMenu() {
-        suppressTapTab = .browser
-        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        showWatchMenu = false
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { showBrowserMenu = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if suppressTapTab == .browser { suppressTapTab = nil }
-        }
-    }
-
-    private func closeBrowserMenu() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { showBrowserMenu = false }
-    }
-
-    @ViewBuilder
-    private func browserMenuOverlay(_ anchor: Anchor<CGRect>?) -> some View {
-        if showBrowserMenu, let anchor {
-            GeometryReader { proxy in
-                let rect = proxy[anchor]
-                let width: CGFloat = 220
-                let height: CGFloat = 44 * 2 + 10
-                let x = min(max(rect.midX, width / 2 + 16), proxy.size.width - width / 2 - 16)
-
-                ZStack {
-                    Color.black.opacity(0.35)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture { closeBrowserMenu() }
-                        .transition(.opacity)
-
-                    VStack(spacing: 10) {
-                        browserOption(symbol: "gearshape.fill", title: "Browser Settings") {
-                            openBrowserSettings()
-                        }
-                        browserOption(symbol: "key.fill", title: "Password Manager") {
-                            showPasswordManager = true
-                        }
-                    }
-                    .frame(width: width)
-                    .position(x: x, y: rect.minY - 16 - height / 2)
-                    .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
-                }
-            }
-        }
-    }
-
     private func browserOption(symbol: String, title: String, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            closeBrowserMenu()
+            closeTabMenu()
             action()
         } label: {
             HStack(spacing: 10) {
