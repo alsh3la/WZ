@@ -311,10 +311,15 @@ struct PlayerOptionsPanel: View {
         return engine.sources.isEmpty ? "No sources for this title." : "No sources match these filters."
     }
 
+    /// A chip whose add-on no longer has sources must not keep hiding the rest.
+    private var activeAddonFilter: String? {
+        addonFilter.flatMap { id in baseSources.contains { $0.addonID == id } ? id : nil }
+    }
+
     private var visibleSources: [StreamSource] {
         baseSources.filter { s in
             qualityFilter.matches(s.quality)
-                && (addonFilter == nil || s.addonID == addonFilter)
+                && (activeAddonFilter == nil || s.addonID == activeAddonFilter)
                 && !(hideFailing && (penalties[s.server] ?? 0) >= 2)
         }
     }
@@ -364,7 +369,7 @@ struct PlayerOptionsPanel: View {
                     }
                     if addons.count > 1 {
                         ForEach(addons, id: \.id) { a in
-                            ChipButton(title: a.name, isSelected: addonFilter == a.id) {
+                            ChipButton(title: a.name, isSelected: activeAddonFilter == a.id) {
                                 pick { addonFilter = addonFilter == a.id ? nil : a.id }
                             }
                         }

@@ -122,7 +122,7 @@ extension URL {
         return URL(string: s)
     }
 
-    /// Like `lenient`, but upgrades http:// to https:// (ATS blocks cleartext).
+    /// Like `lenient`, but upgrades http:// to https:// (ATS blocks cleartext). Images only.
     static func lenientSecure(_ s: String?) -> URL? {
         guard let u = lenient(s) else { return nil }
         guard u.scheme?.lowercased() == "http",

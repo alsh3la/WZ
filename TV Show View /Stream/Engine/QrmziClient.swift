@@ -122,14 +122,6 @@ public actor QrmziClient {
         return found
     }
 
-    /// Refreshes only when the last refresh is older than `maxAge` (default 6 hours).
-    @discardableResult
-    public func refreshAddonsIfStale(maxAge: TimeInterval = 6 * 3600) async -> [AddonUpdate] {
-        guard Date().timeIntervalSince(lastRefresh) >= maxAge else { return [] }
-        return await refreshAddons()
-    }
-    // Paste inside `actor QrmziClient`, under `refreshAddons()`.
-     
     /// Re-fetches ONE add-on's manifest. `ok` is false when it couldn't be downloaded (last good copy is kept).
     public func refreshAddon(manifestURL: URL) async -> (ok: Bool, update: AddonUpdate?) {
         guard saved.contains(where: { $0.url == manifestURL }) else { return (false, nil) }
@@ -141,12 +133,18 @@ public actor QrmziClient {
         updates[manifestURL] = u
         return (true, u)
     }
-     
+
     /// Re-fetches ONE plugin repo's manifest.
     public func refreshPlugin(manifestURL: URL) async -> Bool {
         (try? await PluginHost.shared.manifest(manifestURL, refresh: true)) != nil
     }
-     
+
+    /// Refreshes only when the last refresh is older than `maxAge` (default 6 hours).
+    @discardableResult
+    public func refreshAddonsIfStale(maxAge: TimeInterval = 6 * 3600) async -> [AddonUpdate] {
+        guard Date().timeIntervalSince(lastRefresh) >= maxAge else { return [] }
+        return await refreshAddons()
+    }
 
     public func recentUpdates() -> [URL: AddonUpdate] { updates }
 
@@ -427,7 +425,7 @@ public actor QrmziClient {
     /// Each add-on loads its own manifest inside its own task (no waiting for all manifests first),
     /// and anything still pending after `maxWait` seconds is dropped. The stream finishes when all
     /// add-ons have answered or the cap hits. Results land in the same per-add-on cache `streams(for:)` uses.
-    public func streamBatches(for episode: Episode, maxWait: TimeInterval = 20) -> AsyncStream<[StreamSource]> {
+    public func streamBatches(for episode: Episode, maxWait: TimeInterval = 45) -> AsyncStream<[StreamSource]> {
         let jobs = saved.filter(\.enabled).map { client(for: $0.url) }
         let type = episode.type, id = episode.id
         return AsyncStream { continuation in
@@ -436,7 +434,11 @@ public actor QrmziClient {
                 await withTaskGroup(of: [StreamSource]?.self) { group in
                     for c in jobs {
                         group.addTask {
-                            guard let m = try? await c.manifest(), m.supports("stream", type: type, id: id) else { return [] }
+                            // A cached failure blocks manifest() for 30s: retry once, bypassing the back-off.
+                            let manifest: AddonManifest?
+                            if let m = try? await c.manifest() { manifest = m }
+                            else { manifest = try? await c.manifest(refresh: true) }
+                            guard let m = manifest, m.supports("stream", type: type, id: id) else { return [] }
                             return (try? await c.streams(type: type, id: id))?.sources ?? []
                         }
                     }
