@@ -56,6 +56,17 @@ private struct TMDBPosterSearch: Decodable {
     let results: [R]
 }
 
+private struct TMDBBackdropFind: Decodable {
+    struct R: Decodable { let backdrop_path: String? }
+    let movie_results: [R]
+    let tv_results: [R]
+}
+
+private struct TMDBBackdropSearch: Decodable {
+    struct R: Decodable { let backdrop_path: String? }
+    let results: [R]
+}
+
 // MARK: - Synced IMDb pin
 
 /// A thumbnail IMDb ID pinned for a show (Thumbnails → From IMDb ID…). Keyed by the show's item id.
@@ -95,12 +106,17 @@ final class TMDBStore: ObservableObject {
     private var showIDs: [String: Int]
     private var missingShows: Set<String> = []
     private var inflight: Set<String> = []
+    /// "movie|…" / "tv|…" -> TMDB backdrop path ("/abc.jpg"). Persisted; paths rarely change.
+    private var backdropPaths: [String: String] = [:]
+    private var missingBackdrops: Set<String> = []
+    private var backdropTasks: [String: Task<BackdropOutcome, Never>] = [:]
 
     var hasKey: Bool { !apiKey.isEmpty }
 
     private init() {
         apiKey = UserDefaults.standard.string(forKey: keyDefaults) ?? ""
         showIDs = (UserDefaults.standard.dictionary(forKey: idsDefaults) as? [String: Int]) ?? [:]
+        backdropPaths = (UserDefaults.standard.dictionary(forKey: "tmdb.backdropPaths") as? [String: String]) ?? [:]
         let d = UserDefaults.standard
         var migrated = false
         if let data = d.data(forKey: "tmdb.imdbOverrides.v2"),
@@ -124,6 +140,7 @@ final class TMDBStore: ObservableObject {
         apiKey = k
         UserDefaults.standard.set(k, forKey: keyDefaults)
         missingShows = []
+        missingBackdrops = []
         lastError = nil
         generation += 1
     }
@@ -270,6 +287,81 @@ final class TMDBStore: ObservableObject {
             }.value
         }
         await loadSeason(showKey: showKey, title: title, imdbID: imdbID, season: season)
+    }
+
+    // MARK: Backdrops (fanart)
+
+    private enum BackdropOutcome: Sendable { case found(String), absent, failed }
+
+    private func backdropKey(_ showKey: String, _ imdbID: String?, _ isSeries: Bool) -> String {
+        (isSeries ? "tv|" : "movie|") + resolveKey(showKey, imdbID)
+    }
+
+    private nonisolated static func backdropURL(_ path: String) -> URL? {
+        URL(string: "https://image.tmdb.org/t/p/w1280" + path)
+    }
+
+    /// Backdrop URL if it is already known (memory / saved), without any network. Lets the player show it instantly.
+    func cachedBackdrop(showKey: String, imdbID: String?, isSeries: Bool) -> URL? {
+        backdropPaths[backdropKey(showKey, imdbID, isSeries)].flatMap { Self.backdropURL($0) }
+    }
+
+    /// Landscape backdrop for a movie or series. Looks it up by IMDb ID (the user's pin wins),
+    /// then by title. Concurrent callers for the same title share one request. nil when there is
+    /// no key, no match, or the request failed (failures are not remembered, so they are retried).
+    func backdrop(showKey: String, title: String, imdbID: String?, isSeries: Bool) async -> URL? {
+        guard hasKey else { return nil }
+        let ck = backdropKey(showKey, imdbID, isSeries)
+        if let hit = backdropPaths[ck] { return Self.backdropURL(hit) }
+        if missingBackdrops.contains(ck) { return nil }
+
+        let apiKey = self.apiKey
+        let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
+        let task: Task<BackdropOutcome, Never>
+        if let running = backdropTasks[ck] {
+            task = running
+        } else {
+            task = Task.detached(priority: .userInitiated) { () async -> BackdropOutcome in
+                do {
+                    if let p = try await Self.fetchBackdrop(apiKey: apiKey, imdbID: lookupIMDb,
+                                                            title: title, isSeries: isSeries) { return .found(p) }
+                    return .absent
+                } catch let e as TMDBError {
+                    return e.notFound ? .absent : .failed
+                } catch {
+                    return .failed
+                }
+            }
+            backdropTasks[ck] = task
+        }
+        let outcome = await task.value
+        backdropTasks[ck] = nil
+        switch outcome {
+        case .found(let path):
+            backdropPaths[ck] = path
+            UserDefaults.standard.set(backdropPaths, forKey: "tmdb.backdropPaths")
+            return Self.backdropURL(path)
+        case .absent:
+            missingBackdrops.insert(ck)
+            return nil
+        case .failed:
+            return nil
+        }
+    }
+
+    private nonisolated static func fetchBackdrop(apiKey: String, imdbID: String?, title: String,
+                                                  isSeries: Bool) async throws -> String? {
+        if let imdbID {
+            let r = try await get(TMDBBackdropFind.self, path: "find/\(imdbID)",
+                                  query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey)
+            let ordered = isSeries ? r.tv_results + r.movie_results : r.movie_results + r.tv_results
+            if let p = ordered.compactMap(\.backdrop_path).first(where: { !$0.isEmpty }) { return p }
+        }
+        let q = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return nil }
+        let r = try await get(TMDBBackdropSearch.self, path: isSeries ? "search/tv" : "search/movie",
+                              query: [.init(name: "query", value: q)], apiKey: apiKey)
+        return r.results.compactMap(\.backdrop_path).first(where: { !$0.isEmpty })
     }
 
     // MARK: Poster search

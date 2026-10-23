@@ -24,24 +24,10 @@ enum MenuRoute: String, Hashable {
     case ADM
     case rsChat
     case photoExport
-    case twitterSearch
     case videoManager
     case subDLTester
     case github
     case settings
-}
-
-// MARK: - TwitterViewController Wrapper
-
-/// Bridges the UIKit-based TwitterViewController into SwiftUI.
-private struct TwitterSearchView: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> TwitterViewController {
-        TwitterViewController()
-    }
-
-    func updateUIViewController(_ uiViewController: TwitterViewController, context: Context) {
-        // No dynamic updates needed; the controller manages its own state.
-    }
 }
 
 // MARK: - VideoManagerView
@@ -171,8 +157,6 @@ struct MenuView: View {
               subtitle: "Local-network chat & file sharing", accent: \.teal),
         .init(id: .photoExport, icon: "photo.on.rectangle.angled", title: "Export Photos",
               subtitle: "Back up your library to a ZIP", accent: \.coral),
-        .init(id: .twitterSearch, icon: "magnifyingglass", title: "Twitter Search",
-              subtitle: "Search tweets via TwitterAPI.io", accent: \.pink),
         .init(id: .videoManager, icon: "play.rectangle.on.rectangle", title: "Video Cleaner",
               subtitle: "Clean Local Videos", accent: \.amber),
         .init(id: .subDLTester, icon: "captions.bubble", title: "Subtitles",
@@ -791,15 +775,6 @@ struct MenuView: View {
             // Uses a native nav bar (title + back button) to match the
             // Export Photos mock, unlike the other hidden-bar routes.
             PhotoExportView()
-                .safeAreaInset(edge: .bottom) {
-                    Color.clear.frame(height: bottomInset)
-                }
-
-        case .twitterSearch:
-            // TwitterViewController has its own UINavigationItem (search bar,
-            // title), so it uses a native nav bar like Photo Export rather
-            // than a hidden one.
-            TwitterSearchView()
                 .safeAreaInset(edge: .bottom) {
                     Color.clear.frame(height: bottomInset)
                 }

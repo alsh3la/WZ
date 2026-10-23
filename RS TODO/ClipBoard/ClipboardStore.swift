@@ -17,14 +17,6 @@
 //  • No polling (the website polls every 2 s; on a phone that drains battery).
 //    Fetches happen on screen appear, on returning to the foreground, and on pull-to-refresh
 //    (the view controller triggers them — see ClipboardViewController).
-//
-//  Writes (phase 2) go through the Worker's single-note endpoints (POST/PATCH/DELETE /api/clip),
-//  never by PUTting the whole array, so they can't overwrite what other devices just did.
-//  • create / edit  : wait for the server (the editor sheet shows errors), then update the list.
-//  • pin / move / delete : applied optimistically, rolled back if the server refuses.
-//  • A refresh that started before a write, or finishes while one is in flight, is discarded and
-//    re-run, so a stale snapshot can never wipe a note you just saved.
-//
 
 import Foundation
 import Combine
@@ -256,6 +248,36 @@ final class ClipboardStore: ObservableObject {
             }
             noteFailure(error)
             throw error
+        }
+    }
+
+    // MARK: Bulk writes (multi-select)
+
+    /// Each returns how many notes FAILED (0 = all good). Every note still goes through the
+    /// single-note endpoints with the same optimistic update + rollback rules.
+    func setPinned(ids: [String], pinned: Bool) async -> Int {
+        await runBatch(ids) { [self] id in try await setPinned(id: id, pinned: pinned) }
+    }
+
+    func moveNotes(ids: [String], toFolder folderId: String) async -> Int {
+        await runBatch(ids) { [self] id in try await moveNote(id: id, toFolder: folderId) }
+    }
+
+    func deleteNotes(ids: [String]) async -> Int {
+        await runBatch(ids) { [self] id in try await deleteNote(id: id) }
+    }
+
+    private func runBatch(_ ids: [String],
+                          _ op: @escaping @MainActor @Sendable (String) async throws -> Void) async -> Int {
+        await withTaskGroup(of: Bool.self) { group in
+            for id in ids {
+                group.addTask { @MainActor in
+                    do { try await op(id); return true } catch { return false }
+                }
+            }
+            var failed = 0
+            for await ok in group where !ok { failed += 1 }
+            return failed
         }
     }
 

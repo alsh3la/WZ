@@ -1,6 +1,7 @@
 import AVFoundation
 import MobileVLCKit
 import Observation
+import UIKit
 
 /// One selectable audio track of the current stream (language / channel variants).
 public struct StreamAudioTrack: Identifiable, Hashable, Sendable {
@@ -59,6 +60,9 @@ public final class PlaybackEngine {
     public private(set) var pluginSources: [StreamSource] = []
     public private(set) var pluginsLoading = false
     public private(set) var pluginsLoaded = false
+    /// True while the app is backgrounded: VLC's video output is detached (audio keeps playing).
+    /// PlayerSurface reads this so it doesn't re-attach the drawable behind our back.
+    public private(set) var videoSuspended = false
 
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
@@ -87,6 +91,9 @@ public final class PlaybackEngine {
     @ObservationIgnored private var subtitleFetchTask: Task<Void, Never>?
     @ObservationIgnored private var subtitleLoadTask: Task<Void, Never>?
     @ObservationIgnored private var audioPrefApplied = false
+    @ObservationIgnored private var isBackgrounded = false
+    @ObservationIgnored private var resumeAfterInterruption = false
+    @ObservationIgnored private var resyncTask: Task<Void, Never>?
     private static let subtitleLanguageKey = "qrmzi.subtitle.language"
     private static let preferredSourceDefaultsKey = "qrmzi.source.preferred"
     private static let audioLanguageKey = "qrmzi.audio.language"
@@ -96,14 +103,114 @@ public final class PlaybackEngine {
         self.progress = progress
         preferredSourceKey = UserDefaults.standard.string(forKey: Self.preferredSourceDefaultsKey)
         startTicker()
+        observeLifecycle()
     }
 
     /// Call once at app start (or before first playback).
-    public static func configureAudioSession() {
+    public static func configureAudioSession() { activateAudioSession() }
+
+    /// Sets the playback category and (re)activates the session. Safe to call repeatedly:
+    /// iOS deactivates the session on interruptions (calls, Siri, other apps), and it must be re-armed.
+    public static func activateAudioSession() {
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
         #endif
+    }
+
+    // MARK: App lifecycle / audio session
+
+    /// Why this exists: when the app leaves the foreground iOS stops drawing VLC's video surface,
+    /// but VLC keeps decoding and queueing frames for it. On return it rushes through the backlog
+    /// (jitter) while the audio clock has moved on (delayed / out-of-sync audio). So: detach the
+    /// video output while backgrounded (audio keeps playing), re-attach on return, then flush
+    /// buffers with a seek to the current time so audio and video restart on the same clock.
+    private func observeLifecycle() {
+        let nc = NotificationCenter.default
+        _ = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appDidEnterBackground() }
+        }
+        _ = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { Self.activateAudioSession(); self?.isBackgrounded = false }
+        }
+        _ = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appDidBecomeActive() }
+        }
+        _ = nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
+            MainActor.assumeIsolated { self?.handleInterruption(type, options: options) }
+        }
+        _ = nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            MainActor.assumeIsolated { self?.handleRouteChange(reason) }
+        }
+        _ = nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { Self.configureAudioSession(); self?.scheduleResync() }
+        }
+    }
+
+    private func appDidEnterBackground() {
+        isBackgrounded = true
+        resyncTask?.cancel()
+        guard episode != nil else { return }
+        saveProgress(force: true)
+        if !videoSuspended {
+            videoSuspended = true
+            player.drawable = nil   // stop rendering to a surface iOS is no longer drawing
+        }
+    }
+
+    private func appDidBecomeActive() {
+        isBackgrounded = false
+        Self.activateAudioSession()
+        guard videoSuspended else { return }
+        videoSuspended = false      // PlayerSurface re-attaches the drawable on its next update
+        scheduleResync()
+    }
+
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType?, options: AVAudioSession.InterruptionOptions) {
+        switch type {
+        case .began:
+            resumeAfterInterruption = (state == .playing)
+            if player.isPlaying { player.pause() }
+        case .ended:
+            Self.activateAudioSession()
+            if resumeAfterInterruption, options.contains(.shouldResume) {
+                player.play()
+                scheduleResync()
+            }
+            resumeAfterInterruption = false
+        default: break
+        }
+    }
+
+    private func handleRouteChange(_ reason: AVAudioSession.RouteChangeReason?) {
+        switch reason {
+        case .oldDeviceUnavailable:          // headphones unplugged / Bluetooth lost
+            if player.isPlaying { player.pause() }
+        case .newDeviceAvailable:            // new output has its own latency: re-sync to it
+            scheduleResync()
+        default: break
+        }
+    }
+
+    /// Seeks to the current time shortly after a disruption. Flushes VLC's audio / video buffers
+    /// so both restart together; also redraws the frame when paused.
+    private func scheduleResync() {
+        resyncTask?.cancel()
+        resyncTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled, !self.isBackgrounded, self.episode != nil,
+                  self.state == .playing || self.state == .paused else { return }
+            let now = self.currentSeconds()
+            guard now.isFinite, now > 0.5 else { return }
+            self.seek(to: now)
+        }
     }
 
     // MARK: Controls
@@ -258,6 +365,7 @@ public final class PlaybackEngine {
 
     public func stop() {
         playTask?.cancel()
+        resyncTask?.cancel()
         saveProgress(force: true)
         cancelCollecting()
         player.stop()
@@ -428,8 +536,8 @@ public final class PlaybackEngine {
                 if !sought, mediaLength() > 0 {
                     player.time = VLCTime(int: Int32(min(resume * 1000, Double(Int32.max))))
                     sought = true
-                } else if player.videoSize.width > 0, player.videoSize.height > 0 {
-                    return true
+                } else if videoSuspended || (player.videoSize.width > 0 && player.videoSize.height > 0) {
+                    return true   // backgrounded: no video surface, audio-only is a success
                 }
             }
             try? await Task.sleep(for: .milliseconds(200))
@@ -666,8 +774,10 @@ public final class PlaybackEngine {
         let length = mediaLength()
         if length > 0, abs(length - duration) >= 0.5 { duration = length }
 
-        updateSubtitle(at: now)
-        refreshAudioTracks()
+        if !isBackgrounded {   // nothing is drawn in the background; skip the UI-only work
+            updateSubtitle(at: now)
+            refreshAudioTracks()
+        }
         saveProgress(force: false)
 
         // Warm the next episode's stream list so auto-advance starts instantly.

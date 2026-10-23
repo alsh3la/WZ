@@ -17,15 +17,21 @@ import UIKit
 
 struct PlayerSurface: UIViewRepresentable {
     let player: VLCMediaPlayer
+    /// True while the app is backgrounded: keep VLC detached from the view.
+    var suspended = false
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .black
-        player.drawable = view
+        if !suspended { player.drawable = view }
         return view
     }
 
     func updateUIView(_ view: UIView, context: Context) {
+        if suspended {
+            if player.drawable != nil { player.drawable = nil }
+            return
+        }
         if (player.drawable as? UIView) !== view { player.drawable = view }
     }
 

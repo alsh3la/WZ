@@ -133,6 +133,7 @@ struct MediaDetailView: View {
         .task {
             await model.load(item, client: hub.client)
             if let d = detail, selectedSeason == nil { selectedSeason = hub.target(for: d).episode.season }
+            if let d = rawDetail { hub.prefetchBackdrop(for: d) }   // backdrop ready before Play is tapped
         }
     }
 

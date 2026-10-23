@@ -60,7 +60,8 @@ struct StreamPlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerSurface(player: engine.player).ignoresSafeArea()
+            PlayerSurface(player: engine.player, suspended: engine.videoSuspended).ignoresSafeArea()
+            backdropLayer
             gestureLayer
             subtitleOverlay
             if showControls { controls.transition(.opacity) }
@@ -72,23 +73,48 @@ struct StreamPlayerView: View {
             if showOptions { PlayerOptionsPanel(initialTab: optionsTab) { showOptions = false; interact() } }
         }
         .animation(.easeInOut(duration: 0.2), value: showControls)
+        .animation(.easeInOut(duration: 0.5), value: showBackdrop)   // fades out when playback starts
         .animation(.easeInOut(duration: 0.22), value: showOptions)
         .animation(.easeInOut(duration: 0.15), value: flashForward)
         .animation(.easeInOut(duration: 0.15), value: boosting)
         .animation(.easeOut(duration: 0.12), value: levelHUD)
         .tint(theme.accent)
+        .onChange(of: engine.state) { _, new in
+            // Initial boot is over once video plays (or the attempt failed): release the boot-time lock.
+            switch new {
+            case .playing, .failed: OrientationController.releaseAfterBoot()
+            default: break
+            }
+        }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            OrientationController.lockLandscape()   // no-op when the hub already locked
             scheduleHide()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            OrientationController.restore()
             endBoost()
             if let b = originalBrightness { UIScreen.main.brightness = b }   // give the screen back as it was
         }
+    }
+
+    // MARK: Backdrop
+
+    /// Visible while streams are being found / started, on failure, and while paused; gone once video plays.
+    private var showBackdrop: Bool {
+        guard hub.playingBackdrop != nil else { return false }
+        switch engine.state {
+        case .resolving, .starting, .paused, .failed: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder private var backdropLayer: some View {
+        if showBackdrop { PlayerBackdropView(url: hub.playingBackdrop).transition(.opacity) }
     }
 
     // MARK: Gestures
@@ -404,6 +430,7 @@ struct StreamPlayerView: View {
                     .font(.system(size: 14, weight: .medium, design: .rounded))
                     .foregroundColor(BS.secondary)
             }
+            .shadow(color: .black.opacity(0.75), radius: 4)   // stays readable over the clear backdrop
             .allowsHitTesting(false)
         } else if let message = failureMessage {
             VStack(spacing: 14) {

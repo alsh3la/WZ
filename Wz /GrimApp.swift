@@ -5,9 +5,20 @@
 //
 
 import SwiftUI
+import UIKit
+
+/// Reports which orientations the app allows right now. The streaming player locks landscape while
+/// it boots (see OrientationController.swift); at all other times this returns the Info.plist set.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationController.mask
+    }
+}
 
 @main
 struct Wz: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {

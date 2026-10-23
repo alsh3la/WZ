@@ -35,6 +35,8 @@ final class StreamingHub {
 
     var showPlayer = false
     private(set) var playingTitle = ""
+    /// Backdrop the player shows while the stream loads (TMDB fanart, else the add-on's background).
+    private(set) var playingBackdrop: URL?
     /// Bumped when the player closes so episode rows re-read watch progress.
     private(set) var progressVersion = 0
     /// Bumped when the add-on list changed so Discover reloads.
@@ -65,12 +67,50 @@ final class StreamingHub {
     func play(_ episode: Episode, in detail: MediaDetail) {
         playingTitle = detail.name
         playingDetail = detail
+        beginBackdrop(for: detail)
         history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
         engine.play(episode, queue: detail.episodes)
+        OrientationController.lockLandscape()   // landscape from the first frame of the boot screen
         showPlayer = true
     }
 
+    // MARK: Player backdrop
+
+    private static func isSeries(_ detail: MediaDetail) -> Bool { detail.type.lowercased() != "movie" }
+
+    /// Called when a title page finishes loading, so the TMDB lookup and image are ready before Play is tapped.
+    func prefetchBackdrop(for detail: MediaDetail) {
+        let tmdb = TMDBStore.shared
+        guard tmdb.hasKey else { return }
+        let imdb = OMDBStore.parseIMDbID(detail.itemID)
+        let series = Self.isSeries(detail)
+        Task {
+            if let url = await tmdb.backdrop(showKey: detail.itemID, title: detail.name, imdbID: imdb, isSeries: series) {
+                _ = await PosterLoader.load(url.absoluteString)
+            }
+        }
+    }
+
+    /// Sets the player's backdrop right away when it is known; otherwise resolves it in the background.
+    /// Without a TMDB key the add-on's own background is used.
+    private func beginBackdrop(for detail: MediaDetail) {
+        let tmdb = TMDBStore.shared
+        let fallback = detail.background ?? detail.poster
+        guard tmdb.hasKey else { playingBackdrop = fallback; return }
+        let imdb = OMDBStore.parseIMDbID(detail.itemID)
+        let series = Self.isSeries(detail)
+        playingBackdrop = tmdb.cachedBackdrop(showKey: detail.itemID, imdbID: imdb, isSeries: series)
+        guard playingBackdrop == nil else { return }
+        let id = detail.id
+        Task { [weak self] in
+            let found = await tmdb.backdrop(showKey: detail.itemID, title: detail.name, imdbID: imdb, isSeries: series)
+            guard let self, self.playingDetail?.id == id else { return }
+            self.playingBackdrop = found ?? fallback
+        }
+    }
+
     func closePlayer() {
+        OrientationController.restore()
         recordHistory()   // must run before stop(), which clears engine.episode
         engine.stop()
         showPlayer = false

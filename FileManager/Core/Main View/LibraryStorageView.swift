@@ -103,79 +103,130 @@ struct LibraryStorageView: View {
     }
 
     // MARK: Content
+    //
+    // One ForEach over ONE list of rows with stable ids. The old layout mixed conditional rows
+    // (`if d.trash > 0 { … }`) with several ForEach blocks; when a trashed file made the Trash
+    // row appear and a new file enter the "Largest" top 20 in the same update, SwiftUI's row
+    // count and UIKit's disagreed and the app crashed (NSInternalInconsistencyException).
+
+    private enum Row: Identifiable {
+        case summary
+        case kind(KindRow)
+        case trash
+        case artwork
+        case largestHeader
+        case largest(LibraryEntry)
+
+        var id: String {
+            switch self {
+            case .summary:        return "summary"
+            case .kind(let k):    return "kind-\(k.id)"
+            case .trash:          return "trash"
+            case .artwork:        return "artwork"
+            case .largestHeader:  return "largest-header"
+            case .largest(let e): return "file-\(e.url.path)"
+            }
+        }
+    }
+
+    private func rows(for d: Summary) -> [Row] {
+        var out: [Row] = [.summary]
+        out += d.kinds.map { Row.kind($0) }
+        if d.trash > 0   { out.append(.trash) }
+        if d.artwork > 0 { out.append(.artwork) }
+        if !d.largest.isEmpty {
+            out.append(.largestHeader)
+            out += d.largest.map { Row.largest($0) }
+        }
+        return out
+    }
 
     private func content(_ d: Summary) -> some View {
         List {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(ByteCountFormatter.string(fromByteCount: d.used, countStyle: .file))
-                        .font(.system(size: 34, weight: .heavy, design: .rounded)).foregroundColor(.white)
-                    Text("in Library, \(ByteCountFormatter.string(fromByteCount: d.free, countStyle: .file)) free on this device")
-                        .font(.system(size: 14, weight: .medium)).foregroundColor(LibraryTheme.secondary)
-                }
-                bar(d)
-            }
-            .padding(.vertical, 4)
-            .listRowBackground(Color.clear).listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 12, trailing: 20))
-
-            ForEach(d.kinds) { k in
-                HStack(spacing: 14) {
-                    Circle().fill(k.kind.tint).frame(width: 10, height: 10)
-                    Text(k.kind.title).font(.system(size: 16, weight: .medium)).foregroundColor(.white)
-                    Text("\(k.count)").font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
-                    Spacer(minLength: 0)
-                    Text(ByteCountFormatter.string(fromByteCount: k.bytes, countStyle: .file))
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.secondary)
-                }
-                .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 14, leading: 30, bottom: 14, trailing: 30))
-            }
-
-            if d.trash > 0 {
-                HStack(spacing: 14) {
-                    LibraryIconTile(symbol: "trash", side: 36)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Trash").font(.system(size: 16, weight: .medium)).foregroundColor(.white)
-                        Text(ByteCountFormatter.string(fromByteCount: d.trash, countStyle: .file))
-                            .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Button("Empty") { confirmEmpty = true }
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.danger)
-                        .buttonStyle(.plain)
-                }
-                .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
-            }
-
-            if d.artwork > 0 {
-                HStack(spacing: 14) {
-                    LibraryIconTile(symbol: "photo.stack", side: 36)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Artwork cache").font(.system(size: 16, weight: .medium)).foregroundColor(.white)
-                        Text("\(ByteCountFormatter.string(fromByteCount: d.artwork, countStyle: .file)) · not counted in Library")
-                            .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Button("Clear") { confirmClearArtwork = true }
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.danger)
-                        .buttonStyle(.plain)
-                }
-                .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
-            }
-
-            if !d.largest.isEmpty {
-                LibrarySectionLabel("Largest files")
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 4, trailing: 20))
-                ForEach(d.largest) { e in largeRow(e) }
+            ForEach(rows(for: d)) { row in
+                rowView(row, d)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: Row, _ d: Summary) -> some View {
+        switch row {
+        case .summary:        summaryRow(d)
+        case .kind(let k):    kindRow(k)
+        case .trash:          trashRow(d)
+        case .artwork:        artworkRow(d)
+        case .largestHeader:
+            LibrarySectionLabel("Largest files")
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 4, trailing: 20))
+        case .largest(let e): largeRow(e)
+        }
+    }
+
+    private func summaryRow(_ d: Summary) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ByteCountFormatter.string(fromByteCount: d.used, countStyle: .file))
+                    .font(.system(size: 34, weight: .heavy, design: .rounded)).foregroundColor(.white)
+                Text("in Library, \(ByteCountFormatter.string(fromByteCount: d.free, countStyle: .file)) free on this device")
+                    .font(.system(size: 14, weight: .medium)).foregroundColor(LibraryTheme.secondary)
+            }
+            bar(d)
+        }
+        .padding(.vertical, 4)
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 12, trailing: 20))
+    }
+
+    private func kindRow(_ k: KindRow) -> some View {
+        HStack(spacing: 14) {
+            Circle().fill(k.kind.tint).frame(width: 10, height: 10)
+            Text(k.kind.title).font(.system(size: 16, weight: .medium)).foregroundColor(.white)
+            Text("\(k.count)").font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+            Spacer(minLength: 0)
+            Text(ByteCountFormatter.string(fromByteCount: k.bytes, countStyle: .file))
+                .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.secondary)
+        }
+        .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 14, leading: 30, bottom: 14, trailing: 30))
+    }
+
+    private func trashRow(_ d: Summary) -> some View {
+        HStack(spacing: 14) {
+            LibraryIconTile(symbol: "trash", side: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Trash").font(.system(size: 16, weight: .medium)).foregroundColor(.white)
+                Text(ByteCountFormatter.string(fromByteCount: d.trash, countStyle: .file))
+                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Empty") { confirmEmpty = true }
+                .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.danger)
+                .buttonStyle(.plain)
+        }
+        .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+    }
+
+    private func artworkRow(_ d: Summary) -> some View {
+        HStack(spacing: 14) {
+            LibraryIconTile(symbol: "photo.stack", side: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Artwork cache").font(.system(size: 16, weight: .medium)).foregroundColor(.white)
+                Text("\(ByteCountFormatter.string(fromByteCount: d.artwork, countStyle: .file)) · not counted in Library")
+                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Clear") { confirmClearArtwork = true }
+                .font(.system(size: 14, weight: .semibold)).foregroundColor(LibraryTheme.danger)
+                .buttonStyle(.plain)
+        }
+        .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
     }
 
     private func bar(_ d: Summary) -> some View {
@@ -209,24 +260,28 @@ struct LibraryStorageView: View {
         .listRowBackground(LibraryRowBackground()).listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { remove(e, permanently: false) } label: {
+            Button { moveToTrash(e) } label: {
                 Label("Trash", systemImage: "trash")
             }.tint(LibraryTheme.danger)
         }
         .contextMenu {
-            Button(role: .destructive) { remove(e, permanently: true) } label: {
-                Label("Delete permanently", systemImage: "xmark.bin")
+            Button(role: .destructive) { moveToTrash(e) } label: {
+                Label("Move to Trash", systemImage: "trash")
             }
         }
     }
 
     // MARK: Data
 
-    private func remove(_ e: LibraryEntry, permanently: Bool) {
-        if permanently { try? FileManager.default.removeItem(at: e.url) }
-        else { _ = try? LibraryTrash.trash(e.url) }
-        onChange()
-        Task { await load() }
+    /// Soft-delete: the file goes to Documents/.Trash (restorable for 30 days) instead of being erased.
+    /// The list is updated ONCE, by `load()`, after the move has finished.
+    private func moveToTrash(_ e: LibraryEntry) {
+        let url = e.url
+        Task {
+            _ = await Task.detached(priority: .userInitiated) { try? LibraryTrash.trash(url) }.value
+            onChange()
+            await load()
+        }
     }
 
     private func load() async {
