@@ -178,6 +178,7 @@ extension NetworkPanelViewController: UITableViewDataSource, UITableViewDelegate
         let entry = visible[indexPath.row]
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             UIMenu(children: [
+                PlaygroundPin.menu(for: entry),
                 UIAction(title: "Copy URL", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.string = entry.url },
                 UIAction(title: "Copy as cURL", image: UIImage(systemName: "terminal")) { _ in UIPasteboard.general.string = entry.curlCommand }
             ])
@@ -312,6 +313,7 @@ final class NetworkDetailViewController: InspectorDetailViewController {
 
         let e = entry
         let menu = UIMenu(children: [
+            PlaygroundPin.menu(for: e) { [weak self] role, ok in self?.showPinned(role, ok) },
             UIAction(title: "Copy URL", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.string = e.url },
             UIAction(title: "Copy as cURL", image: UIImage(systemName: "terminal")) { _ in UIPasteboard.general.string = e.curlCommand },
             UIAction(title: "Copy Response", image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = e.responseBody ?? "" },
@@ -319,6 +321,11 @@ final class NetworkDetailViewController: InspectorDetailViewController {
         ])
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: nil, image: UIImage(systemName: "ellipsis.circle"), primaryAction: nil, menu: menu)
         render()
+    }
+
+    private func showPinned(_ role: StepRole, _ ok: Bool) {
+        navigationItem.prompt = ok ? "Pinned as \(role.title) step" : "Couldn't pin this request"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in self?.navigationItem.prompt = nil }
     }
 
     private func render() {

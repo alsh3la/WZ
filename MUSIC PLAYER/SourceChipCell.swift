@@ -625,15 +625,16 @@ final class EngineTracklistHeaderView: UIView {
 }
 
 // MARK: - Mini player bar (clone of MusicView.miniPlayer)
+// Tap = Now Playing · swipe ← / → = next / previous · swipe down = stop & close · long-press = menu.
 
-final class EngineMiniPlayerBar: UIView {
+final class EngineMiniPlayerBar: UIView, UIContextMenuInteractionDelegate {
     var onTap: (() -> Void)?
 
     private let artworkView: UIImageView = {
         let iv = UIImageView()
         iv.backgroundColor = LibUI.tile
         iv.contentMode = .scaleAspectFill
-        iv.layer.cornerRadius = 10
+        iv.layer.cornerRadius = 11
         iv.layer.cornerCurve = .continuous
         iv.clipsToBounds = true
         iv.tintColor = LibUI.accentSoft
@@ -655,6 +656,8 @@ final class EngineMiniPlayerBar: UIView {
     }()
     private let playPauseButton = UIButton(type: .system)
     private let nextButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
+    private let progressTrack = UIView()
     private let progressFill = UIView()
     private var fraction: CGFloat = 0
     private var cancellable: AnyCancellable?
@@ -662,7 +665,7 @@ final class EngineMiniPlayerBar: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = LibUI.bar
-        layer.cornerRadius = 22
+        layer.cornerRadius = 24
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
         layer.borderColor = LibUI.stroke.cgColor
@@ -673,38 +676,60 @@ final class EngineMiniPlayerBar: UIView {
         textStack.spacing = 2
         textStack.translatesAutoresizingMaskIntoConstraints = false
 
-        for b in [self.playPauseButton, self.nextButton] {
+        for b in [self.playPauseButton, self.nextButton, self.closeButton] {
             b.tintColor = .white
             b.translatesAutoresizingMaskIntoConstraints = false
         }
-        self.nextButton.setImage(UIImage(systemName: "forward.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)), for: .normal)
+        self.playPauseButton.backgroundColor = LibUI.accent
+        self.playPauseButton.layer.cornerRadius = 20
+        self.nextButton.setImage(UIImage(systemName: "forward.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)), for: .normal)
+        self.closeButton.tintColor = LibUI.secondary
+        self.closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)), for: .normal)
+        self.closeButton.accessibilityLabel = "Stop and close player"
         self.playPauseButton.addTarget(self, action: #selector(self.playPauseTapped), for: .touchUpInside)
         self.nextButton.addTarget(self, action: #selector(self.nextTapped), for: .touchUpInside)
+        self.closeButton.addTarget(self, action: #selector(self.closeTapped), for: .touchUpInside)
 
+        self.progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        self.progressTrack.layer.cornerRadius = 1.5
+        self.progressTrack.clipsToBounds = true
         self.progressFill.backgroundColor = LibUI.accent
+        self.progressTrack.addSubview(self.progressFill)
 
-        [self.artworkView, textStack, self.playPauseButton, self.nextButton, self.progressFill].forEach { addSubview($0) }
+        [self.artworkView, textStack, self.playPauseButton, self.nextButton, self.closeButton, self.progressTrack].forEach { addSubview($0) }
+
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.barTapped)))
+        for dir: UISwipeGestureRecognizer.Direction in [.left, .right, .down] {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(self.swiped(_:)))
+            swipe.direction = dir
+            addGestureRecognizer(swipe)
+        }
+        addInteraction(UIContextMenuInteraction(delegate: self))
 
         NSLayoutConstraint.activate([
             self.artworkView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            self.artworkView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            self.artworkView.widthAnchor.constraint(equalToConstant: 44),
-            self.artworkView.heightAnchor.constraint(equalToConstant: 44),
+            self.artworkView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -3),
+            self.artworkView.widthAnchor.constraint(equalToConstant: 42),
+            self.artworkView.heightAnchor.constraint(equalToConstant: 42),
 
             textStack.leadingAnchor.constraint(equalTo: self.artworkView.trailingAnchor, constant: 12),
-            textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            textStack.centerYAnchor.constraint(equalTo: self.artworkView.centerYAnchor),
             textStack.trailingAnchor.constraint(equalTo: self.playPauseButton.leadingAnchor, constant: -8),
 
-            self.nextButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            self.nextButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            self.nextButton.widthAnchor.constraint(equalToConstant: 34),
-            self.nextButton.heightAnchor.constraint(equalToConstant: 38),
+            self.closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            self.closeButton.centerYAnchor.constraint(equalTo: self.artworkView.centerYAnchor),
+            self.closeButton.widthAnchor.constraint(equalToConstant: 26),
+            self.closeButton.heightAnchor.constraint(equalToConstant: 40),
+
+            self.nextButton.trailingAnchor.constraint(equalTo: self.closeButton.leadingAnchor),
+            self.nextButton.centerYAnchor.constraint(equalTo: self.artworkView.centerYAnchor),
+            self.nextButton.widthAnchor.constraint(equalToConstant: 32),
+            self.nextButton.heightAnchor.constraint(equalToConstant: 40),
 
             self.playPauseButton.trailingAnchor.constraint(equalTo: self.nextButton.leadingAnchor),
-            self.playPauseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            self.playPauseButton.widthAnchor.constraint(equalToConstant: 38),
-            self.playPauseButton.heightAnchor.constraint(equalToConstant: 38),
+            self.playPauseButton.centerYAnchor.constraint(equalTo: self.artworkView.centerYAnchor),
+            self.playPauseButton.widthAnchor.constraint(equalToConstant: 40),
+            self.playPauseButton.heightAnchor.constraint(equalToConstant: 40),
         ])
 
         self.cancellable = EnginePlayerState.shared.$currentTime
@@ -715,7 +740,8 @@ final class EngineMiniPlayerBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        self.progressFill.frame = CGRect(x: 0, y: bounds.height - 2, width: bounds.width * self.fraction, height: 2)
+        self.progressTrack.frame = CGRect(x: 16, y: bounds.height - 9, width: max(bounds.width - 32, 0), height: 3)
+        self.progressFill.frame = CGRect(x: 0, y: 0, width: self.progressTrack.bounds.width * self.fraction, height: 3)
     }
 
     private func refreshProgress() {
@@ -725,13 +751,35 @@ final class EngineMiniPlayerBar: UIView {
 
     @objc private func playPauseTapped() { MediaEnginePlaybackRegistry.shared.togglePlayPause() }
     @objc private func nextTapped() { MediaEnginePlaybackRegistry.shared.next() }
+    @objc private func closeTapped() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        MediaEnginePlaybackRegistry.shared.stop()
+    }
     @objc private func barTapped() { self.onTap?() }
+    @objc private func swiped(_ g: UISwipeGestureRecognizer) {
+        switch g.direction {
+        case .left:  UIImpactFeedbackGenerator(style: .light).impactOccurred(); MediaEnginePlaybackRegistry.shared.next()
+        case .right: UIImpactFeedbackGenerator(style: .light).impactOccurred(); MediaEnginePlaybackRegistry.shared.previous()
+        case .down:  self.closeTapped()
+        default: break
+        }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        UIContextMenuConfiguration(actionProvider: { _ in
+            UIMenu(children: [
+                UIAction(title: "Stop & Close Player", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { _ in
+                    MediaEnginePlaybackRegistry.shared.stop()
+                },
+            ])
+        })
+    }
 
     func configure(track: EngineTrack?, isPlaying: Bool) {
         self.titleLabel.text = track?.title ?? "Not Playing"
         self.subtitleLabel.text = track?.subtitle ?? track?.formattedDuration ?? "—"
         let symbol = isPlaying ? "pause.fill" : "play.fill"
-        self.playPauseButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)), for: .normal)
+        self.playPauseButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
         self.artworkBinder.set(
             urlString: track?.lowResArtworkUrl ?? track?.highResArtworkUrl,
             placeholder: UIImage(systemName: "music.note", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))

@@ -60,6 +60,8 @@ final class BrowserSettingsStore: ObservableObject {
     @Published var saveHistory: Bool { didSet { defaults.set(saveHistory, forKey: "bs.saveHistory") } }
     @Published var extensionEnabled: Bool { didSet { defaults.set(extensionEnabled, forKey: "bs.extension") } }
     @Published var hideInspector: Bool { didSet { defaults.set(hideInspector, forKey: "bs.hideInspector") } }
+    /// Adds the "Playground" tab (record requests, pin them as addon steps) to the inspector.
+    @Published var playgroundEnabled: Bool { didSet { defaults.set(playgroundEnabled, forKey: "bs.playground") } }
     @Published var webKitFirstDownloads: Bool { didSet { defaults.set(webKitFirstDownloads, forKey: "bs.webkitFirst") } }
     @Published var backgroundPlayback: Bool { didSet { defaults.set(backgroundPlayback, forKey: "bs.bgPlay") } }
     @Published var history: [BrowserHistoryEntry] { didSet { save(history, key: "bs.history") } }
@@ -77,6 +79,7 @@ final class BrowserSettingsStore: ObservableObject {
         javaScriptEnabled = d.object(forKey: "bs.js") as? Bool ?? true
         saveHistory = d.object(forKey: "bs.saveHistory") as? Bool ?? true
         hideInspector = d.object(forKey: "bs.hideInspector") as? Bool ?? false
+        playgroundEnabled = d.object(forKey: "bs.playground") as? Bool ?? true
         webKitFirstDownloads = d.object(forKey: "bs.webkitFirst") as? Bool ?? false
         backgroundPlayback = d.object(forKey: "bs.bgPlay") as? Bool ?? true
         extensionEnabled = d.object(forKey: "bs.extension") as? Bool ?? false
@@ -1199,6 +1202,12 @@ struct BrowserSettingsView: View {
                 title: "Hide Inspector",
                 detail: "Hides the floating DevTools button and turns inspection off",
                 isOn: $store.hideInspector
+            )
+            BSDivider()
+            BSToggleRow(
+                title: "Addon Playground",
+                detail: "Adds a Playground tab to the inspector: record requests and pin them as addon steps",
+                isOn: $store.playgroundEnabled
             )
             BSDivider()
             BSToggleRow(

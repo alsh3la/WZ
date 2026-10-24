@@ -203,6 +203,26 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         let task: URLSessionDataTask
     }
     private var activeTasks: [Int: PartContext] = [:]
+    /// activeTasks is touched from three places at once: the start() task pool (beginPart),
+    /// the session's delegate queue (every callback) and the main thread (pause / cancel / remove).
+    private let tasksLock = NSLock()
+
+    private func store(_ context: PartContext) {
+        tasksLock.lock(); defer { tasksLock.unlock() }
+        activeTasks[context.task.taskIdentifier] = context
+    }
+    private func partContext(for taskID: Int) -> PartContext? {
+        tasksLock.lock(); defer { tasksLock.unlock() }
+        return activeTasks[taskID]
+    }
+    private func takeContext(for taskID: Int) -> PartContext? {
+        tasksLock.lock(); defer { tasksLock.unlock() }
+        return activeTasks.removeValue(forKey: taskID)
+    }
+    private func contexts(of download: MultipartDownload) -> [PartContext] {
+        tasksLock.lock(); defer { tasksLock.unlock() }
+        return activeTasks.values.filter { $0.download.id == download.id }
+    }
     private var samplingTimer: Timer?
     private let enqueueLock = NSLock()
     private var recentEnqueues: [String: Date] = [:]
@@ -268,24 +288,26 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     }
 
     private func start(url: URL, filenameHint: String?, headers: [String: String]) async {
-        // Same URL already in flight (or paused)? Don't start a second copy.
-        let alreadyActive: Bool = await MainActor.run {
-            downloads.contains { d in
+        // "Already in flight?" check, path reservation and list insert happen in ONE main-actor step.
+        // They used to be separate awaits, so two starts for the same URL could both pass the check
+        // before either one was in the list, which produced duplicate rows.
+        let filename: String = filenameHint ?? url.lastPathComponent
+        let created: MultipartDownload? = await MainActor.run {
+            let alreadyActive = downloads.contains { d in
                 guard d.sourceURL == url else { return false }
                 switch d.state {
                 case .probing, .downloading, .unsupportedFallback, .paused: return true
                 case .completed, .failed: return false
                 }
             }
+            if alreadyActive { return nil }
+            let destination: URL = blobStore.reservePath(for: filename)
+            let d = MultipartDownload(sourceURL: url, suggestedFilename: filename, destinationURL: destination)
+            d.requestHeaders = headers
+            downloads.insert(d, at: 0)
+            return d
         }
-        if alreadyActive { return }
-
-        let filename: String = filenameHint ?? url.lastPathComponent
-        let destination: URL = blobStore.reservePath(for: filename)
-        let download = MultipartDownload(sourceURL: url, suggestedFilename: filename, destinationURL: destination)
-        download.requestHeaders = headers
-
-        await MainActor.run { downloads.insert(download, at: 0) }
+        guard let download = created else { return }
 
         let probeResult = await probe(url: url, headers: headers)
 
@@ -423,7 +445,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         fileHandle.seek(toFileOffset: UInt64(range.lowerBound))
 
         let task = session.dataTask(with: request)
-        activeTasks[task.taskIdentifier] = PartContext(download: download, partIndex: index, fileHandle: fileHandle, task: task)
+        store(PartContext(download: download, partIndex: index, fileHandle: fileHandle, task: task))
         task.resume()
     }
 
@@ -431,21 +453,34 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// bytesReceived so far), rather than re-downloading from scratch.
     /// This is what makes resume-after-pause actually resume.
     private func resumePart(download: MultipartDownload, part: MultipartDownload.PartProgress) {
-        let resumeOffset: Int64 = part.rangeStart + part.bytesReceived
-        guard resumeOffset <= part.rangeEnd else { return }
+        // A single-stream download (server without range support, or unknown size) can't continue a
+        // partial file: a Range request would be ignored (HTTP 200) and the whole file written at the
+        // wrong offset. It starts over from byte 0 instead.
+        let restart: Bool = !download.isMultipart
+        let resumeOffset: Int64 = restart ? 0 : part.rangeStart + part.bytesReceived
+        guard restart || resumeOffset <= part.rangeEnd else { return }
 
         var request = URLRequest(url: download.sourceURL)
         applyHeaders(download.requestHeaders, to: &request)
-        request.setValue("bytes=\(resumeOffset)-\(part.rangeEnd)", forHTTPHeaderField: "Range")
+        if !restart {
+            request.setValue("bytes=\(resumeOffset)-\(part.rangeEnd)", forHTTPHeaderField: "Range")
+        }
 
         guard let fileHandle = FileHandle(forWritingAtPath: download.destinationURL.path) else {
             download.state = .failed("Couldn't reopen destination file to resume")
             return
         }
+        if restart {
+            fileHandle.truncateFile(atOffset: 0)
+            if let idx = download.parts.firstIndex(where: { $0.index == part.index }) {
+                download.parts[idx].bytesReceived = 0
+            }
+            download.lastSampledBytes = 0
+        }
         fileHandle.seek(toFileOffset: UInt64(resumeOffset))
 
         let task = session.dataTask(with: request)
-        activeTasks[task.taskIdentifier] = PartContext(download: download, partIndex: part.index, fileHandle: fileHandle, task: task)
+        store(PartContext(download: download, partIndex: part.index, fileHandle: fileHandle, task: task))
         task.resume()
     }
 
@@ -471,7 +506,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         var request = URLRequest(url: download.sourceURL)
         applyHeaders(download.requestHeaders, to: &request)
         let task = session.dataTask(with: request)
-        activeTasks[task.taskIdentifier] = PartContext(download: download, partIndex: 0, fileHandle: fileHandle, task: task)
+        store(PartContext(download: download, partIndex: 0, fileHandle: fileHandle, task: task))
         task.resume()
     }
 
@@ -495,7 +530,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// hands the link to WebKit (`retryInWebKit`) or marks it failed with a readable reason.
     /// Several parts can be rejected at the same moment; only the first one acts.
     private func rejectDownload(_ download: MultipartDownload, reason: String, retryInWebKit: Bool) {
-        for c in activeTasks.values where c.download.id == download.id { c.task.cancel() }
+        for c in contexts(of: download) { c.task.cancel() }
         Task { @MainActor in
             guard self.downloads.contains(where: { $0.id == download.id }) else { return }
             if case .failed = download.state { return }
@@ -561,8 +596,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// up exactly where it left off.
     func pause(_ download: MultipartDownload) {
         guard download.state == .downloading || download.state == .unsupportedFallback, !download.isLocal else { return }
-        let matching = activeTasks.values.filter { $0.download.id == download.id }
-        for context in matching {
+        for context in contexts(of: download) {
             context.task.cancel()
         }
         download.state = .paused
@@ -571,6 +605,19 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// Restarts only the incomplete parts, each from its own saved offset.
     func resume(_ download: MultipartDownload) {
         guard download.state == .paused else { return }
+        if download.isMultipart {
+            // A part whose last bytes arrived just before the pause never got its completion
+            // callback (it was cancelled). Left alone it can't be resumed (nothing left to request)
+            // and the download would sit at 100% forever.
+            for i in download.parts.indices where download.parts[i].bytesReceived >= download.parts[i].rangeSize {
+                download.parts[i].isComplete = true
+            }
+            if download.parts.allSatisfy({ $0.isComplete }) {
+                download.state = .completed
+                blobStore.registerCompleted(download)
+                return
+            }
+        }
         download.state = download.isMultipart ? .downloading : .unsupportedFallback
         for part in download.parts where !part.isComplete {
             resumePart(download: download, part: part)
@@ -591,14 +638,18 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     /// Fully cancels and discards a download — unlike pause(), this does
     /// not preserve progress.
     func cancel(_ download: MultipartDownload) {
-        let matching = activeTasks.values.filter { $0.download.id == download.id }
-        for context in matching {
+        for context in contexts(of: download) {
             context.task.cancel()
         }
     }
 
     func remove(_ download: MultipartDownload) {
         cancel(download)
+        // A download that never finished must not leave its sparse / empty placeholder file behind:
+        // it stays on disk, takes up the name, and the next attempt lands as "name-1.ext".
+        if download.state != .completed, !download.isLocal {
+            try? FileManager.default.removeItem(at: download.destinationURL)
+        }
         downloads.removeAll { $0.id == download.id }
     }
 }
@@ -617,7 +668,7 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
     ) {
         // Reject error pages / ignored Range headers instead of writing them into the file.
         // (A 200 answer to a ranged part would write the WHOLE file at that part's offset.)
-        if let context = activeTasks[dataTask.taskIdentifier], let http = response as? HTTPURLResponse {
+        if let context = partContext(for: dataTask.taskIdentifier), let http = response as? HTTPURLResponse {
             let download = context.download
             let code = http.statusCode
             let statusOK = download.isMultipart ? code == 206 : (200..<300).contains(code)
@@ -633,7 +684,7 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
                 return
             }
         }
-        if let context = activeTasks[dataTask.taskIdentifier],
+        if let context = partContext(for: dataTask.taskIdentifier),
            context.download.totalBytes == 0,
            let http = response as? HTTPURLResponse,
            let length = http.value(forHTTPHeaderField: "Content-Length").flatMap({ Int64($0) }) {
@@ -649,7 +700,7 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let context = activeTasks[dataTask.taskIdentifier] else { return }
+        guard let context = partContext(for: dataTask.taskIdentifier) else { return }
         context.fileHandle.write(data)
 
         let bytesReceived: Int64 = Int64(data.count)
@@ -664,13 +715,12 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let context = activeTasks[task.taskIdentifier] else { return }
+        guard let context = takeContext(for: task.taskIdentifier) else { return }
         context.fileHandle.closeFile()
-        activeTasks.removeValue(forKey: task.taskIdentifier)
 
         // One broken part makes the whole file unusable: stop the other parts too.
         if let error = error, (error as NSError).code != NSURLErrorCancelled {
-            for c in activeTasks.values where c.download.id == context.download.id { c.task.cancel() }
+            for c in contexts(of: context.download) { c.task.cancel() }
         }
 
         let download = context.download

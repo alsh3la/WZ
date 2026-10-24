@@ -59,13 +59,13 @@ final class BrowserDownloadDelegate: NSObject, WKDownloadDelegate {
         if let problem = Self.rejection(for: response, filename: name),
            let source = download.originalRequest?.url ?? response.url {
             let stub = engine.beginLocalDownload(sourceURL: source, filename: name,
-                                                 destination: BlobStore.shared.reservePath(for: name), totalBytes: 0)
+                                                 destination: Self.freshPath(for: name), totalBytes: 0)
             engine.failLocalDownload(stub, message: problem)
             completionHandler(nil)   // cancels the WKDownload
             return
         }
-        // reservePath guarantees the file doesn't exist yet (WKDownload requires that).
-        let destination: URL = BlobStore.shared.reservePath(for: name)
+        // WKDownload requires that nothing exists at the destination.
+        let destination: URL = Self.freshPath(for: name)
         let source: URL = download.originalRequest?.url ?? response.url ?? destination
 
         let model = engine.beginLocalDownload(
@@ -105,6 +105,15 @@ final class BrowserDownloadDelegate: NSObject, WKDownloadDelegate {
             return
         }
         engine.finishLocalDownload(entry.model)
+    }
+
+    /// BlobStore.reservePath creates a 0-byte placeholder file to hold the name. WKDownload
+    /// refuses to write onto an existing file and fails at once with "Cancelled", which is the
+    /// 0 KB / x MB row. Reserve the unique name, then remove the placeholder.
+    private static func freshPath(for name: String) -> URL {
+        let url = BlobStore.shared.reservePath(for: name)
+        try? FileManager.default.removeItem(at: url)
+        return url
     }
 
     // MARK: Sanity checks

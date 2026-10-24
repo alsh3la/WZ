@@ -7,7 +7,12 @@ import UIKit
 final class InspectorViewController: UIViewController, UIAdaptivePresentationControllerDelegate {
 
     enum Tab: Int, CaseIterable {
-        case console, network, elements, storage
+        case console, network, elements, storage, playground
+
+        /// The Playground tab follows the "Addon Playground" setting.
+        static var visible: [Tab] {
+            BrowserSettingsStore.shared.playgroundEnabled ? allCases : allCases.filter { $0 != .playground }
+        }
 
         var title: String {
             switch self {
@@ -15,6 +20,7 @@ final class InspectorViewController: UIViewController, UIAdaptivePresentationCon
             case .network: return "Network"
             case .elements: return "Elements"
             case .storage: return "Storage"
+            case .playground: return "Playground"
             }
         }
 
@@ -24,6 +30,7 @@ final class InspectorViewController: UIViewController, UIAdaptivePresentationCon
             case .network: return "antenna.radiowaves.left.and.right"
             case .elements: return "square.stack.3d.up"
             case .storage: return "internaldrive"
+            case .playground: return "hammer"
             }
         }
     }
@@ -114,17 +121,20 @@ final class InspectorViewController: UIViewController, UIAdaptivePresentationCon
         stack.distribution = .fillEqually
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        for tab in Tab.allCases {
+        // Five tabs don't fit with icons: drop them and shrink the title instead.
+        let tabs = Tab.visible
+        let compact = tabs.count > 4
+        for tab in tabs {
             var c = UIButton.Configuration.plain()
             c.title = tab.title
-            c.image = UIImage(systemName: tab.symbol)
+            c.image = compact ? nil : UIImage(systemName: tab.symbol)
             c.imagePadding = 5
             c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
             c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
             c.titleLineBreakMode = .byTruncatingTail
             c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
                 var a = attrs
-                a.font = .systemFont(ofSize: 14, weight: .semibold)
+                a.font = .systemFont(ofSize: compact ? 13 : 14, weight: .semibold)
                 return a
             }
             let button = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.select(tab) })
@@ -205,6 +215,7 @@ final class InspectorViewController: UIViewController, UIAdaptivePresentationCon
         case .network: created = NetworkPanelViewController(inspector: inspector)
         case .elements: created = ElementsPanelViewController(inspector: inspector)
         case .storage: created = StoragePanelViewController(inspector: inspector)
+        case .playground: created = PlaygroundPanelViewController(inspector: inspector)
         }
         panels[tab] = created
         return created

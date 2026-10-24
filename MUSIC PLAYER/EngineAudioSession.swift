@@ -1424,9 +1424,11 @@ final class MediaEnginePlaybackRegistry {
 
     func stop() {
         guard let id = self.activeSourceId else { return }
+        self.engines[id]?.stop()        // clears EnginePlayerState (hides the mini player)
         self.engines[id]?.tearDown()
         self.engines.removeValue(forKey: id)
         self.activeSourceId = nil
+        EnginePlayerState.shared.errorMessage = nil
         self.queue = []
         self.queueIndex = -1
         self.setWantsPlaying(false)

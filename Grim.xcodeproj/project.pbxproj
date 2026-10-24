@@ -18,8 +18,8 @@
 		2C97AE420F8E64EB23C3DBE3 /* xx.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D904F2B2E29EBC6ACCAE0B6 /* xx.swift */; };
 		2D346C6A2328C188BF8C3F1B /* LibraryZip.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3FF8F23B579F1B4065D7BDE /* LibraryZip.swift */; };
 		2F4D653D24EACF20AEFC3DEE /* AudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7D0A6F7E1B0C8F644AE4D81 /* AudioManager.swift */; };
+		3377D36D7322A5310CBAACD8 /* Pods_Grim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4F3C8083439D818C2911F561 /* Pods_Grim.framework */; };
 		3620C667B6BBAC5512641AEE /* SubtitleBestMatchQueryBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 683EB3E5BB0692F1E7F41DD6 /* SubtitleBestMatchQueryBuilder.swift */; };
-		3A360B67090BD4A12DD53E24 /* Pods_Wz.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 13303D5AA7521EE602028D8B /* Pods_Wz.framework */; };
 		3AA536413DCE76AFC9D10E49 /* LibraryTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EC4E6B26B26817A42BD73AA /* LibraryTheme.swift */; };
 		3CF69E4459CFDDB706828C45 /* GitHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = 782189A16CBCCACA0921BEDC /* GitHub.swift */; };
 		3F777CE141AAE453026B3CE8 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 1157B0766FFD325917693320 /* Yams */; };
@@ -61,6 +61,31 @@
 		538FC01A30826878005AFCAB /* EngineSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FC01930826878005AFCAB /* EngineSources.swift */; };
 		538FC01C3082688C005AFCAB /* SourceChipCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FC01B3082688C005AFCAB /* SourceChipCell.swift */; };
 		538FC01E308268E4005AFCAB /* DriveMusicFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FC01D308268E4005AFCAB /* DriveMusicFolder.swift */; };
+		53A0C67F308C85F1005E3AAE /* JSONPathBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C66B308C85F1005E3AAE /* JSONPathBuilder.swift */; };
+		53A0C680308C85F1005E3AAE /* RecipeAddonModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C670308C85F1005E3AAE /* RecipeAddonModels.swift */; };
+		53A0C681308C85F1005E3AAE /* PlaygroundRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C67C308C85F1005E3AAE /* PlaygroundRecorder.swift */; };
+		53A0C682308C85F1005E3AAE /* RecipeTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C678308C85F1005E3AAE /* RecipeTransport.swift */; };
+		53A0C684308C85F1005E3AAE /* PlaygroundModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C67A308C85F1005E3AAE /* PlaygroundModels.swift */; };
+		53A0C685308C85F1005E3AAE /* RecipeSkeleton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C676308C85F1005E3AAE /* RecipeSkeleton.swift */; };
+		53A0C686308C85F1005E3AAE /* RecipeJSONPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C674308C85F1005E3AAE /* RecipeJSONPath.swift */; };
+		53A0C687308C85F1005E3AAE /* RecipeTemplate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C677308C85F1005E3AAE /* RecipeTemplate.swift */; };
+		53A0C688308C85F1005E3AAE /* RecipeHTML.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C672308C85F1005E3AAE /* RecipeHTML.swift */; };
+		53A0C689308C85F1005E3AAE /* RecipeModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C675308C85F1005E3AAE /* RecipeModels.swift */; };
+		53A0C68A308C85F1005E3AAE /* PlaygroundPanelViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C67B308C85F1005E3AAE /* PlaygroundPanelViewController.swift */; };
+		53A0C68B308C85F1005E3AAE /* PlaygroundStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C67D308C85F1005E3AAE /* PlaygroundStore.swift */; };
+		53A0C68C308C85F1005E3AAE /* RecipeInterpreter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C673308C85F1005E3AAE /* RecipeInterpreter.swift */; };
+		53A0C68D308C85F1005E3AAE /* VariableDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C66E308C85F1005E3AAE /* VariableDetector.swift */; };
+		53A0C68E308C85F1005E3AAE /* SelectorGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C66D308C85F1005E3AAE /* SelectorGenerator.swift */; };
+		53A0C68F308C85F1005E3AAE /* RecipeExtraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C671308C85F1005E3AAE /* RecipeExtraction.swift */; };
+		53A0C691308C864F005E3AAE /* StepEditorViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C690308C864F005E3AAE /* StepEditorViewController.swift */; };
+		53A0C88F308C8854005E3AAE /* RecipeError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C88E308C8854005E3AAE /* RecipeError.swift */; };
+		53A0C891308C8B1D005E3AAE /* Recipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C890308C8B1D005E3AAE /* Recipe.swift */; };
+		53A0C893308C8B27005E3AAE /* RoleSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C892308C8B27005E3AAE /* RoleSnapshot.swift */; };
+		53A0C895308C8B39005E3AAE /* TransportFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C894308C8B39005E3AAE /* TransportFactory.swift */; };
+		53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */; };
+		53D99DF3308B9E3500216C10 /* ExportManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF2308B9E3500216C10 /* ExportManifest.swift */; };
+		53D99DF5308B9E4000216C10 /* ManifestStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF4308B9E4000216C10 /* ManifestStore.swift */; };
+		53D99DF7308B9E5500216C10 /* IncrementalPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */; };
 		53F4D05A3085C8A70019CA91 /* AppUpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D0593085C8A70019CA91 /* AppUpdateChecker.swift */; };
 		53F4D05C3085CE2F0019CA91 /* RSMsgKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D05B3085CE2F0019CA91 /* RSMsgKind.swift */; };
 		53F4D05E3085CF560019CA91 /* RSChatFileBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D05D3085CF560019CA91 /* RSChatFileBridge.swift */; };
@@ -181,7 +206,6 @@
 		083851DC15EB7B6D469CC894 /* LoadoutChangeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoadoutChangeMonitor.swift; sourceTree = "<group>"; };
 		0CA603DB683188EE7A3964BD /* AppSettingsStore+Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppSettingsStore+Export.swift"; sourceTree = "<group>"; };
 		11CDBB8CA123227C7CFEA2AC /* SubDLFileBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubDLFileBridge.swift; sourceTree = "<group>"; };
-		13303D5AA7521EE602028D8B /* Pods_Wz.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Wz.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		1358D0528491FBF7B71BCED5 /* ScraperError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScraperError.swift; sourceTree = "<group>"; };
 		15B5D2D771C8F43CFBACB2D8 /* CobaltInstancePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CobaltInstancePicker.swift; sourceTree = "<group>"; };
 		224A4178A3EC752F1C40BD18 /* PerkScrapeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerkScrapeError.swift; sourceTree = "<group>"; };
@@ -205,6 +229,7 @@
 		46A4F5939E24B1A4A09C5DD7 /* MusicPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlayer.swift; sourceTree = "<group>"; };
 		4CCB02BF8DCE8F5457D77DA4 /* GrimApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrimApp.swift; sourceTree = "<group>"; };
 		4E5F9B161A125BC792D39D43 /* DS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DS.swift; sourceTree = "<group>"; };
+		4F3C8083439D818C2911F561 /* Pods_Grim.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Grim.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		505AF56FE27F7617D69AD4E6 /* PerkTierListWebScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerkTierListWebScanner.swift; sourceTree = "<group>"; };
 		51F8FF12B5F61EDCB5D43490 /* DownloadHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadHistory.swift; sourceTree = "<group>"; };
 		528AFBF45826D328251B4374 /* DriveItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveItem.swift; sourceTree = "<group>"; };
@@ -246,6 +271,31 @@
 		538FC01930826878005AFCAB /* EngineSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineSources.swift; sourceTree = "<group>"; };
 		538FC01B3082688C005AFCAB /* SourceChipCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceChipCell.swift; sourceTree = "<group>"; };
 		538FC01D308268E4005AFCAB /* DriveMusicFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveMusicFolder.swift; sourceTree = "<group>"; };
+		53A0C66B308C85F1005E3AAE /* JSONPathBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONPathBuilder.swift; sourceTree = "<group>"; };
+		53A0C66D308C85F1005E3AAE /* SelectorGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectorGenerator.swift; sourceTree = "<group>"; };
+		53A0C66E308C85F1005E3AAE /* VariableDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VariableDetector.swift; sourceTree = "<group>"; };
+		53A0C670308C85F1005E3AAE /* RecipeAddonModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeAddonModels.swift; sourceTree = "<group>"; };
+		53A0C671308C85F1005E3AAE /* RecipeExtraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeExtraction.swift; sourceTree = "<group>"; };
+		53A0C672308C85F1005E3AAE /* RecipeHTML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeHTML.swift; sourceTree = "<group>"; };
+		53A0C673308C85F1005E3AAE /* RecipeInterpreter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeInterpreter.swift; sourceTree = "<group>"; };
+		53A0C674308C85F1005E3AAE /* RecipeJSONPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeJSONPath.swift; sourceTree = "<group>"; };
+		53A0C675308C85F1005E3AAE /* RecipeModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeModels.swift; sourceTree = "<group>"; };
+		53A0C676308C85F1005E3AAE /* RecipeSkeleton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeSkeleton.swift; sourceTree = "<group>"; };
+		53A0C677308C85F1005E3AAE /* RecipeTemplate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeTemplate.swift; sourceTree = "<group>"; };
+		53A0C678308C85F1005E3AAE /* RecipeTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeTransport.swift; sourceTree = "<group>"; };
+		53A0C67A308C85F1005E3AAE /* PlaygroundModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaygroundModels.swift; sourceTree = "<group>"; };
+		53A0C67B308C85F1005E3AAE /* PlaygroundPanelViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaygroundPanelViewController.swift; sourceTree = "<group>"; };
+		53A0C67C308C85F1005E3AAE /* PlaygroundRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaygroundRecorder.swift; sourceTree = "<group>"; };
+		53A0C67D308C85F1005E3AAE /* PlaygroundStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaygroundStore.swift; sourceTree = "<group>"; };
+		53A0C690308C864F005E3AAE /* StepEditorViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepEditorViewController.swift; sourceTree = "<group>"; };
+		53A0C88E308C8854005E3AAE /* RecipeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeError.swift; sourceTree = "<group>"; };
+		53A0C890308C8B1D005E3AAE /* Recipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recipe.swift; sourceTree = "<group>"; };
+		53A0C892308C8B27005E3AAE /* RoleSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoleSnapshot.swift; sourceTree = "<group>"; };
+		53A0C894308C8B39005E3AAE /* TransportFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransportFactory.swift; sourceTree = "<group>"; };
+		53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtractionSuggestion.swift; sourceTree = "<group>"; };
+		53D99DF2308B9E3500216C10 /* ExportManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportManifest.swift; sourceTree = "<group>"; };
+		53D99DF4308B9E4000216C10 /* ManifestStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManifestStore.swift; sourceTree = "<group>"; };
+		53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncrementalPlan.swift; sourceTree = "<group>"; };
 		53F4D0593085C8A70019CA91 /* AppUpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateChecker.swift; sourceTree = "<group>"; };
 		53F4D05B3085CE2F0019CA91 /* RSMsgKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSMsgKind.swift; sourceTree = "<group>"; };
 		53F4D05D3085CF560019CA91 /* RSChatFileBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSChatFileBridge.swift; sourceTree = "<group>"; };
@@ -282,8 +332,10 @@
 		683EB3E5BB0692F1E7F41DD6 /* SubtitleBestMatchQueryBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleBestMatchQueryBuilder.swift; sourceTree = "<group>"; };
 		6B209A9D8EBFAAC4922C1115 /* ReverseImageSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReverseImageSearchViewController.swift; sourceTree = "<group>"; };
 		6E3775A808240B4515FC8211 /* WeaponLoadoutService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaponLoadoutService.swift; sourceTree = "<group>"; };
+		6EF4B2351EDE442F5B276F6B /* Pods-Grim.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Grim.release.xcconfig"; path = "Target Support Files/Pods-Grim/Pods-Grim.release.xcconfig"; sourceTree = "<group>"; };
 		6F45FCD9A51CA4091B0A5D15 /* SubtitleOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleOverlayView.swift; sourceTree = "<group>"; };
 		6FBE47A0C3D1F3183AE9DAE5 /* AppSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettingsStore.swift; sourceTree = "<group>"; };
+		72167F1AB9089B0733D107F0 /* Pods-Grim.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Grim.debug.xcconfig"; path = "Target Support Files/Pods-Grim/Pods-Grim.debug.xcconfig"; sourceTree = "<group>"; };
 		782189A16CBCCACA0921BEDC /* GitHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHub.swift; sourceTree = "<group>"; };
 		7DB76E4D2C12EC6433F7BBDE /* VLCPlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VLCPlayerViewController.swift; sourceTree = "<group>"; };
 		83D35D3467744509F090B4EC /* ResumePlaybackOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResumePlaybackOverlayView.swift; sourceTree = "<group>"; };
@@ -374,6 +426,11 @@
 			path = TitleBar;
 			sourceTree = "<group>";
 		};
+		53A0C898308C8D13005E3AAE /* IDK */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = IDK;
+			sourceTree = "<group>";
+		};
 		53F4D05F3085D2E00019CA91 /* RS TODO */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "RS TODO";
@@ -406,7 +463,7 @@
 				AFABBD80A852C364519F32A5 /* ZIPFoundation in Frameworks */,
 				3F777CE141AAE453026B3CE8 /* Yams in Frameworks */,
 				93FE3F49E1CD7D2088623C1A /* LlamaSwift in Frameworks */,
-				3A360B67090BD4A12DD53E24 /* Pods_Wz.framework in Frameworks */,
+				3377D36D7322A5310CBAACD8 /* Pods_Grim.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -509,6 +566,9 @@
 		537DBD35307E62380024134B /* Photo Exporter */ = {
 			isa = PBXGroup;
 			children = (
+				53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */,
+				53D99DF4308B9E4000216C10 /* ManifestStore.swift */,
+				53D99DF2308B9E3500216C10 /* ExportManifest.swift */,
 				537DBD2A307E62380024134B /* ActivityShareSheet.swift */,
 				537DBD2B307E62380024134B /* AlbumPickerView.swift */,
 				537DBD2C307E62380024134B /* ExportHistoryEntry.swift */,
@@ -522,6 +582,52 @@
 				537DBD34307E62380024134B /* ZipExportEngine.swift */,
 			);
 			path = "Photo Exporter";
+			sourceTree = "<group>";
+		};
+		53A0C66F308C85F1005E3AAE /* Builder */ = {
+			isa = PBXGroup;
+			children = (
+				53A0C66B308C85F1005E3AAE /* JSONPathBuilder.swift */,
+				53A0C66D308C85F1005E3AAE /* SelectorGenerator.swift */,
+				53A0C66E308C85F1005E3AAE /* VariableDetector.swift */,
+			);
+			path = Builder;
+			sourceTree = "<group>";
+		};
+		53A0C679308C85F1005E3AAE /* Recipe */ = {
+			isa = PBXGroup;
+			children = (
+				53A0C894308C8B39005E3AAE /* TransportFactory.swift */,
+				53A0C892308C8B27005E3AAE /* RoleSnapshot.swift */,
+				53A0C890308C8B1D005E3AAE /* Recipe.swift */,
+				53A0C88E308C8854005E3AAE /* RecipeError.swift */,
+				53A0C690308C864F005E3AAE /* StepEditorViewController.swift */,
+				53A0C670308C85F1005E3AAE /* RecipeAddonModels.swift */,
+				53A0C671308C85F1005E3AAE /* RecipeExtraction.swift */,
+				53A0C672308C85F1005E3AAE /* RecipeHTML.swift */,
+				53A0C673308C85F1005E3AAE /* RecipeInterpreter.swift */,
+				53A0C674308C85F1005E3AAE /* RecipeJSONPath.swift */,
+				53A0C675308C85F1005E3AAE /* RecipeModels.swift */,
+				53A0C676308C85F1005E3AAE /* RecipeSkeleton.swift */,
+				53A0C677308C85F1005E3AAE /* RecipeTemplate.swift */,
+				53A0C678308C85F1005E3AAE /* RecipeTransport.swift */,
+			);
+			path = Recipe;
+			sourceTree = "<group>";
+		};
+		53A0C67E308C85F1005E3AAE /* Playground */ = {
+			isa = PBXGroup;
+			children = (
+				53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */,
+				53A0C898308C8D13005E3AAE /* IDK */,
+				53A0C66F308C85F1005E3AAE /* Builder */,
+				53A0C679308C85F1005E3AAE /* Recipe */,
+				53A0C67A308C85F1005E3AAE /* PlaygroundModels.swift */,
+				53A0C67B308C85F1005E3AAE /* PlaygroundPanelViewController.swift */,
+				53A0C67C308C85F1005E3AAE /* PlaygroundRecorder.swift */,
+				53A0C67D308C85F1005E3AAE /* PlaygroundStore.swift */,
+			);
+			path = Playground;
 			sourceTree = "<group>";
 		};
 		53F9295F308996900079E1A5 /* Auth */ = {
@@ -636,6 +742,8 @@
 			children = (
 				9541374BC62FC91CC4C58C27 /* Pods-Wz.debug.xcconfig */,
 				D1D5A90263A38A60CF745BAB /* Pods-Wz.release.xcconfig */,
+				72167F1AB9089B0733D107F0 /* Pods-Grim.debug.xcconfig */,
+				6EF4B2351EDE442F5B276F6B /* Pods-Grim.release.xcconfig */,
 			);
 			path = Pods;
 			sourceTree = "<group>";
@@ -654,7 +762,7 @@
 		B06A451DC3C0A07820682A85 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				13303D5AA7521EE602028D8B /* Pods_Wz.framework */,
+				4F3C8083439D818C2911F561 /* Pods_Grim.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -698,6 +806,7 @@
 				D1C4CA4488030E5C07049DCC /* DownloadManagerView.swift */,
 				BFB123A430BB8FD5B6E24944 /* MultipartDownload.swift */,
 				E3A1990C83AF0320FDF6939B /* Coblat */,
+				53A0C67E308C85F1005E3AAE /* Playground */,
 			);
 			path = "ADM ";
 			sourceTree = "<group>";
@@ -769,8 +878,6 @@
 				5310F093308075A00038990C /* ShareExtension */,
 			);
 			name = ShareExtension;
-			packageProductDependencies = (
-			);
 			productName = ShareExtension;
 			productReference = 5310F092308075A00038990C /* ShareExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
@@ -798,6 +905,7 @@
 				5377B8FD30831F9100F2DE8B /* UserScript */,
 				537DBD41307E62510024134B /* TV Show View  */,
 				538FBF9A30820AF9005AFCAB /* TitleBar */,
+				53A0C898308C8D13005E3AAE /* IDK */,
 				53F4D05F3085D2E00019CA91 /* RS TODO */,
 				53F4D06A3085DA360019CA91 /* Core */,
 				53F7670A308AE1C500624479 /* Build-in text Editor */,
@@ -886,7 +994,7 @@
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-Wz-checkManifestLockResult.txt",
+				"$(DERIVED_FILE_DIR)/Pods-Grim-checkManifestLockResult.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -899,19 +1007,19 @@
 			files = (
 			);
 			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-Wz/Pods-Wz-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Grim/Pods-Grim-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
 			inputPaths = (
 			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-Wz/Pods-Wz-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Grim/Pods-Grim-frameworks-${CONFIGURATION}-output-files.xcfilelist",
 			);
 			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Wz/Pods-Wz-frameworks.sh\"\n";
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Grim/Pods-Grim-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
@@ -950,6 +1058,22 @@
 				72E2AC31CAA33CDFF8022B8A /* CobaltInstancePicker.swift in Sources */,
 				B05111F8B8C9891945C7A31A /* CobaltTurnstileSheet.swift in Sources */,
 				F3AD641D91E2CF4AD025035D /* CobaltView.swift in Sources */,
+				53A0C67F308C85F1005E3AAE /* JSONPathBuilder.swift in Sources */,
+				53A0C680308C85F1005E3AAE /* RecipeAddonModels.swift in Sources */,
+				53A0C681308C85F1005E3AAE /* PlaygroundRecorder.swift in Sources */,
+				53A0C682308C85F1005E3AAE /* RecipeTransport.swift in Sources */,
+				53A0C684308C85F1005E3AAE /* PlaygroundModels.swift in Sources */,
+				53A0C685308C85F1005E3AAE /* RecipeSkeleton.swift in Sources */,
+				53A0C686308C85F1005E3AAE /* RecipeJSONPath.swift in Sources */,
+				53A0C687308C85F1005E3AAE /* RecipeTemplate.swift in Sources */,
+				53A0C688308C85F1005E3AAE /* RecipeHTML.swift in Sources */,
+				53A0C689308C85F1005E3AAE /* RecipeModels.swift in Sources */,
+				53A0C68A308C85F1005E3AAE /* PlaygroundPanelViewController.swift in Sources */,
+				53A0C68B308C85F1005E3AAE /* PlaygroundStore.swift in Sources */,
+				53A0C68C308C85F1005E3AAE /* RecipeInterpreter.swift in Sources */,
+				53A0C68D308C85F1005E3AAE /* VariableDetector.swift in Sources */,
+				53A0C68E308C85F1005E3AAE /* SelectorGenerator.swift in Sources */,
+				53A0C68F308C85F1005E3AAE /* RecipeExtraction.swift in Sources */,
 				E829E436948D527FD15A84AB /* DS.swift in Sources */,
 				9916003A14E83611701725DD /* DownloadHistory.swift in Sources */,
 				532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */,
@@ -958,6 +1082,7 @@
 				B6586969108BDEAF8D0F39A8 /* DownloadManagerView.swift in Sources */,
 				5310F0A6308077F00038990C /* IncomingURLRouter.swift in Sources */,
 				613B7CC1EBE0EAEC292E23B1 /* DriveItem.swift in Sources */,
+				53A0C891308C8B1D005E3AAE /* Recipe.swift in Sources */,
 				C81A47FA156254C59EDAAD83 /* DriveSyncTarget.swift in Sources */,
 				E36ABDB1ACBF682604F984F8 /* EngineAudioSession.swift in Sources */,
 				5BFE12189E71ABDA08A6EACA /* EngineSourceConfig.swift in Sources */,
@@ -975,10 +1100,13 @@
 				AC12947C90C6E1FDF2A47259 /* LoadoutChangeMonitor.swift in Sources */,
 				DC4D69EC8303C05CB7FE97DA /* LocalSubtitleMatcher.swift in Sources */,
 				816337BB8E267AA8104E3ADF /* LyricsCorrectorHostView.swift in Sources */,
+				53A0C88F308C8854005E3AAE /* RecipeError.swift in Sources */,
 				538FC01C3082688C005AFCAB /* SourceChipCell.swift in Sources */,
+				53D99DF3308B9E3500216C10 /* ExportManifest.swift in Sources */,
 				1F9A5D4CC5132367704E3FAB /* MainTab.swift in Sources */,
 				53F4D05E3085CF560019CA91 /* RSChatFileBridge.swift in Sources */,
 				53F4D05C3085CE2F0019CA91 /* RSMsgKind.swift in Sources */,
+				53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */,
 				53F4D0833085F9920019CA91 /* DropTransfer.swift in Sources */,
 				53F4D05A3085C8A70019CA91 /* AppUpdateChecker.swift in Sources */,
 				538FC01E308268E4005AFCAB /* DriveMusicFolder.swift in Sources */,
@@ -994,6 +1122,8 @@
 				A6EFDD0C7FBF9F61005BFC6A /* PerkTierListService.swift in Sources */,
 				A984AAC41A7165C8DFD7CF0B /* PerkTierListWebScanner.swift in Sources */,
 				96455BA4CF632E1644D0FCD3 /* PerksTierListLiveView.swift in Sources */,
+				53D99DF5308B9E4000216C10 /* ManifestStore.swift in Sources */,
+				53D99DF7308B9E5500216C10 /* IncrementalPlan.swift in Sources */,
 				CF51F35E2925EB67CAE33915 /* PlayerView.swift in Sources */,
 				53F9295930897A0F0079E1A5 /* TranscribedLine.swift in Sources */,
 				53F9295B30897EA50079E1A5 /* LyricsReader.swift in Sources */,
@@ -1003,6 +1133,7 @@
 				B8CC414AE883548E6A757672 /* RSSFeed.swift in Sources */,
 				BDCB31E4D40516BE239D9A5A /* ResumePlaybackOverlayView.swift in Sources */,
 				5310F0A830807AAE0038990C /* SocialPlatform.swift in Sources */,
+				53A0C691308C864F005E3AAE /* StepEditorViewController.swift in Sources */,
 				5377B94530834DD900F2DE8B /* StreamDriveSync.swift in Sources */,
 				110797384AD48AB9917BE3D3 /* ReverseImageSearchCore.swift in Sources */,
 				C12FD5B54EEB02283CFE55FB /* ReverseImageSearchScreens.swift in Sources */,
@@ -1023,6 +1154,7 @@
 				537DBD3D307E62380024134B /* ExportHistoryViewModel.swift in Sources */,
 				5310F0AA30807B370038990C /* SharedInbox.swift in Sources */,
 				538FBF993082010F005AFCAB /* LibraryDriveBrowser.swift in Sources */,
+				53A0C893308C8B27005E3AAE /* RoleSnapshot.swift in Sources */,
 				537DBD3E307E62380024134B /* PhotoExportModels.swift in Sources */,
 				537DBD3F307E62380024134B /* ZipExportEngine.swift in Sources */,
 				537DBD40307E62380024134B /* PhotoExportViewModel.swift in Sources */,
@@ -1062,6 +1194,7 @@
 				76DFC895B1B36A2B5C105078 /* WeaponRosterStore.swift in Sources */,
 				8AF1090D66EA723675309468 /* WebBrowserLoadoutScanner.swift in Sources */,
 				538FC0183082686F005AFCAB /* MusicTrack.swift in Sources */,
+				53A0C895308C8B39005E3AAE /* TransportFactory.swift in Sources */,
 				538FC01630824DCC005AFCAB /* WiFiServer.swift in Sources */,
 				538FC01430822350005AFCAB /* BrowserTabStore.swift in Sources */,
 				2BD681785F6938E27A72E2BE /* GrimApp.swift in Sources */,
@@ -1082,7 +1215,7 @@
 /* Begin XCBuildConfiguration section */
 		34534CFE28B45DAB51BAA8BA /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 9541374BC62FC91CC4C58C27 /* Pods-Wz.debug.xcconfig */;
+			baseConfigurationReference = 72167F1AB9089B0733D107F0 /* Pods-Grim.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Wz.entitlements;
@@ -1180,7 +1313,7 @@
 		};
 		55BD7582C801036527A4269C /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = D1D5A90263A38A60CF745BAB /* Pods-Wz.release.xcconfig */;
+			baseConfigurationReference = 6EF4B2351EDE442F5B276F6B /* Pods-Grim.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Wz.entitlements;

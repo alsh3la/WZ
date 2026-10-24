@@ -91,6 +91,8 @@ private struct LibraryActionsModifier: ViewModifier {
     let onNewFolder: () -> Void
     let onTerminal: () -> Void
     let reload: () -> Void
+    var cloud = false
+    var onCloudImport: () -> Void = {}
 
     @State private var open = false
     @State private var showImporter = false
@@ -106,7 +108,9 @@ private struct LibraryActionsModifier: ViewModifier {
             .overlay {
                 ZStack {
                     if !hidden {
-                        LibraryActionsFAB(open: $open, perform: perform)
+                        LibraryActionsFAB(open: $open,
+                                          actions: cloud ? [.newFolder, .importFiles] : LibraryAction.allCases,
+                                          perform: perform)
                             .padding(.trailing, 20)
                             .padding(.bottom, 16 + bottomInset)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -159,7 +163,7 @@ private struct LibraryActionsModifier: ViewModifier {
         switch a {
         case .newFolder:   onNewFolder()
         case .newFile:     newFileName = "Untitled.txt"; showNewFile = true
-        case .importFiles: showImporter = true
+        case .importFiles: if cloud { onCloudImport() } else { showImporter = true }
         case .cloud:       showCloud = true
         case .wifi:        showWiFi = true
         case .drop:        showDrop = true
@@ -174,13 +178,17 @@ extension View {
                         hidden: Bool = false,
                         onNewFolder: @escaping () -> Void,
                         onTerminal: @escaping () -> Void,
-                        reload: @escaping () -> Void) -> some View {
+                        reload: @escaping () -> Void,
+                        cloud: Bool = false,
+                        onCloudImport: @escaping () -> Void = {}) -> some View {
         modifier(LibraryActionsModifier(directory: directory,
                                         bottomInset: bottomInset,
                                         hidden: hidden,
                                         onNewFolder: onNewFolder,
                                         onTerminal: onTerminal,
-                                        reload: reload))
+                                        reload: reload,
+                                        cloud: cloud,
+                                        onCloudImport: onCloudImport))
     }
 }
 
@@ -188,6 +196,7 @@ extension View {
 
 struct LibraryActionsFAB: View {
     @Binding var open: Bool
+    let actions: [LibraryAction]
     let perform: (LibraryAction) -> Void
 
     var body: some View {
@@ -201,7 +210,7 @@ struct LibraryActionsFAB: View {
 
             VStack(alignment: .trailing, spacing: 14) {
                 if open {
-                    ForEach(Array(LibraryAction.allCases.reversed().enumerated()), id: \.element.id) { idx, a in
+                    ForEach(Array(actions.reversed().enumerated()), id: \.element.id) { idx, a in
                         Button {
                             withAnimation(.spring(duration: 0.3)) { open = false }
                             perform(a)

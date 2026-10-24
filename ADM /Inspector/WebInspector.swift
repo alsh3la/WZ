@@ -33,6 +33,36 @@ final class WebInspector: NSObject {
     var onNavigation: ((_ isReady: Bool) -> Void)?
     var onPicked: ((Int) -> Void)?
 
+    // MARK: Network observers (multicast)
+    //
+    // `onNetworkChange` is a single slot owned by whichever panel is visible.
+    // Anything that must keep listening regardless of the UI (the Playground
+    // recorder) subscribes here instead. Observers survive `endInspection()`,
+    // `detach()` and navigation-time log clears.
+
+    enum NetworkEvent {
+        case added(NetworkEntry)
+        case updated(NetworkEntry)   // response arrived / request failed
+        case cleared                 // the inspector's own log was reset
+    }
+
+    private var networkObservers: [UUID: @MainActor (NetworkEvent) -> Void] = [:]
+
+    @discardableResult
+    func observeNetwork(_ handler: @escaping @MainActor (NetworkEvent) -> Void) -> UUID {
+        let token = UUID()
+        networkObservers[token] = handler
+        return token
+    }
+
+    func removeNetworkObserver(_ token: UUID) {
+        networkObservers[token] = nil
+    }
+
+    private func emit(_ event: NetworkEvent) {
+        for handler in networkObservers.values { handler(event) }
+    }
+
     // MARK: Private
 
     nonisolated static let bridgeName = "wiBridge"
@@ -140,6 +170,7 @@ final class WebInspector: NSObject {
     func clearNetwork() {
         network.removeAll()
         networkIndex.removeAll()
+        emit(.cleared)
         onNetworkChange?()
     }
 
@@ -356,6 +387,7 @@ final class WebInspector: NSObject {
                 entry.duration = max(0, end / 1000 - entry.started.timeIntervalSince1970)
             }
             entry.state = entry.error != nil ? .failed : .finished
+            emit(.updated(entry))
             onNetworkChange?()
 
         case "res":
@@ -382,6 +414,7 @@ final class WebInspector: NSObject {
                 console.removeAll()
                 network.removeAll()
                 networkIndex.removeAll()
+                emit(.cleared)
                 onConsoleChange?()
                 onNetworkChange?()
             }
@@ -401,6 +434,7 @@ final class WebInspector: NSObject {
     private func register(_ entry: NetworkEntry) {
         network.append(entry)
         networkIndex[entry.id] = entry
+        emit(.added(entry))
         if network.count > maxNetworkEntries {
             let dropped = Array(network.prefix(network.count - maxNetworkEntries))
             for d in dropped { networkIndex[d.id] = nil }

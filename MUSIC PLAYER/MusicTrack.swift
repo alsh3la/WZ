@@ -377,6 +377,24 @@ final class MusicPlayerEngine: ObservableObject {
 
     func toggle() { isPlaying ? pause() : resume() }
 
+    /// Kills playback: clears the current song, queue and lock-screen info (hides the floating mini player).
+    func stop() {
+        itemTask?.cancel()
+        artworkTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+        current = nil
+        isPlaying = false
+        queue = []
+        source = []
+        index = 0
+        nowPlayingArtwork = nil
+        progress.time = 0
+        progress.duration = 0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
     func pause() {
         player.pause()
         isPlaying = false

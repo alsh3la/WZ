@@ -68,6 +68,7 @@ struct MusicView: View {
     @State private var openDriveFolder: DriveMusicFolder?
     @State private var showDrivePicker = false
     @State private var editingTrack: MusicTrack?
+    @State private var miniDrag: CGSize = .zero
     @AppStorage("music.pinnedCollapsed") private var pinnedCollapsed = false
 
     private enum SourcesDestination: String, Identifiable {
@@ -189,9 +190,13 @@ struct MusicView: View {
         .overlay { if shown.isEmpty && shownPinned.isEmpty && !hasDriveMatches { emptyState } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if player.current != nil { miniPlayer }
+                if player.current != nil {
+                    miniPlayer
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 Color.clear.frame(height: bottomInset)
             }
+            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: player.current != nil)
         }
         .task { await library.reload() }
         .task(id: driveKey) { await driveLibrary.reload() }
@@ -478,10 +483,18 @@ struct MusicView: View {
 
     // MARK: Mini player
 
+    /// Floating player. Tap = Now Playing · swipe ← / → = next / previous · swipe down = stop & close.
     private var miniPlayer: some View {
-        Button { showNowPlaying = true } label: {
+        let dx = max(min(miniDrag.width, 80), -80)
+        let dy = max(miniDrag.height, 0)
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return VStack(spacing: 9) {
             HStack(spacing: 12) {
-                MusicArtworkView(url: player.current?.url, side: 44, corner: 10)
+                MusicArtworkView(url: player.current?.url, side: 46, corner: 12)
+                    .shadow(color: .black.opacity(0.4), radius: 6, y: 3)
+                    .scaleEffect(player.isPlaying ? 1 : 0.92)
+                    .animation(.spring(response: 0.4, dampingFraction: 0.7), value: player.isPlaying)
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(player.current?.title ?? "")
                         .font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
@@ -496,24 +509,65 @@ struct MusicView: View {
                     }
                 }
                 Spacer(minLength: 0)
+
                 Button { player.toggle() } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20)).foregroundColor(.white).frame(width: 38, height: 38)
+                        .font(.system(size: 16, weight: .bold)).foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(LibraryTheme.accent))
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 Button { player.next() } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 17)).foregroundColor(.white).frame(width: 34, height: 38)
+                        .font(.system(size: 16)).foregroundColor(.white)
+                        .frame(width: 32, height: 40)
                 }
+                Button { player.stop() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold)).foregroundColor(LibraryTheme.secondary)
+                        .frame(width: 26, height: 40)
+                }
+                .accessibilityLabel("Stop and close player")
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(LibraryTheme.bar))
-            .overlay(alignment: .bottom) { MiniProgressLine(progress: player.progress) }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(LibraryTheme.stroke, lineWidth: 1))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .buttonStyle(MusicPressStyle())
+
+            MiniProgressLine(progress: player.progress)
+                .padding(.horizontal, 4)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 11)
+        .background(shape.fill(LibraryTheme.bar))
+        .overlay(shape.stroke(LibraryTheme.stroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+        .contentShape(shape)
+        .onTapGesture { showNowPlaying = true }
+        .offset(x: dx * 0.5, y: dy)
+        .opacity(1 - Double(dy) / 220)
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { miniDrag = $0.translation }
+                .onEnded { v in
+                    let w = v.translation.width, h = v.translation.height
+                    if h > 60, h > abs(w) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        player.stop()
+                    } else if abs(w) > 70, abs(w) > abs(h) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if w < 0 { player.next() } else { player.previous() }
+                    }
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { miniDrag = .zero }
+                }
+        )
+        .contextMenu {
+            Button { player.toggle() } label: {
+                Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause" : "play")
+            }
+            Button { player.next() } label: { Label("Next", systemImage: "forward") }
+            Button(role: .destructive) { player.stop() } label: {
+                Label("Stop & Close Player", systemImage: "xmark.circle")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }
 
@@ -523,9 +577,12 @@ private struct MiniProgressLine: View {
     var body: some View {
         GeometryReader { geo in
             let f = progress.duration > 0 ? min(max(progress.time / progress.duration, 0), 1) : 0
-            Rectangle().fill(LibraryTheme.accent).frame(width: geo.size.width * f, height: 2)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.12))
+                Capsule().fill(LibraryTheme.accent).frame(width: geo.size.width * f)
+            }
         }
-        .frame(height: 2)
+        .frame(height: 3)
     }
 }
 

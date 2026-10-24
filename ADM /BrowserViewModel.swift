@@ -344,6 +344,7 @@ final class BrowserViewModel: ObservableObject {
     @MainActor
     func attachInspector(to webView: WKWebView) {
         inspector = inspector ?? WebInspector()
+        if let inspector { PlaygroundRecorder.shared.attach(to: inspector) }   // Addon Playground recorder
         syncInspector()
     }
 

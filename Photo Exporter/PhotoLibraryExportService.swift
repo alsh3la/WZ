@@ -144,20 +144,21 @@ actor PhotoLibraryExportService {
     /// almost always cached locally even when the full-res original is
     /// iCloud-only, which made the previous "any resource" check always
     /// report true and defeated the skip-iCloud filter entirely.
-    private static func isLocallyAvailable(_ resource: PHAssetResource) -> Bool {
-        // `locallyAvailable` is an undocumented but widely-relied-on KVC key
-        // Apple exposes on PHAssetResource. Default to false (not available)
-        // when it can't be read, so we skip rather than attempt — and risk
-        // crashing the export — a network-disallowed download.
-        (resource.value(forKey: "locallyAvailable") as? Bool) ?? false
-    }
+    static func isLocallyAvailable(_ resource: PHAssetResource) -> Bool {
+            (resource.value(forKey: "locallyAvailable") as? Bool) ?? false
+        }
+    static func isLocallyAvailable(_ asset: PHAsset) -> Bool {
+            let resources = PHAssetResource.assetResources(for: asset)
+            guard let primary = primaryResource(from: resources, mediaType: asset.mediaType) else { return false }
+            return isLocallyAvailable(primary)
+        }
 
     private static func isNetworkAccessRequiredError(_ error: Error) -> Bool {
         let nsError = error as NSError
         return nsError.domain == "PHPhotosErrorDomain" && nsError.code == 3164
     }
 
-    private static func primaryResource(from resources: [PHAssetResource], mediaType: PHAssetMediaType) -> PHAssetResource? {
+    static func primaryResource(from resources: [PHAssetResource], mediaType: PHAssetMediaType) -> PHAssetResource? {
         let priority: [PHAssetResourceType] = mediaType == .video
             ? [.video, .fullSizeVideo, .pairedVideo]
             : [.photo, .fullSizePhoto]

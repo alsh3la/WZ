@@ -258,7 +258,23 @@ struct LibraryFolderView: View {
 
     // MARK: Body
 
-    var body: some View {
+    private var showsEmptyState: Bool {
+        if showsCloudRows { return false }
+        if isSearching { return !searching && shownHits.isEmpty }
+        return shown.isEmpty
+    }
+
+    private var fabHidden: Bool {
+        if selecting || swiping || !undoItems.isEmpty { return true }
+        return cloudMode && !driveAuth.isSignedIn
+    }
+
+    private func newFolderAction() {
+        if cloudMode { driveUI.newFolderName = ""; driveUI.showNewFolder = true }
+        else { newFolderName = ""; showNewFolder = true }
+    }
+
+    private var baseContent: some View {
         Group {
             if mode == .grid { gridView } else { listView }
         }
@@ -272,7 +288,7 @@ struct LibraryFolderView: View {
             .animation(.snappy, value: undoItems.isEmpty)
         }
         .overlay {
-            if !showsCloudRows && (isSearching ? (!searching && shownHits.isEmpty) : shown.isEmpty) { emptyState }
+            if showsEmptyState { emptyState }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -304,11 +320,17 @@ struct LibraryFolderView: View {
         .modifier(LibraryTextEditorCover(target: $editorTarget, onDismiss: reload))
         .libraryActions(directory: url,
                         bottomInset: bottomInset,
-                        hidden: selecting || swiping || !undoItems.isEmpty || cloudMode,
-                        onNewFolder: { newFolderName = ""; showNewFolder = true },
+                        hidden: fabHidden,
+                        onNewFolder: newFolderAction,
                         onTerminal: { showTerminal = true },
-                        reload: reload)
+                        reload: reload,
+                        cloud: cloudMode,
+                        onCloudImport: { driveUI.showImporter = true })
         .driveLayer(ui: driveUI, model: driveRoot, active: cloudMode, bottomInset: bottomInset)
+    }
+
+    private var midContent: some View {
+        baseContent
         .overlay {
             if let busyText {
                 VStack(spacing: 12) {
@@ -350,6 +372,10 @@ struct LibraryFolderView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+    }
+
+    var body: some View {
+        midContent
         .sheet(isPresented: $showCloud, onDismiss: reload) {
             LibraryCloudView(directory: url, onChange: reload)
         }
@@ -841,8 +867,8 @@ struct LibraryFolderView: View {
             }
         }
         if driveAuth.isSignedIn {
-            Button { driveUI.upload([entry.url], scoped: false, parent: "root") } label: {
-                Label("Upload to Drive", systemImage: "icloud.and.arrow.up")
+            Button { driveUI.uploadRequest = DriveUploadRequest(urls: [entry.url]) } label: {
+                Label("Upload to Drive…", systemImage: "icloud.and.arrow.up")
             }
         }
         Button { selecting = true; selection = [entry.url] } label: {
@@ -872,6 +898,13 @@ struct LibraryFolderView: View {
                 .accessibilityLabel("Copy")
             Button { zipSelected() } label: { dockIcon("doc.zipper", .white) }
                 .accessibilityLabel("Zip")
+            if driveAuth.isSignedIn {
+                Button {
+                    driveUI.uploadRequest = DriveUploadRequest(urls: Array(selection))
+                    exitSelection()
+                } label: { dockIcon("icloud.and.arrow.up", .white) }
+                    .accessibilityLabel("Upload to Drive")
+            }
             Button(role: .destructive) { confirmDelete = true } label: { dockIcon("trash", LibraryTheme.danger) }
                 .accessibilityLabel("Delete")
         }

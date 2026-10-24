@@ -1,16 +1,20 @@
 PODS:
   - MobileVLCKit (3.7.3)
+  - SwiftSoup (2.11.3)
 
 DEPENDENCIES:
   - MobileVLCKit
+  - SwiftSoup
 
 SPEC REPOS:
   trunk:
     - MobileVLCKit
+    - SwiftSoup
 
 SPEC CHECKSUMS:
   MobileVLCKit: 73d7ddb52238b6885b70b0f281cae75a0a6e3ac0
+  SwiftSoup: 959c9ac70d7053fbf476341bfac90ab228523f2a
 
-PODFILE CHECKSUM: 48bc6817831e76632e7e12d305a0326a5941c5f2
+PODFILE CHECKSUM: c540b5f66e8f8b334de566996edce78a2ca53e7c
 
 COCOAPODS: 1.16.2

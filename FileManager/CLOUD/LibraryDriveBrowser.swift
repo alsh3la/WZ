@@ -376,6 +376,11 @@ final class DriveStore: ObservableObject {
 
 // MARK: - Per-screen UI state + actions
 
+struct DriveUploadRequest: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+}
+
 @MainActor
 final class DriveUI: ObservableObject {
     let folderID: String
@@ -388,6 +393,7 @@ final class DriveUI: ObservableObject {
     @Published var renameText = ""
     @Published var trashTarget: DriveItem?
     @Published var moveTarget: DriveItem?
+    @Published var uploadRequest: DriveUploadRequest?
     @Published var busy: String?
     @Published var toast: String?
     @Published var errorText: String?
@@ -798,7 +804,9 @@ struct DriveItemMenu: View {
 // MARK: - Move picker
 
 struct DriveMoveSheet: View {
-    let item: DriveItem
+    var eyebrow: String
+    var actionTitle = "Move Here"
+    var excluding: String? = nil
     let onMove: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -814,7 +822,7 @@ struct DriveMoveSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                LibraryHeader(eyebrow: "Move “\(item.name)”", title: title)
+                LibraryHeader(eyebrow: eyebrow, title: title)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
@@ -871,7 +879,7 @@ struct DriveMoveSheet: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Move Here") {
+                    Button(actionTitle) {
                         let dest = currentID
                         dismiss()
                         onMove(dest)
@@ -893,7 +901,7 @@ struct DriveMoveSheet: View {
         defer { loading = false }
         do {
             let list = try await GoogleDriveAPI.listFolders(parent: currentID)
-            folders = list.filter { $0.id != item.id }      // can't move a folder into itself
+            folders = list.filter { $0.id != excluding }    // can't move a folder into itself
         } catch {
             if !DriveStore.isCancel(error) { errorText = error.localizedDescription }
         }
@@ -1286,7 +1294,12 @@ private struct DriveSheets: ViewModifier {
                 DriveLocalPicker { urls in ui.upload(urls, scoped: false) }
             }
             .sheet(item: $ui.moveTarget) { item in
-                DriveMoveSheet(item: item) { dest in ui.move(item, to: dest) }
+                DriveMoveSheet(eyebrow: "Move “\(item.name)”", excluding: item.id) { dest in ui.move(item, to: dest) }
+            }
+            .sheet(item: $ui.uploadRequest) { req in
+                DriveMoveSheet(eyebrow: "Upload to Drive", actionTitle: "Upload Here") { dest in
+                    ui.upload(req.urls, scoped: false, parent: dest)
+                }
             }
             .alert("New Drive Folder", isPresented: $ui.showNewFolder) {
                 TextField("Name", text: $ui.newFolderName)

@@ -73,6 +73,8 @@ struct PhotoExportSettings {
     var skipICloudOnlyMedia: Bool = false
     var keepScreenAwake: Bool = true
     var parts: PhotoExportParts = .single
+    /// Export only new/changed assets since the most recent matching backup.
+    var incremental: Bool = false
 }
 
 // MARK: - Album Reference
@@ -97,8 +99,25 @@ struct PhotoExportEstimate {
     /// rather than read from the asset resource (e.g. iCloud-only assets).
     var isApproximate: Bool = true
 
+    // Incremental breakdown (all zero for a full export).
+    var newCount: Int = 0
+    var modifiedCount: Int = 0
+    var unchangedCount: Int = 0
+    var deletedCount: Int = 0
+    var iCloudSkippedCount: Int = 0
+    var isIncremental: Bool = false
+
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+    }
+
+    /// e.g. "12 new · 3 edited · 1,204 unchanged"; nil for full exports.
+    var incrementalSummary: String? {
+        guard isIncremental else { return nil }
+        var parts = ["\(newCount.formatted()) new", "\(modifiedCount.formatted()) edited", "\(unchangedCount.formatted()) unchanged"]
+        if deletedCount > 0 { parts.append("\(deletedCount.formatted()) removed from library (kept in backup)") }
+        if iCloudSkippedCount > 0 { parts.append("\(iCloudSkippedCount.formatted()) iCloud-only skipped") }
+        return parts.joined(separator: " · ")
     }
 }
 

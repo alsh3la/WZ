@@ -12,7 +12,8 @@ struct PhotoExportView: View {
     @State private var showingAlbumPicker = false
     @State private var showingShareSheet = false
     @State private var showingHistory = false
-
+    @State private var showingResetConfirm = false
+    
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
@@ -136,7 +137,12 @@ struct PhotoExportView: View {
                 Text("total · \(estimate.itemCount.formatted()) items")
                     .font(.system(size: 13))
                     .foregroundColor(.gray)
-
+                
+                if let summary = estimate.incrementalSummary {
+                                        Text(summary)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.blue)
+                                    }
                 Capsule()
                     .fill(LinearGradient(colors: [.blue, .purple], startPoint: .leading, endPoint: .trailing))
                     .frame(height: 4)
@@ -151,54 +157,105 @@ struct PhotoExportView: View {
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.blue.opacity(0.3), lineWidth: 1))
     }
 
-    // MARK: Advanced Options
+    // MARK: - Advanced Options
 
-    private var advancedOptionsCard: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            optionRow(title: "Media type", icon: "slider.horizontal.3") {
-                HStack(spacing: 8) {
-                    ForEach(PhotoExportMediaType.allCases) { type in
-                        segmentPill(title: type.title, icon: type.systemImage, isSelected: viewModel.settings.mediaType == type) {
-                            viewModel.settings.mediaType = type
+        private var advancedOptionsCard: some View {
+            VStack(alignment: .leading, spacing: 20) {
+                optionRow(title: "Media type", icon: "slider.horizontal.3") {
+                    HStack(spacing: 8) {
+                        ForEach(PhotoExportMediaType.allCases) { type in
+                            segmentPill(
+                                title: type.title,
+                                icon: type.systemImage,
+                                isSelected: viewModel.settings.mediaType == type
+                            ) {
+                                viewModel.settings.mediaType = type
+                                viewModel.settingsDidChange()
+                            }
+                        }
+                    }
+                }
+                
+                Divider().background(Color.white.opacity(0.08))
+                
+                toggleRow(
+                    icon: "icloud.slash",
+                    title: "Skip iCloud-only media",
+                    subtitle: "Export only items already on this device",
+                    isOn: Binding(
+                        get: { viewModel.settings.skipICloudOnlyMedia },
+                        set: {
+                            viewModel.settings.skipICloudOnlyMedia = $0
                             viewModel.settingsDidChange()
                         }
+                    )
+                )
+                
+                Divider().background(Color.white.opacity(0.08))
+                
+                toggleRow(
+                    icon: "arrow.triangle.2.circlepath",
+                    title: "Incremental backup",
+                    subtitle: {
+                        if let last = viewModel.activeManifest?.lastBackupDate {
+                            return "Export only new or edited items since \(last.formatted(date: .abbreviated, time: .shortened))"
+                        }
+                        return "No earlier backup of this album yet; this run will be a full export"
+                    }(),
+                    isOn: Binding(
+                        get: { viewModel.settings.incremental },
+                        set: {
+                            viewModel.settings.incremental = $0
+                            viewModel.settingsDidChange()
+                        }
+                    )
+                )
+                
+                if viewModel.activeManifest != nil {
+                    Button(role: .destructive) {
+                        showingResetConfirm = true
+                    } label: {
+                        Text("Reset backup history…")
+                            .font(.system(size: 13, weight: .medium))
                     }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.red)
                 }
-            }
-
-            Divider().background(Color.white.opacity(0.08))
-
-            toggleRow(icon: "icloud.slash", title: "Skip iCloud-only media", subtitle: "Export only items already on this device", isOn: Binding(
-                get: { viewModel.settings.skipICloudOnlyMedia },
-                set: {
-                    viewModel.settings.skipICloudOnlyMedia = $0
-                    viewModel.settingsDidChange()
-                }
-            ))
-
-            Divider().background(Color.white.opacity(0.08))
-
-            toggleRow(icon: "sun.max", title: "Keep screen awake", subtitle: "Prevents sleep during long exports", isOn: $viewModel.settings.keepScreenAwake)
-
-            Divider().background(Color.white.opacity(0.08))
-
-            optionRow(title: "Export as parts", icon: "square.split.2x1") {
-                HStack(spacing: 8) {
-                    ForEach(PhotoExportParts.allCases) { part in
-                        segmentPill(title: part.title, icon: nil, isSelected: viewModel.settings.parts == part) {
-                            viewModel.settings.parts = part
+                
+                Divider().background(Color.white.opacity(0.08))
+                
+                toggleRow(
+                    icon: "sun.max",
+                    title: "Keep screen awake",
+                    subtitle: "Prevents sleep during long exports",
+                    isOn: $viewModel.settings.keepScreenAwake
+                )
+                
+                Divider().background(Color.white.opacity(0.08))
+                
+                optionRow(title: "Export as parts", icon: "square.split.2x1") {
+                    HStack(spacing: 8) {
+                        ForEach(PhotoExportParts.allCases) { part in
+                            segmentPill(
+                                title: part.title,
+                                icon: nil,
+                                isSelected: viewModel.settings.parts == part
+                            ) {
+                                viewModel.settings.parts = part
+                            }
                         }
                     }
                 }
-            }
+            
+        
 
-            Text(viewModel.settings.parts.footerDescription)
-                .font(.system(size: 12))
-                .foregroundColor(.gray)
+                Text(viewModel.settings.parts.footerDescription)
+                    .font(.system(size: 12))
+                    .foregroundColor(.gray)
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(red: 0.11, green: 0.11, blue: 0.12)))
         }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(red: 0.11, green: 0.11, blue: 0.12)))
-    }
 
     private func optionRow<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
