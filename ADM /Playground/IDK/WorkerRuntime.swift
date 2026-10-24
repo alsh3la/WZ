@@ -14,6 +14,9 @@
 //  (scripts/embed_runtime.py). The text is inserted verbatim after the
 //  preamble that WorkerGenerator writes (RECIPE, manifest, TYPE, BASE, …).
 //
+//  NOTE: adds the `b64decode` filter (Swift twin: Filters.base64Decode in RecipeTemplate.swift). Mirror the two
+//  hunks (the `case "b64decode"` line and the `b64decode()` function) into runtime.js, or the next regeneration drops them.
+//
 
 import Foundation
 
@@ -35,6 +38,15 @@ const json = (data, status = 200, cache = "max-age=300") =>
 const HAS = Object.fromEntries(["search", "catalog", "meta", "streams"].map((r) => [r, RECIPE.steps.some((s) => s.role === r)]));
 const HAS_HEADER_EXTRACTOR = JSON.stringify(RECIPE.steps).includes('"kind":"header"');
 
+// Helper tokens (CSRF, session, nonce…) expire after a few minutes. They are fetched fresh on every cold start,
+// reused by every step and request while the isolate lives (TOKEN_TTL), and dropped when a run comes back empty.
+const TOKEN_TTL = 4 * 60 * 1000;
+const tokenCache = new Map();   // helper step id -> { values, at }
+
+const MEDIA_RX = /https?:[\\\/]{2}[^"'\s<>]+?\.(?:m3u8|mp4|mpd)(?:\?[^"'\s<>]*)?/g;
+const isMediaUrl = (u) => /\.(?:m3u8|mp4|mpd)(?:[?#]|$)/i.test(String(u));
+const unescapeUrl = (u) => u.replace(/\\\//g, "/").replace(/\\u0026/g, "&").replace(/&amp;/g, "&");
+
 // ---------- ID helpers ----------
 // Item id = PFX + base64url(the recipe's own id/url). Episodes without their own id become "<metaId>:<season>:<episode>".
 const b64 = (s) => {
@@ -50,8 +62,25 @@ const unb64 = (s) => {
   return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 };
 const toId = (raw) => PFX + b64(raw);
+// "<metaId>:<season>:<episode>" → parts. Split from the END (lastIndexOf), so a base id that itself contains ":"
+// (a URL with a port, say) is never cut in the middle.
+function splitVideoId(raw) {
+  const s = String(raw);
+  const last = s.lastIndexOf(":");
+  const prev = last > 0 ? s.lastIndexOf(":", last - 1) : -1;
+  if (prev > 0 && /^\d+$/.test(s.slice(last + 1)) && /^\d+$/.test(s.slice(prev + 1, last))) {
+    return { base: s.slice(0, prev), season: parseInt(s.slice(prev + 1, last), 10), episode: parseInt(s.slice(last + 1), 10) };
+  }
+  return { base: s };
+}
+function videoInputs(rawId) {
+  const p = splitVideoId(rawId);
+  const inputs = { id: fromId(p.base) };
+  if (p.season != null) { inputs.season = String(p.season); inputs.episode = String(p.episode); }
+  return inputs;
+}
 const fromId = (id) => {
-  const head = String(id).split(":")[0];   // ignore ":season:episode" suffixes
+  const head = splitVideoId(id).base;   // ignore ":season:episode" suffixes
   if (!head.startsWith(PFX)) throw new Error(`Invalid item id "${String(id).slice(0, 60)}" - use an id copied from the catalog (not a placeholder like <id>)`);
   return unb64(head.slice(PFX.length));
 };
@@ -90,8 +119,8 @@ function evalExpr(expr, vars, base) {
   return value;
 }
 
-// trim · lower · upper · urlencode · slug · base64 · json · absurl · default:X · prefix:X · suffix:X
-// · replace:from=>to · regex:pattern (group 1, else whole match) · int
+// trim · lower · upper · urlencode · slug · base64 · b64decode · json · absurl · default:X · prefix:X · suffix:X
+// · replace:from=>to · regex:pattern (group 1, else whole match) · int · add:N · mul:N
 function applyFilter(spec, value, base) {
   const i = spec.indexOf(":");
   const name = i < 0 ? spec : spec.slice(0, i);
@@ -103,8 +132,11 @@ function applyFilter(spec, value, base) {
     case "urlencode": return encodeURIComponent(value).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
     case "slug": return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
     case "base64": return b64std(value);
+    case "b64decode": return b64decode(value);
     case "json": return JSON.stringify(value).slice(1, -1);
     case "int": return value.replace(/[^0-9-]/g, "");
+    case "add": { const n = parseInt(arg, 10), v = parseInt(value, 10); return Number.isNaN(n) || Number.isNaN(v) ? value : String(v + n); }
+    case "mul": { const n = parseInt(arg, 10), v = parseInt(value, 10); return Number.isNaN(n) || Number.isNaN(v) ? value : String(v * n); }
     case "default": return value === "" ? (arg ?? "") : value;
     case "prefix": return value === "" ? value : (arg ?? "") + value;
     case "suffix": return value === "" ? value : value + (arg ?? "");
@@ -123,6 +155,15 @@ function applyFilter(spec, value, base) {
   }
 }
 
+// Inverse of `base64` (tolerant like unb64): "" when the text isn't valid base64 / UTF-8. Sites hide player lists
+// in a hidden <input value="eyJ…">; decode it, then pick a URL out of the JSON with a regex filter.
+function b64decode(s) {
+  let t = String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/[^A-Za-z0-9+/]/g, "");
+  if (t.length % 4 === 1) t = t.slice(0, -1);
+  try { return new TextDecoder().decode(Uint8Array.from(atob(t + "=".repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0))); }
+  catch { return ""; }
+}
+
 function b64std(s) {
   let bin = "";
   for (const b of new TextEncoder().encode(String(s))) bin += String.fromCharCode(b);
@@ -131,9 +172,13 @@ function b64std(s) {
 
 // All matches; `group` defaults to 1 when the pattern has a capture group, else 0.
 function rxMatches(pattern, text, group, flags = "") {
+  // Patterns written for Swift/ICU may start with an inline flag group such as (?i): JS wants it as a flag.
+  let source = String(pattern), fl = flags;
+  const inline = /^\(\?([ims]+)\)/.exec(source);
+  if (inline) { source = source.slice(inline[0].length); for (const c of inline[1]) if (!fl.includes(c)) fl += c; }
   let re;
-  try { re = new RegExp(pattern, "g" + flags); } catch { throw new RecipeError(`Bad regex: ${pattern}`); }
-  const groups = new RegExp(pattern + "|").exec("").length - 1;
+  try { re = new RegExp(source, "g" + fl); } catch { throw new RecipeError(`Bad regex: ${pattern}`); }
+  const groups = new RegExp(source + "|").exec("").length - 1;
   const g = group ?? (groups >= 1 ? 1 : 0);
   const out = [];
   for (const m of String(text).matchAll(re)) {
@@ -452,11 +497,22 @@ function planFor(role) {
   return RECIPE.steps.filter((s) => needed.has(s.id));   // declared order is execution order
 }
 
+// A meta/streams step with a fixed URL would answer every item with the same page. When the requested id is
+// itself a URL (catalog ids usually are), that URL is the page to load.
+function pinToId(step, vars) {
+  const id = vars.id;
+  if ((step.role === "meta" || (step.role === "streams" && TYPE !== "series")) && !step.foreach && typeof id === "string" && /^https?:\/\//i.test(id)
+      && !step.request.url.includes("{{")) {
+    return { ...step, request: { ...step.request, url: id } };
+  }
+  return step;
+}
+
 async function runOnce(step, vars, state, ctx, env) {
   const started = Date.now();
   const t = { step: step.id, method: (step.request.method || "GET").toUpperCase(), url: step.request.url, warnings: [] };
   try {
-    const req = buildRequest(step, vars, env);
+    const req = buildRequest(pinToId(step, vars), vars, env);
     t.url = req.url;
     const res = await send(req, ctx);
     t.status = res.status;
@@ -466,6 +522,7 @@ async function runOnce(step, vars, state, ctx, env) {
     }
     const doc = makeDoc(res);
     doc.vars = vars;
+    if (state.pages && state.pages.length < 40) state.pages.push({ step: step.id, url: res.url, text: res.text.length > 800000 ? res.text.slice(0, 800000) : res.text });
     const values = {};
     for (const rule of step.values || []) {
       const v = extractValue(rule, { kind: "response", doc });
@@ -491,9 +548,10 @@ async function runOnce(step, vars, state, ctx, env) {
   }
 }
 
-async function runRole(role, inputs, ctx, env) {
+async function runRoleOnce(role, inputs, ctx, env, st) {
   const plan = planFor(role);
-  const state = { vars: { ...(RECIPE.variables || {}), ...inputs }, values: {}, items: {}, trace: [] };
+  const state = { vars: { ...(RECIPE.variables || {}), ...inputs }, values: {}, items: {}, trace: [], pages: role === "streams" ? [] : null };
+  st.trace = state.trace;
   const store = (step, out) => {
     state.values[step.id] = out.values;
     state.items[step.id] = out.items;
@@ -502,7 +560,20 @@ async function runRole(role, inputs, ctx, env) {
 
   for (const step of plan) {
     const fan = step.foreach;
-    if (!fan) { store(step, await runOnce(step, state.vars, state, ctx, env)); continue; }
+    if (!fan) {
+      const cacheable = step.role === "helper" && (step.values || []).length > 0 && !step.items && !step.request.url.includes("{{");
+      const hit = cacheable ? tokenCache.get(step.id) : null;
+      if (hit && Date.now() - hit.at < TOKEN_TTL) {
+        st.usedCache = true;
+        state.trace.push({ step: step.id, cached: true, ms: 0, values: Object.keys(hit.values).length, items: 0, warnings: [] });
+        store(step, { values: hit.values, items: [] });
+        continue;
+      }
+      const out = await runOnce(step, state.vars, state, ctx, env);
+      if (cacheable && Object.keys(out.values).length) tokenCache.set(step.id, { values: out.values, at: Date.now() });
+      store(step, out);
+      continue;
+    }
 
     let source = state.items[stepSource(fan)] || [];
     if (fan.match && Object.keys(fan.match).length) {
@@ -539,7 +610,23 @@ async function runRole(role, inputs, ctx, env) {
     Object.assign(values, state.values[step.id] || {});
     items.push(...(state.items[step.id] || []));
   }
-  return { role, values, items, trace: state.trace };
+  return { role, values, items, trace: state.trace, pages: state.pages || [] };
+}
+
+// An empty answer (or an error) after reusing a cached token usually means the token expired: drop the cache,
+// fetch fresh tokens and run once more.
+async function runRole(role, inputs, ctx, env) {
+  const st = { usedCache: false, trace: [] };
+  try {
+    const r = await runRoleOnce(role, inputs, ctx, env, st);
+    if (!st.usedCache || r.items.length || Object.keys(r.values).length) return r;
+  } catch (e) {
+    if (!st.usedCache) { e.trace = st.trace; throw e; }
+  }
+  tokenCache.clear();
+  const st2 = { usedCache: false, trace: [] };
+  try { return await runRoleOnce(role, inputs, ctx, env, st2); }
+  catch (e) { e.trace = st2.trace; throw e; }
 }
 
 // ---------- Stremio objects ----------
@@ -588,7 +675,7 @@ function buildStreams(r, pageUrl) {
   const out = [], seen = new Set();
   for (const d of r.items) {
     let url;
-    try { url = d.url ? new URL(d.url.trim().replace(/[\\,;)\]}]+$/, "").replace(/^\/\//, "https://"), pageUrl || BASE).href : null; } catch { url = null; }
+    try { url = d.url ? new URL(d.url.trim().replace(/[\\,;)\]}]+$/, "").replace(/^\/\//, "https://"), pageUrl || BASE || undefined).href : null; } catch { url = null; }
     if (!url || !isHttpUrl(url) || seen.has(url)) continue;
     seen.add(url);
     const headers = {};
@@ -597,10 +684,82 @@ function buildStreams(r, pageUrl) {
       name: d.name || manifest.name,
       title: [d.title, d.quality].filter(Boolean).join(" · ") || "Stream",
       url,
-      behaviorHints: Object.keys(headers).length ? { notWebReady: true, proxyHeaders: { request: headers } } : ""
+      behaviorHints: streamHints(url, headers, d.quality)
     }));
   }
   return out;
+}
+
+// HLS and header-bearing URLs can't be played by the web player as-is (notWebReady); bingeGroup keeps the same
+// quality selected from one episode to the next.
+function streamHints(url, headers, quality) {
+  const hints = { bingeGroup: `${manifest.id}-${quality || "default"}` };
+  if (/\.m3u8(?:[?#]|$)/i.test(url) || Object.keys(headers).length) hints.notWebReady = true;
+  if (Object.keys(headers).length) hints.proxyHeaders = { request: headers };
+  return hints;
+}
+
+// Ad interstitials and embed-only lists leave no playable URL: scan the pages the run fetched for media URLs
+// (escaped `\/` and `\u0026` included), then fall back to direct <video>/<source> src.
+function scrapeMedia(pages) {
+  const items = [], seen = new Set();
+  const add = (raw, page) => {
+    let url;
+    try { url = new URL(unescapeUrl(String(raw).trim()), page.url).href; } catch { return; }
+    if (!isHttpUrl(url) || seen.has(url)) return;
+    seen.add(url);
+    let host = "";
+    try { host = new URL(page.url).hostname; } catch {}
+    items.push(clean({ url, title: host, quality: (/(\d{3,4})p/i.exec(url) || [])[1], "header.Referer": page.url }));
+  };
+  for (const p of pages) for (const m of p.text.matchAll(MEDIA_RX)) add(m[0], p);
+  if (!items.length) {
+    for (const p of pages) {
+      let $;
+      try { $ = cheerio.load(p.text); } catch { continue; }
+      $("video[src], video source[src], source[src], audio source[src]").each((_, el) => add($(el).attr("src"), p));
+    }
+  }
+  return items;
+}
+
+function withScraped(streams, r) {
+  if (streams.some((s) => isMediaUrl(s.url))) return streams;
+  const seen = new Set(streams.map((s) => s.url));
+  const found = buildStreams({ items: scrapeMedia(r.pages || []) }).filter((s) => !seen.has(s.url));
+  return [...found, ...streams];
+}
+
+// Step-level report: one real run of every served role, following the first catalog item.
+async function healthReport(ctx, env) {
+  const report = { version: manifest.version, at: new Date().toISOString(), ok: true, roles: {} };
+  const run = async (role, inputs) => {
+    const t0 = Date.now();
+    const steps = (trace) => (trace || []).map((t) => ({ step: t.step, status: t.status ?? null, ms: t.ms, items: t.items ?? 0, values: t.values ?? 0, cached: t.cached || undefined, error: t.error, warnings: t.warnings?.length ? t.warnings : undefined }));
+    try {
+      const r = await runRole(role, inputs, ctx, env);
+      const ok = r.items.length > 0 || Object.keys(r.values).length > 0;
+      report.roles[role] = { ok, ms: Date.now() - t0, items: r.items.length, values: Object.keys(r.values).length, steps: steps(r.trace) };
+      if (!ok) report.ok = false;
+      return r;
+    } catch (e) {
+      report.roles[role] = { ok: false, ms: Date.now() - t0, error: e.message, steps: steps(e.trace) };
+      report.ok = false;
+      return null;
+    }
+  };
+  const first = HAS.catalog ? await run("catalog", { skip: "0", page: "1" }) : HAS.search ? await run("search", { query: "a" }) : null;
+  const cat = first ? catalogItems(first) : [];
+  if (HAS.search && HAS.catalog) await run("search", { query: "a" });
+  if (cat.length && HAS.meta) {
+    const mr = await run("meta", { id: fromId(cat[0].id) });
+    const meta = mr ? buildMeta(mr, cat[0].id) : null;
+    if (HAS.streams && meta) {
+      const sr = await run("streams", videoInputs(meta.videos?.[0]?.id || cat[0].id));
+      if (sr) report.roles.streams.playable = withScraped(buildStreams(sr), sr).filter((s) => isMediaUrl(s.url)).length;
+    }
+  } else if (!cat.length) report.ok = false;
+  return report;
 }
 
 // ---------- Router ----------
@@ -651,6 +810,12 @@ export default {
         return json(withDebug({ metas: catalogItems(r) }, r));
       }
 
+      // /health : one real run of every role with per-step status, latency and errors (503 when anything is empty/failing).
+      if (pathname === "/health") {
+        const report = await healthReport(ctx, env);
+        return json(report, report.ok ? 200 : 503, "no-store");
+      }
+
       // /selftest : loads the first catalog item, its meta and its streams, and reports what a client would see.
       if (pathname === "/selftest") {
         const report = { version: manifest.version, steps: {} };
@@ -663,11 +828,8 @@ export default {
           report.steps.meta = { ok: !!meta, name: meta?.name, episodes: meta?.videos?.length ?? 0, noEmptyStrings: !JSON.stringify(meta).includes('":""') };
           if (HAS.streams && meta) {
             const vid = meta.videos?.[0]?.id || cat[0].id;
-            const parts = vid.split(":");
-            const inputs = { id: fromId(parts[0]) };
-            if (parts.length >= 3) { inputs.season = parts[1]; inputs.episode = parts[2]; }
-            const sr = await runRole("streams", inputs, ctx, env);
-            report.steps.streams = { count: buildStreams(sr).length };
+            const sr = await runRole("streams", videoInputs(vid), ctx, env);
+            report.steps.streams = { count: withScraped(buildStreams(sr), sr).length };
           }
         }
         report.ok = cat.length > 0;
@@ -698,15 +860,8 @@ export default {
       m = pathname.match(/^\/stream\/([^/]+)\/(.+)\.json$/);
       if (m && m[1] === TYPE && HAS.streams) {
         const rawId = decodeURIComponent(m[2]);
-        const parts = rawId.split(":");
-        const inputs = { id: fromId(parts[0]) };
-        if (parts.length >= 3) {
-          const season = parseInt(parts[1], 10), episode = parseInt(parts[2], 10);
-          if (Number.isFinite(season)) inputs.season = String(season);
-          if (Number.isFinite(episode)) inputs.episode = String(episode);
-        }
-        const r = await runRole("streams", inputs, ctx, env);
-        return json(withDebug({ streams: buildStreams(r) }, r), 200, "no-store");
+        const r = await runRole("streams", videoInputs(rawId), ctx, env);
+        return json(withDebug({ streams: withScraped(buildStreams(r), r) }, r), 200, "no-store");
       }
     } catch (err) {
       // Empty-but-valid payloads keep Stremio from showing a hard error.
@@ -719,5 +874,6 @@ export default {
     return json({ error: "Not Found" }, 404);
   }
 };
+
 """#
 }

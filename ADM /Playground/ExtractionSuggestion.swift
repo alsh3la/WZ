@@ -20,6 +20,21 @@
 //  Every proposed rule is RUN through the real extraction engine before it is offered,
 //  so what you see (count, sample) is exactly what the recipe will produce.
 //
+//  Enhancements (Oct 2026):
+//    • Wrong role      a "meta" step recorded on a listing page (many cards, no episodes, URL not tied to {{id}})
+//                      is flagged with a one-tap "switch to catalog" hint.
+//    • Hard-coded page /page/2/ · ?page=3 inside the step's OWN url becomes {{page}} (the old pagination hint
+//                      only worked from a "next" link on page 1).
+//    • Bot-check page  a recording that is a Cloudflare-style challenge turns on “Load through WebView”.
+//    • Duplicates      the same list found twice (HTML + script JSON / rendered page) is merged.
+//    • Episodes        every episode gets its own `id` (its page URL) so streams can tell them apart; a series page
+//                      that reuses the catalog's cards (no episode numbers) is matched with the catalog's selector.
+//    • Streams         encoded server lists (base64 JSON in a hidden input / data attribute) are decoded and ONE
+//                      best-ranked source is proposed; ad / tracker / asset URLs are rejected; an embed page gets a
+//                      follow-up step that extracts the media URL. Only the single best streams suggestion is shown.
+//    • Auto-fill       also applies the safe hints of steps that already have rules (page / web view), and never
+//                      applies a hint that is only a suggestion (`auto == false`).
+//
 
 import Foundation
 import SwiftSoup
@@ -51,6 +66,8 @@ struct ChainHint: Identifiable {
     var title: String
     var detail: String
     var apply: @MainActor (RecipeEditorModel) -> Void
+    /// false = suggestion only (Auto-fill never applies it).
+    var auto = true
 }
 
 struct StepAdvice {
@@ -76,7 +93,25 @@ enum ExtractionSuggester {
                 return s
             }
         }
-        return Array(found.sorted { $0.score > $1.score }.prefix(6))
+        // Streams: ONE source is what gets added to the Worker — the best-ranked one, not a menu of guesses.
+        return Array(dedupe(found).sorted { $0.score > $1.score }.prefix(role == .streams ? 1 : 6))
+    }
+
+    /// The same list is often found twice (plain HTML + `<script>` JSON, or body + rendered page): keep the best one.
+    private static func dedupe(_ list: [ExtractionSuggestion]) -> [ExtractionSuggestion] {
+        var best: [String: ExtractionSuggestion] = [:]
+        var order: [String] = []
+        for s in list {
+            let key = s.items.map { "L|\($0.list.kind.rawValue)|\($0.list.scope ?? "")|\($0.list.path)" }
+                ?? "V|" + s.values.map { "\($0.name)=\($0.from.path)" }.joined(separator: ",")
+            if let old = best[key] {
+                if s.score > old.score { best[key] = s }
+            } else {
+                best[key] = s
+                order.append(key)
+            }
+        }
+        return order.compactMap { best[$0] }
     }
 
     private static func analyze(role: StepRole, text: String, url: URL) -> [ExtractionSuggestion] {
@@ -139,10 +174,11 @@ enum ExtractionSuggester {
         let minCount = role == .streams ? 1 : 2
         for cand in arrays(in: root).prefix(40) where cand.elements.count >= minCount {
             let picks = fieldPicks(cand.elements, role: role)
-            let fields = rules(from: picks, role: role)
+            var fields = rules(from: picks, role: role)
             let names = fields.map(\.name)
             guard !fields.isEmpty, satisfies(role, names) else { continue }
             if role == .meta, !(names.contains("episode") || names.contains("season")) { continue }
+            if role == .meta { fields = withEpisodeID(fields) }
 
             let path = JSONPathBuilder.path(for: cand.route)
             let rule = ItemsRule(list: Extractor(kind: kind, path: path, scope: scope, pattern: pattern),
@@ -404,10 +440,28 @@ enum ExtractionSuggester {
     private static func htmlSuggestions(role: StepRole, doc: ResponseDoc, html: HTMLDoc) -> [ExtractionSuggestion] {
         switch role {
         case .search, .catalog: return htmlLists(role: role, doc: doc, html: html)
-        case .meta:             return htmlMeta(doc: doc, html: html) + htmlLists(role: .meta, doc: doc, html: html)
+        case .meta:
+            var out = htmlMeta(doc: doc, html: html) + htmlLists(role: .meta, doc: doc, html: html)
+            if !out.contains(where: { $0.items != nil }), let relaxed = relaxedEpisodes(doc: doc) { out.append(relaxed) }
+            return out
         case .streams:          return htmlStreams(doc: doc, html: html)
         case .helper:           return htmlHelper(doc: doc, html: html)
         }
+    }
+
+    /// Same finder as Smart Scan's relaxed mode: numbered buttons, sidebars, URL-only evidence.
+    private static func relaxedEpisodes(doc: ResponseDoc) -> ExtractionSuggestion? {
+        guard let p = SmartScan.propose(role: .meta, body: doc.text, url: doc.url, loose: true),
+              let list = p.list, !p.fields.isEmpty else { return nil }
+        let relaxedFields = withEpisodeID(p.fields)
+        let rule = ItemsRule(list: list, fields: relaxedFields, unique: relaxedFields.contains { $0.name == "url" } ? "url" : nil)
+        guard let result = try? Extraction.items(rule, response: doc), result.items.count >= 2 else { return nil }
+        return ExtractionSuggestion(
+            title: "Episodes list (relaxed) — \(list.path)",
+            detail: detail(items: result.items, fields: rule.fields),
+            items: rule, score: min(0.6, 0.3 + Double(result.items.count) / 40),
+            sample: Array(result.items.prefix(3)),
+            warnings: result.warnings + ["Found with relaxed rules — check the sample."])
     }
 
     // MARK: HTML · repeating lists
@@ -450,6 +504,7 @@ enum ExtractionSuggester {
                   seen.insert(sel.selector).inserted else { continue }
             var fields = htmlFields(for: g.elements, role: role)
             guard !fields.isEmpty, satisfies(role, fields.map(\.name)) else { continue }
+            if role == .meta { fields = withEpisodeID(fields) }
 
             func build(_ f: [ValueRule]) -> ItemsRule {
                 ItemsRule(list: Extractor(kind: .css, path: sel.selector, fingerprint: ElementFingerprint(g.elements[0])),
@@ -477,6 +532,9 @@ enum ExtractionSuggester {
             }
 
             var warnings = result.warnings
+            if role == .meta, !fields.contains(where: { $0.name == "episode" }) {
+                warnings.append("No episode number found: episodes are numbered by their position, so a newest-first list ends up reversed.")
+            }
             if sel.matchCount > g.elements.count * 2 {
                 warnings.append("The selector also matches \(sel.matchCount - g.elements.count) similar elements elsewhere on the page.")
             }
@@ -495,12 +553,17 @@ enum ExtractionSuggester {
     private static func roughScore(_ els: [Element]) -> Double {
         let sample = Array(els.prefix(12))
         var links = 0, images = 0
+        var hrefs: [String] = []
         for el in sample {
-            if ((try? el.select("a[href]").array().count) ?? 0) > 0 { links += 1 }
+            if let a = ((try? el.select("a[href]").array()) ?? []).first {
+                links += 1
+                hrefs.append((try? a.attr("href")) ?? "")
+            }
             if ((try? el.select("img").array().count) ?? 0) > 0 { images += 1 }
         }
         let n = Double(sample.count)
-        guard Double(links) / n >= 0.7 else { return 0 }
+        // Cards link to different pages; a row of identical links is a menu or a pager.
+        guard Double(links) / n >= 0.7, !hrefs.isEmpty, Double(Set(hrefs).count) / Double(hrefs.count) >= 0.8 else { return 0 }
         return Double(links) / n * 0.5 + Double(images) / n * 0.3 + min(Double(els.count), 30) / 30 * 0.2
     }
 
@@ -539,12 +602,12 @@ enum ExtractionSuggester {
         // Name: heading → title/name class → link title → link text → image alt.
         var nameEl: Element?
         var nameAttr: String?
-        let textFits: (Element) -> Bool = { (2...120).contains(cleanText($0).count) }
+        let textFits: (Element) -> Bool = { (2...120).contains(cleanText($0).count) && !SmartScan.isGenericLabel(cleanText($0)) }
         if let h = firstElement("h1, h2, h3, h4, h5, h6", where: textFits) {
             nameEl = h
         } else if let t = firstElement("[class*=title], [class*=name]", where: textFits) {
             nameEl = t
-        } else if let l = link, let title = try? l.attr("title"), !title.isEmpty {
+        } else if let l = link, let title = try? l.attr("title"), !title.isEmpty, !SmartScan.isGenericLabel(title) {
             nameEl = l; nameAttr = "title"
         } else if let l = link, textFits(l) {
             nameEl = l
@@ -560,22 +623,16 @@ enum ExtractionSuggester {
 
         switch role {
         case .meta:
-            var rules: [ValueRule] = []
-            if let urlRule { rules.append(urlRule) }
-            if let nameRule { rules.append(nameRule) }
-            if let el = nameEl, nameAttr == nil, cleanText(el).range(of: "\\d", options: .regularExpression) != nil {
-                rules.append(ValueRule(name: "episode", from: css(el, filters: ["regex:(\\d+)"])))
-            } else if let l = link, cleanText(l).range(of: "\\d", options: .regularExpression) != nil {
-                rules.append(ValueRule(name: "episode", from: css(l, filters: ["regex:(\\d+)"])))
+            return SmartScan.episodeFields(item: item, items: elements).map { r in
+                var r = r
+                if r.name == "url" { r.required = true }
+                return r
             }
-            return rules
         default:
             var rules: [ValueRule] = []
             if let idRule { rules.append(idRule) }
             if let nameRule { rules.append(nameRule) }
-            if let img = firstElement("img"), let attr = SelectorGenerator.suggestedAttr(for: img) {
-                rules.append(ValueRule(name: "poster", from: css(img, attr: attr)))
-            }
+            if let poster = SmartScan.posterRule(in: item) { rules.append(poster) }
             if let y = firstElement("[class*=year], [class*=date], [itemprop=datePublished], time",
                                     where: { cleanText($0).range(of: "(19|20)\\d{2}", options: .regularExpression) != nil }) {
                 rules.append(ValueRule(name: "year", from: css(y, filters: ["regex:((?:19|20)\\d{2})"])))
@@ -656,13 +713,11 @@ enum ExtractionSuggester {
     // MARK: HTML · streams
 
     private static func htmlStreams(doc: ResponseDoc, html: HTMLDoc) -> [ExtractionSuggestion] {
-        let specs: [(sel: String, attr: String)] = [
-            ("iframe[src]", "abs:src"), ("iframe[data-src]", "abs:data-src"),
-            ("video source[src]", "abs:src"), ("video[src]", "abs:src"),
-            ("a[href*=\".m3u8\"]", "abs:href"), ("a[href*=\".mp4\"]", "abs:href"),
-            ("[data-embed]", "data-embed"), ("[data-url]", "data-url"), ("[data-link]", "data-link"),
-            ("[data-video]", "data-video"), ("[data-src]:not(img):not(iframe)", "abs:data-src")
-        ]
+        // The real player list is often NOT in an iframe or a link but in a hidden field / data attribute as base64 JSON
+        // ({"server name": "https://host/embed/…", …}). When it is there it beats every guess below.
+        if let encoded = encodedServerSuggestion(doc: doc, html: html) { return [encoded] }
+
+        let specs = SmartScan.streamSpecs
         var out: [ExtractionSuggestion] = []
         for spec in specs {
             guard let els = try? html.select(spec.sel), let first = els.first else { continue }
@@ -673,9 +728,13 @@ enum ExtractionSuggester {
             }
             var fields = [ValueRule(name: "url", from: Extractor(kind: .css, path: "&", attr: spec.attr), required: true)]
             if hasText { fields.append(ValueRule(name: "title", from: Extractor(kind: .css, path: "&"))) }
+            if let q = SmartScan.qualityRule(for: first, urlAttr: spec.attr) { fields.append(q) }
             let rule = ItemsRule(list: Extractor(kind: .css, path: spec.sel, fingerprint: ElementFingerprint(first)),
                                  fields: fields, unique: "url")
             guard let result = try? Extraction.items(rule, response: doc), !result.items.isEmpty else { continue }
+            // Ads, trackers, fonts, social buttons, oEmbed… are links too. A selector that mostly hits them is not a player list.
+            let junk = result.items.filter { isJunkURL($0["url"] ?? "") }.count
+            guard junk * 2 < result.items.count else { continue }
 
             let hints = ["embed", "player", "stream", "m3u8", "mp4", "vid", "play"]
             let hinted = result.items.filter { item in
@@ -684,8 +743,11 @@ enum ExtractionSuggester {
             }.count
             var s = 0.45 + min(Double(result.items.count), 4) / 4 * 0.2 + (hasText ? 0.05 : 0)
             if Double(hinted) >= Double(result.items.count) * 0.5 { s += 0.2 }
+            if result.items.contains(where: { playerRank($0["url"] ?? "") != nil }) { s += 0.2 }
+            s -= Double(junk) / Double(result.items.count) * 0.3
 
             var warnings = result.warnings
+            if junk > 0 { warnings.append("\(junk) of \(result.items.count) URLs look like ads / trackers / assets.") }
             if result.items.contains(where: { !($0["url"] ?? "").hasPrefix("http") }) {
                 warnings.append("Some URLs are not absolute (data attributes may hold ids or encoded values).")
             }
@@ -694,6 +756,19 @@ enum ExtractionSuggester {
                 detail: detail(items: result.items, fields: fields),
                 items: rule, score: min(1, s), sample: Array(result.items.prefix(3)), warnings: warnings))
         }
+        // Player buttons / tabs / <option>s carrying one URL each.
+        for p in SmartScan.attributeStreams(in: html).prefix(4) {
+            guard let list = p.list else { continue }
+            let rule = ItemsRule(list: list, fields: p.fields.map { var r = $0; if r.name == "url" { r.required = true }; return r }, unique: "url")
+            guard let result = try? Extraction.items(rule, response: doc), result.items.count >= 2,
+                  result.items.filter({ isJunkURL($0["url"] ?? "") }).count * 2 < result.items.count else { continue }
+            out.append(ExtractionSuggestion(
+                title: "Players — \(list.path)",
+                detail: detail(items: result.items, fields: rule.fields),
+                items: rule, score: min(1, 0.55 + min(Double(result.items.count), 6) / 6 * 0.3),
+                sample: Array(result.items.prefix(3)), warnings: result.warnings))
+        }
+
         // Media URLs sitting in scripts / JSON inside the page.
         if SmartScan.regexStreams(body: doc.text) != nil {
             let rule = ItemsRule(list: Extractor(kind: .regex, path: SmartScan.mediaRegex),
@@ -701,7 +776,9 @@ enum ExtractionSuggester {
                                                                                  filters: ["replace:\\/=>/", "replace:\\u0026=>&"]),
                                                     required: true)],
                                  unique: "url")
-            if let result = try? Extraction.items(rule, response: doc), !result.items.isEmpty {
+            // Media URLs in page source are often ad pre-rolls (VAST) — keep only the ones that don't look like ads.
+            if let result = try? Extraction.items(rule, response: doc), !result.items.isEmpty,
+               result.items.contains(where: { !isJunkURL($0["url"] ?? "") }) {
                 out.append(ExtractionSuggestion(
                     title: "Stream links — media URLs in the page source",
                     detail: detail(items: result.items, fields: rule.fields),
@@ -792,6 +869,28 @@ enum ExtractionSuggester {
         return (pattern, root)
     }
 
+    // MARK: - Pagination
+
+    /// The "next page" link of a listing: rel=next, a "next" button (several languages), or the "2" of a pager.
+    static func nextPageURL(in doc: Document, current: URL) -> URL? {
+        func link(_ el: Element) -> URL? {
+            guard let raw = try? el.absUrl("href"), !raw.isEmpty, !raw.hasSuffix("#"), let u = URL(string: raw),
+                  u.host == current.host, u.absoluteString != current.absoluteString else { return nil }
+            return u
+        }
+        let direct = "link[rel=next], a[rel=next], a.next, li.next a, .nav-next a, .pager-next a, li.pagination-next a, a[aria-label*=Next], a[aria-label*=next], a[title*=Next], a[title*=next]"
+        for el in (try? doc.select(direct).array()) ?? [] { if let u = link(el) { return u } }
+        let words = "a:matchesOwn((?i)^\\s*(next|older|›|»|sonraki|ileri|التالي|التالى|siguiente|suivant|weiter|далее)\\s*$)"
+        for el in (try? doc.select(words).array()) ?? [] { if let u = link(el) { return u } }
+        for pager in (try? doc.select("[class*=pagina], [class*=pager], [class*=page-numbers], nav[aria-label*=agin]").array()) ?? [] {
+            for a in (try? pager.select("a[href]").array()) ?? []
+            where ((try? a.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == "2" {
+                if let u = link(a) { return u }
+            }
+        }
+        return nil
+    }
+
     // MARK: - Shared helpers
 
     private static func satisfies(_ role: StepRole, _ names: [String]) -> Bool {
@@ -858,15 +957,194 @@ enum ExtractionSuggester {
         return [".m3u8", ".mp4", ".mpd", ".mkv"].contains { l.contains($0) }
     }
 
-    private static func looksLikeEpisode(_ s: String) -> Bool {
-        let pattern = "(episode|\\bep[ _-]?\\d|season|\\bs\\d+e\\d+|حلقة|الحلقة|موسم|bölüm|sezon|capitulo|épisode)"
-        return s.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
-    }
+    private static func looksLikeEpisode(_ s: String) -> Bool { EpisodePatterns.looksLikeEpisode(s) }
 
     private static func sanitize(_ s: String) -> String {
         let cleaned = s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "_" }
         let name = String(String.UnicodeScalarView(cleaned))
         return name.isEmpty ? "value" : name
+    }
+
+    // MARK: - Stream sources: junk filter, ranking, encoded server lists
+
+    /// Hosts that are never a video source: ads, analytics, social, fonts, captchas, trailers.
+    private static let junkHosts = [
+        "google", "doubleclick", "googlesyndication", "googletagmanager", "gstatic", "facebook", "fbcdn", "twitter",
+        "instagram", "addthis", "cloudflare", "youtube", "youtu.be", "vimeo", "gravatar", "wordpress", "schema.org", "w3.org",
+        "jquery", "bootstrapcdn", "fontawesome", "adfox", "adsterra", "propeller", "popads", "exoclick", "tsyndicate",
+        "juicyads", "clickadu", "histats", "yandex", "amintoredgers", "crwdcntrl", "connatix", "recaptcha", "gtag"
+    ]
+    private static let junkPathParts = ["/wp-json/", "oembed", "/feed", "/vast", "/ads/", "/ad/", "banner", "preroll", "beacon",
+                                        "/track", "pixel", "analytics", "?watch=", "cdn-cgi"]
+    private static let junkExtensions = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2",
+                                         ".ttf", ".vtt", ".srt"]
+
+    /// Ad / tracker / asset URLs. A stream rule that mostly extracts these is a guess, not a player list.
+    static func isJunkURL(_ raw: String) -> Bool {
+        let l = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !l.isEmpty else { return false }
+        let host = URL(string: l.hasPrefix("//") ? "https:" + l : l)?.host ?? ""
+        if host == "t.co" || junkHosts.contains(where: { host.contains($0) }) { return true }
+        if junkPathParts.contains(where: { l.contains($0) }) { return true }
+        let path = l.split(separator: "?").first.map(String.init) ?? l
+        return junkExtensions.contains { path.hasSuffix($0) }
+    }
+
+    /// File hosts / players that serve a plain mp4 or HLS from their embed page, best first. Aggregators come last.
+    static let playerHosts = ["uqload", "krakenfiles", "streamtape", "mp4upload", "voe", "filemoon", "vidmoly", "streamwish",
+                              "lulu", "dood", "playmogo", "megamax"]
+
+    /// Position in `playerHosts` (lower = better), nil for an unknown host.
+    static func playerRank(_ url: String) -> Int? {
+        let l = url.lowercased()
+        guard let host = URL(string: l.hasPrefix("//") ? "https:" + l : l)?.host else { return nil }
+        return playerHosts.firstIndex { host.contains($0) }
+    }
+
+    private struct ServerList {
+        var selector: String
+        var attr: String
+        var encoded: Bool
+        var entries: [(name: String, url: String)]
+    }
+
+    private static func httpURL(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("//") { return "https:" + t }
+        return t.lowercased().hasPrefix("http") ? t : nil
+    }
+
+    /// Every URL in a JSON document, with the key it sits under.
+    private static func serverEntries(in text: String) -> [(name: String, url: String)] {
+        guard let root = JSONParse.parse(text) else { return [] }
+        var out: [(name: String, url: String)] = []
+        func walk(_ node: Any, _ name: String) {
+            if let d = node as? [String: Any] {
+                for k in d.keys.sorted() { if let v = d[k] { walk(v, k) } }
+            } else if let a = node as? [Any] {
+                for v in a { walk(v, name) }
+            } else if let s = node as? String, let u = httpURL(s) {
+                out.append((name, u))
+            }
+        }
+        walk(root, "")
+        return out
+    }
+
+    /// Hidden inputs / data attributes holding a (base64) JSON list of player URLs.
+    private static func encodedServerLists(html: HTMLDoc) -> [ServerList] {
+        guard let els = try? html.select("input[value], [data-servers], [data-sources], [data-players], [data-embeds], [data-links]") else { return [] }
+        var out: [ServerList] = []
+        for el in els.prefix(200) {
+            let attrs = el.tagName() == "input"
+                ? ["value"]
+                : ["data-servers", "data-sources", "data-players", "data-embeds", "data-links"].filter { !(((try? el.attr($0)) ?? "").isEmpty) }
+            for attr in attrs {
+                let raw = ((try? el.attr(attr)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard raw.count >= 24, raw.count < 200_000 else { continue }
+
+                var encoded = true
+                var entries = serverEntries(in: (try? Filters.apply("b64decode", to: raw, base: nil)) ?? "")
+                if entries.isEmpty, raw.hasPrefix("{") || raw.hasPrefix("[") {
+                    encoded = false
+                    entries = serverEntries(in: raw)
+                }
+                guard !entries.isEmpty else { continue }
+
+                let name = (try? el.attr("name")) ?? ""
+                let selector = (el.tagName() == "input" && !name.isEmpty && !name.contains("\""))
+                    ? "input[name=\"\(name)\"]" : SelectorGenerator.selector(for: el)
+                out.append(ServerList(selector: selector, attr: attr, encoded: encoded, entries: entries))
+            }
+        }
+        return out
+    }
+
+    /// ONE value rule, `server`, that extracts the best-ranked player URL from the encoded list:
+    /// b64decode → pick the URL of that host → un-escape `\/` → absolute. Verified with the real engine.
+    private static func encodedServerSuggestion(doc: ResponseDoc, html: HTMLDoc) -> ExtractionSuggestion? {
+        var best: (rank: Int, list: ServerList, url: String)?
+        var all: [String] = []
+        for list in encodedServerLists(html: html) {
+            for entry in list.entries where !isJunkURL(entry.url) {
+                all.append(entry.url)
+                let rank = playerRank(entry.url) ?? 50
+                if best == nil || rank < best!.rank { best = (rank, list, entry.url) }
+            }
+        }
+        guard let pick = best, let host = URL(string: pick.url)?.host else { return nil }
+
+        var filters: [String] = pick.list.encoded ? ["b64decode"] : []
+        let hostPattern = NSRegularExpression.escapedPattern(for: host)
+        filters += ["regex:\"((?:https?:)?\\\\?/\\\\?/\(hostPattern)[^\"]*)\"", "replace:\\/=>/", "replace:\\u0026=>&", "absurl"]
+        let rule = ValueRule(name: "server",
+                             from: Extractor(kind: .css, path: pick.list.selector, attr: pick.list.attr, filters: filters),
+                             required: true)
+        guard let value = try? Extraction.value(of: rule, in: .response(doc)), !value.isEmpty,
+              URL(string: value)?.host == host else { return nil }
+
+        let others = Array(Set(all.compactMap { URL(string: $0)?.host })).filter { $0 != host }.sorted()
+        var warnings = ["Only this one source is added; the list also has: " + (others.isEmpty ? "—" : others.joined(separator: ", ")) + "."]
+        if !looksLikeMedia(value) {
+            warnings.append("It is an embed page, not a media file: Auto-fill adds a follow-up step that opens it and extracts the media URL.")
+        }
+        return ExtractionSuggestion(
+            title: "Player source — \(host) (from the encoded servers list)",
+            detail: "server = \(value)",
+            items: nil, values: [rule], score: 0.95, sample: [["server": value]], warnings: warnings)
+    }
+
+    /// Episode items need their OWN id (their page URL): the Worker turns `id` into the episode's Stremio id, and that
+    /// id is what the streams step receives. Without it every episode shares "<seriesId>:1:n" and streams can't tell them apart.
+    static func withEpisodeID(_ fields: [ValueRule]) -> [ValueRule] {
+        guard !fields.contains(where: { $0.name == "id" }), let url = fields.first(where: { $0.name == "url" }) else { return fields }
+        return fields + [ValueRule(name: "id", from: url.from, required: true)]
+    }
+
+    // MARK: - Page diagnosis (used by the model integration below)
+
+    /// A recording that is a bot-check / interstitial page, not the site's content. Deliberately strict: normal
+    /// Cloudflare-fronted pages also carry `/cdn-cgi/challenge-platform/` beacons, which are NOT a challenge.
+    static func isChallengePage(_ body: String) -> Bool {
+        let head = String(body.prefix(8000)).lowercased()
+        let markers = ["<title>just a moment", "_cf_chl_opt", "cf-browser-verification", "checking your browser before accessing",
+                       "enable javascript and cookies to continue", "<title>attention required! | cloudflare",
+                       "<title>ddos-guard", "<title>access denied"]
+        return markers.contains { head.contains($0) }
+    }
+
+    /// A literal page number inside a request: `/page/2/`, `/page-3`, `?page=2`, `?paged=4` (1-based only).
+    /// Returns the number, what it was found in, and the edit that turns it into `{{page}}`.
+    static func literalPage(in spec: RequestSpec) -> (sample: String, label: String, change: (inout RequestSpec) -> Void)? {
+        // Only look after the host: "https://p/…" must not read as a page segment.
+        var head = "", rest = spec.url
+        if let r = spec.url.range(of: "://"), let slash = spec.url[r.upperBound...].firstIndex(of: "/") {
+            head = String(spec.url[..<slash])
+            rest = String(spec.url[slash...])
+        }
+        func rewrite(_ pattern: String, _ text: String) -> (value: String, text: String)? {
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let r = Range(m.range(at: 2), in: text) else { return nil }
+            return (String(text[r]), text.replacingCharacters(in: r, with: "{{page}}"))
+        }
+        let pathPattern = #"(?i)(/(?:page|paged|p|pg)(?:/|[-_]))(\d{1,4})(?=[/?#]|$)"#
+        if let r = rewrite(pathPattern, rest), (Int(r.value) ?? 0) >= 1 {
+            let newURL = head + r.text
+            return (r.value, "path", { $0.url = newURL })
+        }
+        let queryPattern = #"(?i)([?&](?:page|paged|p|pg|pagenum|pagenumber|pageno|page_no|page_number)=)(\d{1,4})(?=&|#|$)"#
+        if let r = rewrite(queryPattern, rest), (Int(r.value) ?? 0) >= 1 {
+            let newURL = head + r.text
+            return (r.value, "query", { $0.url = newURL })
+        }
+        let pageKeys: Set<String> = ["page", "paged", "p", "pg", "pagenum", "pagenumber", "pageno", "page_no", "page_number"]
+        for key in (spec.query ?? [:]).keys.sorted() where pageKeys.contains(key.lowercased()) {
+            if let v = spec.query?[key], (Int(v) ?? 0) >= 1 {
+                return (v, "?\(key)=", { $0.query?[key] = "{{page}}" })
+            }
+        }
+        return nil
     }
 }
 
@@ -880,9 +1158,41 @@ extension RecipeEditorModel {
     func extractionSuggestions(for stepID: String) async -> [ExtractionSuggestion] {
         guard let me = step(stepID), let src = await pickerSource(for: stepID) else { return [] }
         let role = me.role, body = src.body, rendered = src.rendered, url = src.url
-        return await Task.detached(priority: .userInitiated) {
+        var found = await Task.detached(priority: .userInitiated) {
             ExtractionSuggester.suggest(role: role, body: body, rendered: rendered, url: url)
         }.value
+
+        // A series page often lists its episodes with the SAME cards the catalog uses (no episode numbers, so the
+        // generic finder rejects them). Reuse the catalog's own selector when it matches this page.
+        if role == .meta, !src.isJSON,
+           !found.contains(where: { $0.items != nil && $0.confidence != .low && !$0.title.contains("relaxed") }),
+           let cards = catalogCardEpisodes(for: me, source: src) {
+            found = (found + [cards]).sorted { $0.score > $1.score }
+        }
+        return found
+    }
+
+    /// Episodes found with the catalog step's card selector.
+    fileprivate func catalogCardEpisodes(for me: RecipeStep, source src: PickerSource) -> ExtractionSuggestion? {
+        guard let card = recipe.steps.first(where: { ($0.role == .catalog || $0.role == .search) && $0.id != me.id && $0.items?.list.kind == .css }),
+              let cardRule = card.items,
+              let name = cardRule.fields.first(where: { $0.name == "name" }),
+              let link = cardRule.fields.first(where: { $0.name == "url" })
+                  ?? cardRule.fields.first(where: { $0.name == "id" && ($0.from.attr ?? "").hasPrefix("abs:") }) else { return nil }
+        var urlExtractor = link.from
+        urlExtractor.filters = nil
+        let rule = ItemsRule(list: cardRule.list,
+                             fields: [ValueRule(name: "url", from: urlExtractor, required: true),
+                                      ValueRule(name: "id", from: urlExtractor, required: true),
+                                      ValueRule(name: "title", from: name.from)],
+                             unique: "url")
+        let doc = ResponseDoc(ResolvedResponse(status: 200, url: src.url, headers: [:], body: Data(src.body.utf8)))
+        guard let result = try? Extraction.items(rule, response: doc), !result.items.isEmpty else { return nil }
+        return ExtractionSuggestion(
+            title: "Episodes — same cards as “\(card.id)” (\(cardRule.list.path))",
+            detail: "\(result.items.count) item(s) · url, id, title\ne.g. " + String((result.items.first?["title"] ?? result.items.first?["url"] ?? "").prefix(48)),
+            items: rule, score: 0.55, sample: Array(result.items.prefix(3)),
+            warnings: result.warnings + ["The series page lists its episodes with the catalog's cards, so its selector is reused. Check the sample: episodes are numbered by position."])
     }
 
     func advice(for stepID: String) async -> StepAdvice {
@@ -911,6 +1221,11 @@ extension RecipeEditorModel {
         var applied = 0
         let ids = recipe.steps.map(\.id)
 
+        // Pass 0: a recording that is a bot-check page needs the WebView before anything can be extracted.
+        for id in ids {
+            if let hint = await blockedHint(for: id) { hint.apply(self); applied += 1 }
+        }
+
         // Pass 1: variables + extraction rules (steps that have none yet).
         for id in ids {
             guard let s = step(id) else { continue }
@@ -932,7 +1247,7 @@ extension RecipeEditorModel {
         }
         // Pass 2: chaining needs every step's rules to exist first.
         for id in ids {
-            for hint in await chainHints(for: id) {
+            for hint in await chainHints(for: id) where hint.auto {
                 hint.apply(self)
                 applied += 1
             }
@@ -977,6 +1292,10 @@ extension RecipeEditorModel {
         guard let me = step(stepID), let myIndex = recipe.steps.firstIndex(where: { $0.id == stepID }) else { return [] }
         let texts = requestTexts(me.request)
         var hints: [ChainHint] = []
+        if let b = await blockedHint(for: stepID) { hints.append(b) }
+        if let r = await roleHint(for: stepID) { hints.append(r) }
+        if let p = await paginationHint(for: stepID) { hints.append(p) }
+        if let e = await embedStepHint(for: stepID) { hints.append(e) }
 
         for (srcIndex, src) in recipe.steps.enumerated() where src.id != stepID {
             guard src.items != nil || !(src.values ?? []).isEmpty,
@@ -986,7 +1305,8 @@ extension RecipeEditorModel {
             // — items → {{id}} (catalog/search) or for-each (anything else)
             if let rule = src.items, let parsed = try? Extraction.items(rule, response: sdoc) {
                 let names = rule.fields.map(\.name)
-                let viaInput = src.role == .search || src.role == .catalog
+                // Episodes that carry their own `id` hand it to the streams step as {{id}} (like a catalog item does).
+                let viaInput = src.role == .search || src.role == .catalog || (src.role == .meta && names.contains("id"))
                 let field: String? = viaInput
                     ? (names.contains("id") ? "id" : (names.contains("url") ? "url" : nil))
                     : (names.contains("url") ? "url" : (names.contains("id") ? "id" : nil))
@@ -1047,6 +1367,191 @@ extension RecipeEditorModel {
             }
         }
         return hints
+    }
+
+    // MARK: Bot-check pages
+
+    /// The recording is a challenge / interstitial page ("Just a moment…"): nothing can be extracted from it, and a
+    /// plain request will get the same page. Load the step through the WebView, which can pass the check.
+    func blockedHint(for stepID: String) async -> ChainHint? {
+        guard let me = step(stepID), me.request.viaWebView != true,
+              (me.request.method ?? "GET").uppercased() == "GET",
+              let src = await pickerSource(for: stepID), ExtractionSuggester.isChallengePage(src.body) else { return nil }
+        return ChainHint(
+            title: "This page is a bot check — load through the WebView",
+            detail: "The recorded response is a challenge page (“Just a moment…”), not the site's content, so no rules can be found in it. "
+                + "A WebView can pass the check; re-record the step afterwards so the suggestions come from the real page.",
+            apply: { model in
+                model.setRequest(step: stepID) { $0.viaWebView = true }
+            })
+    }
+
+    // MARK: Wrong role
+
+    /// A `meta` step whose URL never uses {{id}} but whose page is a LISTING (many distinct cards, nothing that looks
+    /// like an episode) was recorded on a catalog page. As meta it would answer every item with that one page.
+    func roleHint(for stepID: String) async -> ChainHint? {
+        guard let me = step(stepID), me.role == .meta,
+              !requestTexts(me.request).contains(where: { $0.contains("{{") }),
+              let src = await pickerSource(for: stepID), !src.isJSON else { return nil }
+        let body = src.body, rendered = src.rendered, url = src.url
+        let (asCatalog, asMeta) = await Task.detached(priority: .userInitiated) {
+            (ExtractionSuggester.suggest(role: .catalog, body: body, rendered: rendered, url: url),
+             ExtractionSuggester.suggest(role: .meta, body: body, rendered: rendered, url: url))
+        }.value
+
+        // A real episode list (not the "relaxed" guess) means this really is a meta page.
+        if asMeta.contains(where: { $0.items != nil && $0.confidence != .low && !$0.title.contains("relaxed") }) { return nil }
+
+        let sdoc = ResponseDoc(ResolvedResponse(status: 200, url: src.url, headers: [:], body: Data(src.body.utf8)))
+        guard let best = asCatalog.first(where: { $0.items != nil && $0.confidence != .low }), let rule = best.items,
+              rule.fields.contains(where: { $0.name == "name" }),
+              let parsed = try? Extraction.items(rule, response: sdoc), parsed.items.count >= 8 else { return nil }
+
+        let valueNames = (me.values ?? []).map(\.name)
+        return ChainHint(
+            title: "This looks like a catalog page, not a meta page",
+            detail: "\(parsed.items.count) distinct items (\(rule.fields.map(\.name).joined(separator: ", "))) and nothing that looks like an episode, "
+                + "and the URL doesn't use {{id}}: as a meta step it would answer every item with this one page. "
+                + "Switch the role to catalog" + (valueNames.isEmpty ? "." : " and drop its page-level values (\(valueNames.joined(separator: ", "))).")
+                + " Then record a series page for the real meta step.",
+            apply: { model in
+                model.setRole(step: stepID, .catalog)
+                model.setStepTitle(step: stepID, "Catalog")
+                for name in valueNames { model.removeValue(step: stepID, name: name) }
+                model.apply(best, to: stepID)
+            },
+            auto: false)
+    }
+
+    // MARK: Embed follow-up
+
+    /// A step extracted the player's embed URL (`server`) but nothing opens it. An embed page is not a media file, so
+    /// add the step that does: this one becomes a helper holding `server`, a new `streams` step loads `{{<id>.server}}`
+    /// and extracts the media URL. The embed's host is added to the allowed hosts (the Worker refuses unknown hosts).
+    func embedStepHint(for stepID: String) async -> ChainHint? {
+        guard let me = step(stepID), me.role == .streams || me.role == .helper,
+              let rule = me.values?.first(where: { $0.name == "server" }),
+              !recipe.steps.contains(where: { $0.id != stepID && ($0.dependsOn?.contains(stepID) == true || $0.request.url.contains("{{\(stepID).server")) }),
+              let src = await pickerSource(for: stepID), !src.isJSON else { return nil }
+        let doc = ResponseDoc(ResolvedResponse(status: 200, url: src.url, headers: [:], body: Data(src.body.utf8)))
+        guard let sample = try? Extraction.value(of: rule, in: .response(doc)), !sample.isEmpty,
+              let host = URL(string: sample)?.host,
+              !sample.lowercased().contains(".m3u8"), !sample.lowercased().contains(".mp4") else { return nil }
+
+        return ChainHint(
+            title: "Open the player page (\(host)) and extract the media URL",
+            detail: "“\(stepID)” now extracts the embed URL, but an embed page isn't playable. Adds a streams step that loads {{\(stepID).server}} "
+                + "(Referer = the site) and extracts the media file; “\(stepID)” becomes a helper and \(host) is allowed. "
+                + "Record the embed page once to see it in the offline preview; live runs work without it.",
+            apply: { model in
+                var r = model.recipe
+                var newID = "embed", n = 2
+                while r.steps.contains(where: { $0.id == newID }) { newID = "embed\(n)"; n += 1 }
+
+                var request = RequestSpec(url: "{{\(stepID).server}}")
+                if let base = r.baseURL { request.headers = ["Referer": base.hasSuffix("/") ? base : base + "/"] }
+                let media = ItemsRule(list: Extractor(kind: .regex, path: SmartScan.mediaRegex),
+                                      fields: [ValueRule(name: "url",
+                                                         from: Extractor(kind: .json, path: "$", filters: ["replace:\\/=>/", "replace:\\u0026=>&"]),
+                                                         required: true)],
+                                      unique: "url")
+                let follow = RecipeStep(id: newID, role: .streams, title: "Embed player", request: request, items: media, dependsOn: [stepID])
+                if let i = r.steps.firstIndex(where: { $0.id == stepID }) {
+                    r.steps[i].role = .helper
+                    r.steps.insert(follow, at: i + 1)
+                } else {
+                    r.steps.append(follow)
+                }
+                if var hosts = r.allowedHosts, !hosts.isEmpty, !hosts.contains(host) {
+                    hosts.append(host)
+                    r.allowedHosts = hosts
+                }
+                model.replace(recipe: r)
+            })
+    }
+
+    // MARK: Pagination
+
+    /// Two cases, both leave scrolling stuck on one page:
+    ///  1. the request itself has a hard-coded page (`/page/2/`, `?page=3`) → make it `{{page}}` (safe: auto);
+    ///  2. the page has a "next" link but the request has no `{{page}}`/`{{skip}}` → suggestion only.
+    func paginationHint(for stepID: String) async -> ChainHint? {
+        guard let me = step(stepID), me.role == .catalog || me.role == .search else { return nil }
+        let names = requestTexts(me.request).flatMap { Template.variables(in: $0) }
+        guard !names.contains("page"), !names.contains("skip") else { return nil }
+
+        if let lit = ExtractionSuggester.literalPage(in: me.request) {
+            return ChainHint(title: "Paginate with {{page}} (\(lit.label) has page \(lit.sample) hard-coded)",
+                             detail: "The request always loads page \(lit.sample), so scrolling would repeat it. Replace the number with {{page}}: "
+                                 + "Stremio's skip ÷ page size becomes the page, and the recorded page (\(lit.sample)) stays the offline sample.",
+                             apply: { model in
+                model.setRequest(step: stepID, lit.change)
+                if model.samples["page"] == nil { model.samples["page"] = lit.sample }
+            })   // auto: the recorded page is kept as the sample, so the offline preview does not change
+        }
+
+        guard let source = await pickerSource(for: stepID), !source.isJSON,
+              let doc = try? SwiftSoup.parse(source.body, source.url.absoluteString),
+              let next = ExtractionSuggester.nextPageURL(in: doc, current: source.url),
+              let comps = URLComponents(url: next, resolvingAgainstBaseURL: false) else { return nil }
+
+        let pageNames: Set<String> = ["page", "p", "pg", "paged", "pagenum", "pagenumber", "page_number", "pageindex", "page_index",
+                                      "currentpage", "current_page", "pageno", "page_no"]
+        let offsetNames: Set<String> = ["offset", "start", "skip"]
+        let note = "\nThe recorded page is page 1, so the offline preview may miss until page 1 is recorded under this URL."
+
+        // ?page=2 · ?pageIndex=1 (pages count from 0) · ?offset=24
+        for item in comps.queryItems ?? [] {
+            guard let value = item.value, let n = Int(value) else { continue }
+            let key = item.name.lowercased(), name = item.name
+            if pageNames.contains(key), n == 1 || n == 2 {
+                let zeroBased = n == 1
+                let token = zeroBased ? "{{ page | add:-1 }}" : "{{page}}"
+                return ChainHint(title: "Paginate with {{page}} (?\(name)=)",
+                                 detail: "The “next” link goes to ?\(name)=\(n)" + (zeroBased ? " (pages count from 0)" : "")
+                                     + ". Send ?\(name)=\(token) so scrolling loads the next pages." + note,
+                                 apply: { model in
+                    model.setRequest(step: stepID) { spec in var q = spec.query ?? [:]; q[name] = token; spec.query = q }
+                    if model.samples["page"] == nil { model.samples["page"] = "1" }
+                }, auto: false)
+            }
+            if offsetNames.contains(key), n > 0 {
+                return ChainHint(title: "Paginate with {{skip}} (?\(name)=)",
+                                 detail: "The “next” link goes to ?\(name)=\(n), the offset of page 2. Send ?\(name)={{skip}}: Stremio passes how many items it already shows." + note,
+                                 apply: { model in
+                    model.setRequest(step: stepID) { spec in var q = spec.query ?? [:]; q[name] = "{{skip}}"; spec.query = q }
+                    if model.samples["skip"] == nil { model.samples["skip"] = "0" }
+                }, auto: false)
+            }
+        }
+
+        // /page/2/ · /page-2/ · /series/2 (the current path + "/2")
+        let segs = comps.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let here = source.url.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var templated: [String]?
+        for (i, seg) in segs.enumerated() {
+            if seg == "2", i > 0, ["page", "p", "pg", "paged"].contains(segs[i - 1].lowercased()) {
+                var out = segs; out[i] = "{{page}}"; templated = out; break
+            }
+            if seg.lowercased().range(of: #"^(page|p|pg|paged)[-_]2$"#, options: .regularExpression) != nil {
+                var out = segs; out[i] = String(seg.dropLast()) + "{{page}}"; templated = out; break
+            }
+        }
+        if templated == nil, segs.count == here.count + 1, segs.last == "2", Array(segs.dropLast()) == here {
+            var out = segs; out[out.count - 1] = "{{page}}"; templated = out
+        }
+        guard let out = templated else { return nil }
+        var url = "\(next.scheme ?? "https")://\(next.host ?? "")" + (next.port.map { ":\($0)" } ?? "") + "/" + out.joined(separator: "/")
+        if comps.path.hasSuffix("/") { url += "/" }
+        if let q = comps.percentEncodedQuery, !q.isEmpty { url += "?" + q }
+        let template = url
+        return ChainHint(title: "Paginate with {{page}} (path)",
+                         detail: "The “next” link goes to \(next.path). Use \(template) so scrolling loads the next pages." + note,
+                         apply: { model in
+            model.setRequest(step: stepID) { $0.url = template }
+            if model.samples["page"] == nil { model.samples["page"] = "1" }
+        }, auto: false)
     }
 
     // MARK: Helpers

@@ -31,6 +31,8 @@ struct Recipe: Codable, Identifiable, Hashable, Sendable {
     var allowedHosts: [String]?
     var seedCookies: [CookieSnapshot]?
     var healthSamples: [String: String]?
+    /// Items one catalog page returns: Stremio's skip ÷ pageSize = {{page}}. nil = 20.
+    var pageSize: Int?
     var steps: [RecipeStep] = []
 
     /// Alias used by the interpreter.
@@ -40,7 +42,7 @@ struct Recipe: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, contentType, baseURL, userAgent, acceptLanguage
-        case variables, allowedHosts, seedCookies, healthSamples, steps
+        case variables, allowedHosts, seedCookies, healthSamples, pageSize, steps
     }
 
     init(from decoder: Decoder) throws {
@@ -55,6 +57,7 @@ struct Recipe: Codable, Identifiable, Hashable, Sendable {
         allowedHosts   = try c.decodeIfPresent([String].self, forKey: .allowedHosts)
         seedCookies    = try c.decodeIfPresent([CookieSnapshot].self, forKey: .seedCookies)
         healthSamples  = try c.decodeIfPresent([String: String].self, forKey: .healthSamples)
+        pageSize       = try c.decodeIfPresent(Int.self, forKey: .pageSize)
         steps          = try c.decodeIfPresent([RecipeStep].self, forKey: .steps) ?? []
     }
 

@@ -83,6 +83,8 @@
 		53A0C893308C8B27005E3AAE /* RoleSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C892308C8B27005E3AAE /* RoleSnapshot.swift */; };
 		53A0C895308C8B39005E3AAE /* TransportFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C894308C8B39005E3AAE /* TransportFactory.swift */; };
 		53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */; };
+		53A0C8AE308D1192005E3AAE /* StremioPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */; };
+		53A0C8B0308D291D005E3AAE /* StremioRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8AF308D291C005E3AAE /* StremioRules.swift */; };
 		53D99DF3308B9E3500216C10 /* ExportManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF2308B9E3500216C10 /* ExportManifest.swift */; };
 		53D99DF5308B9E4000216C10 /* ManifestStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF4308B9E4000216C10 /* ManifestStore.swift */; };
 		53D99DF7308B9E5500216C10 /* IncrementalPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */; };
@@ -293,6 +295,8 @@
 		53A0C892308C8B27005E3AAE /* RoleSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoleSnapshot.swift; sourceTree = "<group>"; };
 		53A0C894308C8B39005E3AAE /* TransportFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransportFactory.swift; sourceTree = "<group>"; };
 		53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtractionSuggestion.swift; sourceTree = "<group>"; };
+		53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremioPreviewViewController.swift; sourceTree = "<group>"; };
+		53A0C8AF308D291C005E3AAE /* StremioRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremioRules.swift; sourceTree = "<group>"; };
 		53D99DF2308B9E3500216C10 /* ExportManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportManifest.swift; sourceTree = "<group>"; };
 		53D99DF4308B9E4000216C10 /* ManifestStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManifestStore.swift; sourceTree = "<group>"; };
 		53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncrementalPlan.swift; sourceTree = "<group>"; };
@@ -618,6 +622,8 @@
 		53A0C67E308C85F1005E3AAE /* Playground */ = {
 			isa = PBXGroup;
 			children = (
+				53A0C8AF308D291C005E3AAE /* StremioRules.swift */,
+				53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */,
 				53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */,
 				53A0C898308C8D13005E3AAE /* IDK */,
 				53A0C66F308C85F1005E3AAE /* Builder */,
@@ -1090,6 +1096,7 @@
 				5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */,
 				17C185EFE41D47CDB96C45C3 /* GameHubSection.swift in Sources */,
 				3CF69E4459CFDDB706828C45 /* GitHub.swift in Sources */,
+				53A0C8AE308D1192005E3AAE /* StremioPreviewViewController.swift in Sources */,
 				53F92957308964B70079E1A5 /* LyricsEmbedder.swift in Sources */,
 				F2CD1551599904444E608CCD /* GoogleKeychain.swift in Sources */,
 				E02C4DAE009896B4115EF600 /* InboxView.swift in Sources */,
@@ -1099,6 +1106,7 @@
 				2D346C6A2328C188BF8C3F1B /* LibraryZip.swift in Sources */,
 				AC12947C90C6E1FDF2A47259 /* LoadoutChangeMonitor.swift in Sources */,
 				DC4D69EC8303C05CB7FE97DA /* LocalSubtitleMatcher.swift in Sources */,
+				53A0C8B0308D291D005E3AAE /* StremioRules.swift in Sources */,
 				816337BB8E267AA8104E3ADF /* LyricsCorrectorHostView.swift in Sources */,
 				53A0C88F308C8854005E3AAE /* RecipeError.swift in Sources */,
 				538FC01C3082688C005AFCAB /* SourceChipCell.swift in Sources */,

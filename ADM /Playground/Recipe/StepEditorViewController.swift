@@ -29,6 +29,8 @@ final class StepEditorViewController: RowListViewController {
     private var minimizing = false
     fileprivate var advice: StepAdvice?
     fileprivate var analyzing = false
+    private var forEachPreview: ForEachPreview?
+    private var previewingForEach = false
 
     init(model: RecipeEditorModel, stepID: String) {
         self.model = model
@@ -45,7 +47,13 @@ final class StepEditorViewController: RowListViewController {
         super.viewDidLoad()
         let item = UIBarButtonItem(title: nil, image: UIImage(systemName: "shippingbox"), primaryAction: nil, menu: nil)
         item.menu = WorkerExport.menu(model: model, from: self, barButton: item)
-        navigationItem.rightBarButtonItem = item
+        let previewItem = UIBarButtonItem(title: nil, image: UIImage(systemName: "play.rectangle.on.rectangle"),
+                                          primaryAction: UIAction { [weak self] _ in
+            guard let self else { return }
+            self.model.save()
+            StremioPreview.show(StremioPreview.editorSource(for: self.model), from: self)
+        }, menu: nil)
+        navigationItem.rightBarButtonItems = [item, previewItem]
         // First visit with no rules yet: read the recording and offer suggestions right away.
         if step?.values == nil, step?.items == nil { runAdvice(auto: true) }
     }
@@ -439,6 +447,29 @@ final class StepEditorViewController: RowListViewController {
             }
             self.choose("For each", options: options)
         }))
+        if fan != nil {
+            rows.append(Row(title: previewingForEach ? "Previewing For each…" : "Preview For each",
+                            subtitle: "Source items → match filter → Worker cap → the request each item sends",
+                            symbol: "eye", onTap: previewingForEach ? nil : { [weak self] in self?.runForEachPreview() }))
+            if let p = forEachPreview {
+                if let e = p.error {
+                    rows.append(Row(title: "Preview failed", subtitle: e, symbol: "exclamationmark.triangle.fill", tint: theme.error))
+                } else {
+                    rows.append(Row(title: p.headline, subtitle: p.detail, symbol: p.runs > 0 ? "checkmark.circle" : "exclamationmark.triangle",
+                                    tint: p.runs > 0 ? nil : theme.error, onTap: { [weak self] in
+                        self?.show(text: p.text, title: "For each")
+                    }))
+                    for (i, r) in p.requests.prefix(6).enumerated() {
+                        rows.append(Row(title: r.url, subtitle: "\(p.alias) \(i + 1): \(r.item)", symbol: "arrow.right.circle", mono: true))
+                    }
+                    if p.requests.count > 6 {
+                        rows.append(Row(title: "+ \(p.requests.count - 6) more…", symbol: "ellipsis.circle", onTap: { [weak self] in
+                            self?.show(text: p.text, title: "For each")
+                        }))
+                    }
+                }
+            }
+        }
         return RowSection(header: "CHAIN", rows: rows)
     }
 
@@ -472,6 +503,16 @@ final class StepEditorViewController: RowListViewController {
         return RowSection(header: "PREVIEW", footer: "Previews run against the recorded responses (offline) unless the recipe was opened from Saved Recipes.", rows: rows)
     }
 
+    private func runForEachPreview() {
+        previewingForEach = true
+        reload()
+        Task { @MainActor in
+            forEachPreview = await model.forEachPreview(step: stepID)
+            previewingForEach = false
+            reload()
+        }
+    }
+
     private func runPreview() {
         guard let role = step?.role else { return }
         running = true
@@ -491,6 +532,7 @@ final class StepEditorViewController: RowListViewController {
 
     /// After any edit: refresh, then re-run the preview for this step's role.
     private func changed() {
+        forEachPreview = nil
         reload()
         guard let role = step?.role else { return }
         Task { @MainActor in

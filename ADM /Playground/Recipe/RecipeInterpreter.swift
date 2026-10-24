@@ -98,6 +98,24 @@ final class RecipeInterpreter: @unchecked Sendable {
         return recipe.steps.filter { needed.contains($0.id) }      // declared order is execution order
     }
 
+    /// Runs `stepID` and everything it needs; returns that step's items and the variables at that point
+    /// (what a For each rule reads: its source items + the vars its match template renders against).
+    func runStep(_ stepID: String, inputs: [String: String] = [:]) async throws -> (items: [[String: String]], vars: [String: String]) {
+        var byID: [String: RecipeStep] = [:]
+        for s in recipe.steps where byID[s.id] == nil { byID[s.id] = s }
+        var needed = Set<String>()
+        func add(_ id: String) throws {
+            guard let step = byID[id] else { throw RecipeError.unknownStep(id) }
+            guard needed.insert(id).inserted else { return }
+            for dep in step.dependsOn ?? [] { try add(dep) }
+            if let source = step.foreach?.sourceStepID { try add(source) }
+        }
+        try add(stepID)
+        var state = RunState(vars: (recipe.variables ?? [:]).merging(inputs) { _, new in new })
+        for step in recipe.steps where needed.contains(step.id) { try await execute(step, state: &state) }
+        return (state.items[stepID] ?? [], state.vars)
+    }
+
     // MARK: Execution
 
     private func execute(_ step: RecipeStep, state: inout RunState) async throws {

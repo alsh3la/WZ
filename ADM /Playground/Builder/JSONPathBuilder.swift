@@ -100,6 +100,7 @@ enum FieldNaming {
     static func suggest(fromKey key: String) -> String? {
         let k = key.lowercased()
         if let exact = table.first(where: { $0.words.contains(k) }) { return exact.field }
+        if ["number", "num", "nr"].contains(k) { return "episode" }   // exact only: "phone_number" must not match
         // Substring match, only for words long enough not to match by accident ("ep" in "keep").
         return table.first { row in row.words.contains { $0.count >= 4 && k.contains($0) } }?.field
     }

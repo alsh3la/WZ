@@ -43,11 +43,73 @@ struct ScanProposal: Sendable {
     }
 }
 
+/// "Server switcher": the page lists links to ITSELF with another query (`?serv=1…6`), one per player.
+struct ServerList: Sendable {
+    var list: Extractor
+    var fields: [ValueRule]
+    var names: [String]
+}
+
 struct StepGuess: Sendable {
     var exchangeID: String
     var role: StepRole
     var proposal: ScanProposal
     var score: Double
+    var servers: ServerList?
+    /// A Meta request that carries ONLY the episode list (AJAX / JSON); the show page itself is another request.
+    var episodesOnly = false
+}
+
+// MARK: - Episode wording (shared by Smart Scan and Suggest rules)
+
+/// Episode / season wording in the languages these sites use. Every pattern has the number in group 1.
+enum EpisodePatterns {
+    static let detect = #"(?i)(\bepisodes?\b|\bep\.?\s*\d|bölüm|bolum|sezon|season|temporada|capítulo|capitulo|épisode|saison|episodio|\bfolge|حلقة|الحلقة|حلقه|موسم|серия|эпизод|\bs\d+\s*[ex]\d+|\b\d+\s*x\s*\d+\b)"#
+
+    static let episodeNumber: [String] = [
+        #"(?i)(?:\bepisodes?|\bep\.?|bölüm|bolum|capítulo|capitulo|épisode|episodio|\bfolge|حلقة|الحلقة|حلقه|الحلقه|серия|эпизод)\s*[:\-]?\s*(\d+)"#,
+        #"(?i)(\d+)\s*\.?\s*(?:bölüm|bolum|episode|حلقة|серия)"#,
+        #"(?i)\bs\d+\s*e(\d+)"#,
+        #"(?i)\b\d+\s*x\s*(\d+)\b"#,
+        #"\bE(\d{1,4})\b"#,
+        #"(\d{1,4})\s*$"#
+    ]
+
+    static let seasonNumber: [String] = [
+        #"(?i)(?:season|sezon|temporada|saison|staffel|stagione|موسم|الموسم|сезон)\s*[:\-]?\s*(\d+)"#,
+        #"(?i)(\d+)\s*\.?\s*(?:sezon|season|temporada|saison|موسم)"#,
+        #"(?i)\bs(\d+)\s*e\d+"#,
+        #"(?i)\b(\d+)\s*x\s*\d+\b"#
+    ]
+
+    /// For episode links whose text carries no number (".../episode-12/", ".../bolum-3").
+    static let episodeInURL: [String] = [
+        #"(?i)(?<![a-z])(?:episode|ep|bolum|bölüm|folge|capitulo|hal(?:ka)?|e)[-_/ ]?(\d{1,4})(?:[-_/.?#]|$)"#,
+        #"(?i)[-_/](\d{1,4})/?(?:[?#].*)?$"#
+    ]
+
+    static func looksLikeEpisode(_ s: String) -> Bool { s.range(of: detect, options: .regularExpression) != nil }
+
+    /// The pattern that finds a number in most of `texts`. `distinct`: episode numbers must differ from item to
+    /// item (a trailing "2024" on every row is a year, not an episode); seasons repeat, so they skip that test.
+    static func bestRegex(_ patterns: [String], over texts: [String], distinct: Bool) -> String? {
+        var best: (pattern: String, hits: Int)?
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p) else { continue }
+            var values: [String] = []
+            for t in texts {
+                let ns = t as NSString
+                if let m = re.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)),
+                   m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound {
+                    values.append(ns.substring(with: m.range(at: 1)))
+                }
+            }
+            guard values.count * 2 >= texts.count else { continue }
+            if distinct, Double(Set(values).count) < Double(values.count) * 0.7 { continue }
+            if best == nil || values.count > best!.hits { best = (p, values.count) }
+        }
+        return best?.pattern
+    }
 }
 
 // MARK: - Scanner (pure)
@@ -57,23 +119,23 @@ enum SmartScan {
     // MARK: Entry points
 
     /// Best rule set for `role` in one response (JSON, HTML, or JSON embedded in a <script>).
-    static func propose(role: StepRole, body: String, url: URL) -> ScanProposal? {
+    static func propose(role: StepRole, body: String, url: URL, loose: Bool = false) -> ScanProposal? {
         guard role != .helper else { return nil }
         var best: ScanProposal?
 
         func consider(_ candidate: ScanProposal) {
             guard candidate.isUsable else { return }
             let checked = verified(candidate, body: body, url: url)
-            guard accepts(checked), checked.score > 0 else { return }
+            guard accepts(checked, loose: loose), checked.score > 0 else { return }
             if best == nil || checked.score > best!.score { best = checked }
         }
 
         if looksLikeJSON(body), let root = JSONParse.parse(body) {
-            for p in jsonProposals(role: role, root: root, kind: .json, scope: nil) { consider(p) }
+            for p in jsonProposals(role: role, root: root, kind: .json, scope: nil, loose: loose) { consider(p) }
         } else if let doc = try? HTMLDoc(html: body, baseURL: url) {
-            for p in htmlProposals(role: role, doc: doc) { consider(p) }
+            for p in htmlProposals(role: role, doc: doc, loose: loose) { consider(p) }
             for embedded in embeddedJSON(doc) {
-                for p in jsonProposals(role: role, root: embedded.root, kind: .scriptJSON, scope: embedded.scope) { consider(p) }
+                for p in jsonProposals(role: role, root: embedded.root, kind: .scriptJSON, scope: embedded.scope, loose: loose) { consider(p) }
             }
         }
         if role == .streams, let p = regexStreams(body: body) { consider(p) }
@@ -92,6 +154,46 @@ enum SmartScan {
         return p
     }
 
+    // MARK: Stream sources (shared with Suggest rules)
+
+    /// iframe selector that skips ads, trackers, social widgets and YouTube trailers.
+    static func iframeSelector(_ attr: String) -> String {
+        let bad = ["doubleclick", "googlesyndication", "googletagmanager", "facebook.com", "youtube.com", "youtube-nocookie",
+                   "disqus", "recaptcha", "twitter.com", "adsterra", "popads"]
+        return "iframe[\(attr)]" + bad.map { ":not([\(attr)*=\"\($0)\"])" }.joined()
+    }
+
+    static let streamSpecs: [(sel: String, attr: String)] = [
+        ("video source[src]", "abs:src"), ("source[src]", "abs:src"), ("video[src]", "abs:src"), ("video[data-src]", "abs:data-src"),
+        (iframeSelector("src"), "abs:src"), (iframeSelector("data-src"), "abs:data-src"),
+        (iframeSelector("data-lazy-src"), "abs:data-lazy-src"), (iframeSelector("data-litespeed-src"), "abs:data-litespeed-src"),
+        ("a[href*=\".m3u8\"]", "abs:href"), ("a[href*=\".mp4\"]", "abs:href"),
+        ("meta[property=\"og:video\"]", "content"), ("meta[property=\"og:video:url\"]", "content"),
+        ("meta[property=\"og:video:secure_url\"]", "content"), ("meta[itemprop=embedUrl]", "content"),
+        ("[data-embed]", "data-embed"), ("[data-url]", "data-url"), ("[data-link]", "data-link"),
+        ("[data-video]", "data-video"), ("[data-iframe]", "data-iframe"),
+        ("[data-src]:not(img):not(iframe):not(video)", "abs:data-src")
+    ]
+
+    /// Quality of a stream element: a label/size attribute ("1080", "720p", "HD"), else the number in its URL.
+    static func qualityRule(for el: Element, urlAttr: String) -> ValueRule? {
+        func rule(_ attr: String, _ rx: String) -> ValueRule {
+            ValueRule(name: "quality", from: Extractor(kind: .css, path: "&", attr: attr, filters: ["regex:\(rx)"]))
+        }
+        for a in ["data-quality", "data-res", "data-height", "data-size", "data-label", "size", "label", "res", "title"] {
+            let v = ((try? el.attr(a)) ?? "").trimmingCharacters(in: .whitespaces)
+            if v.isEmpty { continue }
+            if v.range(of: #"\d{3,4}\s*p\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return rule(a, "(\\d{3,4})\\s*[pP]") }
+            if a != "title", v.range(of: #"^\d{3,4}$"#, options: .regularExpression) != nil,
+               v.range(of: #"^(?:19|20)\d{2}$"#, options: .regularExpression) == nil { return rule(a, "(\\d{3,4})") }
+            if v.range(of: #"(?i)\b(?:4k|fhd|hd|sd)\b"#, options: .regularExpression) != nil { return rule(a, "(?i)\\b(4k|fhd|hd|sd)\\b") }
+        }
+        let raw = urlAttr.hasPrefix("abs:") ? String(urlAttr.dropFirst(4)) : urlAttr
+        let u = (try? el.attr(raw)) ?? ""
+        if u.range(of: #"(\d{3,4})p\b"#, options: .regularExpression) != nil { return rule(urlAttr, "(\\d{3,4})p") }
+        return nil
+    }
+
     /// Every (role, request) candidate, best first. The Helper candidate (if any) is appended last.
     static func rank(exchanges: [RecordedExchange], bodies: [String: String]) -> [StepGuess] {
         var all: [StepGuess] = []
@@ -101,9 +203,17 @@ enum SmartScan {
                m.hasPrefix("image") || m.hasPrefix("font") || m.hasPrefix("video") || m.hasPrefix("audio")
                 || m.contains("css") || m.contains("javascript") { continue }
             for role in [StepRole.search, .catalog, .meta, .streams] {
-                guard let weight = roleBias(for: role, ex: ex, url: url, body: body),
-                      let p = propose(role: role, body: body, url: url) else { continue }
-                all.append(StepGuess(exchangeID: ex.id, role: role, proposal: p, score: p.score * weight))
+                guard let weight = roleBias(for: role, ex: ex, url: url, body: body) else { continue }
+                var proposal = propose(role: role, body: body, url: url)
+                // A show page often has no episode list the strict rules accept (numbered buttons, AJAX lists): retry loosely.
+                if role == .meta, proposal?.list == nil,
+                   let relaxed = propose(role: .meta, body: body, url: url, loose: true), relaxed.list != nil {
+                    proposal = relaxed
+                }
+                guard let p = proposal else { continue }
+                var guess = StepGuess(exchangeID: ex.id, role: role, proposal: p, score: p.score * weight)
+                guess.episodesOnly = role == .meta && p.values.isEmpty
+                all.append(guess)
             }
         }
         all.sort { $0.score > $1.score }
@@ -117,6 +227,13 @@ enum SmartScan {
             else { continue }
             all[i].score = max(all[i].score, hopScore + 1)
         }
+        // A page that lists several servers outranks the same page seen with one server selected.
+        for i in all.indices where all[i].role == .streams {
+            guard let ex = byID[all[i].exchangeID], let b = bodies[ex.id], let u = URL(string: ex.url),
+                  let sv = findServers(body: b, url: u) else { continue }
+            all[i].servers = sv
+            all[i].score += Double(sv.names.count) * 10
+        }
         all.sort { $0.score > $1.score }
 
         // Helper: an earlier response whose token a later request reuses (CSRF, session, nonce…).
@@ -127,12 +244,20 @@ enum SmartScan {
     /// What an automatic scan would pick: one request per role (a request serves one role), Helper first.
     static func pickBest(_ ranked: [StepGuess]) -> [StepGuess] {
         var roles = Set<StepRole>(), used = Set<String>(), out: [StepGuess] = []
-        for g in ranked where g.role != .helper && !roles.contains(g.role) && !used.contains(g.exchangeID) {
+        for g in ranked where g.role != .helper && !g.episodesOnly && !roles.contains(g.role) && !used.contains(g.exchangeID) {
             roles.insert(g.role); used.insert(g.exchangeID); out.append(g)
+        }
+        // The show page has no episodes in its HTML: take the request that carries them (AJAX / JSON).
+        if let meta = out.first(where: { $0.role == .meta }), meta.proposal.list == nil,
+           let eps = ranked.first(where: { $0.episodesOnly && !used.contains($0.exchangeID) }) {
+            out.append(eps)
         }
         if let h = ranked.first(where: { $0.role == .helper }) { out.append(h) }
         let order: [StepRole] = [.helper, .search, .catalog, .meta, .streams]
-        return out.sorted { (order.firstIndex(of: $0.role) ?? 9) < (order.firstIndex(of: $1.role) ?? 9) }
+        return out.enumerated().sorted { a, b in
+            let ra = order.firstIndex(of: a.element.role) ?? 9, rb = order.firstIndex(of: b.element.role) ?? 9
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map { $0.element }
     }
 
     /// Which recorded requests are the helper / search / catalog / meta / streams steps (one per role).
@@ -179,7 +304,7 @@ enum SmartScan {
 
     // MARK: Helper (tokens that a LATER request reuses)
 
-    private static func requestTexts(_ ex: RecordedExchange) -> [String] {
+    fileprivate static func requestTexts(_ ex: RecordedExchange) -> [String] {
         let headers = ex.effectiveHeaders.filter { $0.key.lowercased() != "cookie" }.map(\.value)
         return [ex.url, ex.requestBody ?? ""] + headers
     }
@@ -269,11 +394,11 @@ enum SmartScan {
 
     // MARK: Verification & scoring
 
-    private static func accepts(_ p: ScanProposal) -> Bool {
+    private static func accepts(_ p: ScanProposal, loose: Bool = false) -> Bool {
         let names = Set(p.fields.map(\.name))
         switch p.role {
         case .search, .catalog: return p.list != nil && names.contains("name") && (names.contains("id") || names.contains("url"))
-        case .meta:             return p.values.contains { $0.name == "name" }
+        case .meta:             return p.values.contains { $0.name == "name" } || (loose && p.list != nil && !p.fields.isEmpty)
         case .streams:          return p.list != nil && names.contains("url")
         case .helper:           return false
         }
@@ -412,7 +537,7 @@ enum SmartScan {
             if f.contains(where: { $0.name == "id" }) { f.removeAll { $0.name == "url" } }
             return f
         case .meta:
-            return jsonFields(leaves: l, allowed: ["season", "episode", "name", "url"], rename: ["name": "title"])
+            return jsonFields(leaves: l, allowed: ["season", "episode", "name", "url", "id"], rename: ["name": "title"])
         case .streams:
             return jsonFields(leaves: l, allowed: ["url", "quality", "name"])
         case .helper:
@@ -420,7 +545,7 @@ enum SmartScan {
         }
     }
 
-    private static func jsonProposals(role: StepRole, root: Any, kind: ExtractorKind, scope: String?) -> [ScanProposal] {
+    private static func jsonProposals(role: StepRole, root: Any, kind: ExtractorKind, scope: String?, loose: Bool = false) -> [ScanProposal] {
         let cands = arrays(in: root).sorted { $0.elements.count > $1.elements.count }
         func listExtractor(_ c: ArrayCandidate) -> Extractor {
             Extractor(kind: kind, path: JSONPathBuilder.path(for: c.route), scope: scope)
@@ -432,12 +557,12 @@ enum SmartScan {
             for c in cands.prefix(6) {
                 let f = itemFields(role: .meta, item: c.elements[0])
                 let names = Set(f.map(\.name))
-                guard names.contains("url"), names.contains("episode") || names.contains("season") || names.contains("title") else { continue }
+                guard names.contains("url") || names.contains("id"), names.contains("episode") || names.contains("season") || (names.contains("title") && !p.values.isEmpty) else { continue }
                 p.list = listExtractor(c)
                 p.fields = f
                 break
             }
-            return p.values.isEmpty ? [] : [p]
+            return (p.values.isEmpty && !(loose && p.list != nil)) ? [] : [p]
         }
 
         return cands.prefix(6).map { c -> ScanProposal in
@@ -507,47 +632,61 @@ enum SmartScan {
 
     private static let episodeRx = #"(?i)(episode|bölüm|bolum|sezon|season|\bs\d+\s*[ex]\d+|\bep\.?\s*\d+)"#
 
-    private static func htmlProposals(role: StepRole, doc: HTMLDoc) -> [ScanProposal] {
+    private static func htmlProposals(role: StepRole, doc: HTMLDoc, loose: Bool = false) -> [ScanProposal] {
         switch role {
         case .search, .catalog:
             return groups(in: doc, minCount: role == .search ? 2 : 3).prefix(5).compactMap { g -> ScanProposal? in
                 guard let list = listExtractor(for: g.items) else { return nil }
                 var p = ScanProposal(role: role)
                 p.list = list
-                p.fields = catalogFields(item: g.items[0])
+                p.fields = catalogFields(item: g.items[0], items: g.items)
                 return p
             }
 
         case .meta:
             var p = ScanProposal(role: .meta)
             p.values = htmlMetaValues(doc: doc)
-            if let g = groups(in: doc, minCount: 3).first(where: { episodeLike($0.items) }), let list = listExtractor(for: g.items) {
-                p.list = list
-                p.fields = episodeFields(item: g.items[0], items: g.items)
+            var episodeGroups = groups(in: doc, minCount: 3).filter { episodeLike($0.items) }
+            // Numbered buttons ("1 2 3…"), lists in a sidebar / tab, links whose only evidence is the URL.
+            if episodeGroups.isEmpty, loose { episodeGroups = looseEpisodeGroups(in: doc) }
+            if let g = episodeGroups.first {
+                // Seasons are often one container each: merge the groups that look identical, but only when the
+                // items say which season they belong to (else episode numbers would collide).
+                let sig = signature(g.items[0])
+                let siblings = episodeGroups.dropFirst().filter { signature($0.items[0]) == sig && $0.items[0].parent() !== g.items[0].parent() }
+                var sample = Array(g.items.prefix(8))
+                var fields = episodeFields(item: g.items[0], items: g.items)
+                if !siblings.isEmpty {
+                    let all = g.items + siblings.flatMap { $0.items }
+                    let merged = episodeFields(item: g.items[0], items: all)
+                    if merged.contains(where: { $0.name == "season" }) {
+                        fields = merged
+                        sample = Array(g.items.prefix(3)) + siblings.prefix(3).flatMap { Array($0.items.prefix(3)) }
+                    }
+                }
+                if let list = listExtractor(for: sample) {
+                    p.list = list
+                    p.fields = fields
+                }
             }
-            return p.values.isEmpty ? [] : [p]
+            return (p.values.isEmpty && !(loose && p.list != nil)) ? [] : [p]
 
         case .streams:
             var out: [ScanProposal] = []
-            let specs: [(sel: String, attr: String)] = [
-                ("video source[src]", "abs:src"), ("source[src]", "abs:src"), ("video[src]", "abs:src"),
-                ("iframe[src]", "abs:src"), ("iframe[data-src]", "abs:data-src"),
-                ("a[href*=\".m3u8\"]", "abs:href"), ("a[href*=\".mp4\"]", "abs:href"),
-                ("[data-embed]", "data-embed"), ("[data-url]", "data-url"), ("[data-link]", "data-link"),
-                ("[data-video]", "data-video"), ("[data-iframe]", "data-iframe")
-            ]
-            for (sel, attr) in specs {
+            for (sel, attr) in streamSpecs {
                 guard let els = try? doc.select(sel), let first = els.first else { continue }
                 var p = ScanProposal(role: .streams)
                 p.list = Extractor(kind: .css, path: sel, fingerprint: ElementFingerprint(first))
                 p.fields = [ValueRule(name: "url", from: Extractor(kind: .css, path: "&", attr: attr))]
-                for a in ["size", "label", "res", "data-res", "title"] {
-                    let v = (try? first.attr(a)) ?? ""
-                    if v.range(of: #"\d{3,4}"#, options: .regularExpression) != nil {
-                        p.fields.append(ValueRule(name: "quality", from: Extractor(kind: .css, path: "&", attr: a, filters: ["regex:(\\d{3,4})"])))
-                        break
-                    }
-                }
+                if let q = qualityRule(for: first, urlAttr: attr) { p.fields.append(q) }
+                out.append(p)
+            }
+            out += attributeStreams(in: doc)
+            // VideoObject JSON-LD: contentUrl / embedUrl.
+            for key in ["contentUrl", "embedUrl"] {
+                var p = ScanProposal(role: .streams)
+                p.list = Extractor(kind: .scriptJSON, path: "$..\(key)", scope: "script[type=\"application/ld+json\"]")
+                p.fields = [ValueRule(name: "url", from: Extractor(kind: .json, path: "$"))]
                 out.append(p)
             }
             return out
@@ -555,6 +694,88 @@ enum SmartScan {
         case .helper:
             return []
         }
+    }
+
+    /// Links that point back to the same page with another query (`…/?serv=1` … `?serv=6`).
+    static func findServers(body: String, url: URL) -> ServerList? {
+        guard let doc = try? HTMLDoc(html: body, baseURL: url), let all = try? doc.select("body *") else { return nil }
+        func key(_ u: URL) -> String {
+            var p = u.path
+            while p.count > 1, p.hasSuffix("/") { p.removeLast() }
+            return "\(u.host?.lowercased() ?? "")\(p)"
+        }
+        let pageKey = key(url)
+        let response = ResponseDoc(ResolvedResponse(status: 200, url: url, headers: [:], body: Data(body.utf8)))
+
+        var best: ServerList?
+        for parent in all.prefix(20_000) {
+            var buckets: [String: [Element]] = [:]
+            for kid in parent.children().array() where !skipTags.contains(kid.tagName()) {
+                buckets[kid.tagName() + "." + SelectorGenerator.stableClasses(kid).sorted().joined(separator: "."), default: []].append(kid)
+            }
+            for (_, els) in buckets where (2...20).contains(els.count) {
+                let urls = els.compactMap { el in primaryLink(el).flatMap { try? $0.absUrl("href") }.flatMap { URL(string: $0) } }
+                guard urls.count == els.count, urls.allSatisfy({ key($0) == pageKey }),
+                      Set(urls.map(\.absoluteString)).count == urls.count,
+                      let list = listExtractor(for: els), let link = primaryLink(els[0]) else { continue }
+
+                var fields = [cssRule("url", link, in: els[0], attr: "abs:href")]
+                fields[0].required = true
+                if let n = nameSource(in: els[0], link: link) { fields.append(cssRule("title", n.el, in: els[0], attr: n.attr)) }
+                let rule = ItemsRule(list: list, fields: fields, unique: "url")
+                guard let result = try? Extraction.items(rule, response: response),
+                      result.items.count == els.count, result.items.count > (best?.names.count ?? 1) else { continue }
+                best = ServerList(list: list, fields: fields,
+                                  names: result.items.enumerated().map { $0.element["title"] ?? "Server \($0.offset + 1)" })
+            }
+        }
+        return best
+    }
+
+    /// Several servers means several embed hosts: a CSS rule built for one of them won't fit the others,
+    /// but a scan of the page source for media URLs does.
+    static func universalHop(_ hop: Hop, body: String, url: URL) -> ScanProposal {
+        guard var p = regexStreams(body: body), extract(p, body: body, url: url).items.count > 0 else { return hop.proposal }
+        p.fields = p.fields.map { var r = $0; r.required = true; return r }
+        p.itemCount = 1
+        return p
+    }
+
+    /// Player buttons / tabs / <option>s: repeating siblings whose attribute (data-embed, data-id-url, value…)
+    /// holds a different absolute URL each. One proposal per such group, so "6 players" = 6 items.
+    static func attributeStreams(in doc: HTMLDoc) -> [ScanProposal] {
+        guard let all = try? doc.select("body *") else { return [] }
+        let skipAttrs: Set<String> = ["href", "src", "srcset", "class", "id", "style", "alt", "title", "rel", "target", "type", "name"]
+        let imageExt = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".css", ".js", ".ico"]
+        var out: [ScanProposal] = []
+        var seen = Set<String>()
+
+        for parent in all.prefix(20_000) {
+            var buckets: [String: [Element]] = [:]
+            for kid in parent.children().array() where !["script", "style", "br", "img", "link", "meta"].contains(kid.tagName()) {
+                buckets[kid.tagName() + "." + SelectorGenerator.stableClasses(kid).sorted().joined(separator: "."), default: []].append(kid)
+            }
+            for (_, els) in buckets where (2...40).contains(els.count) {
+                let sample = Array(els.prefix(12))
+                guard let first = sample.first, let names = first.getAttributes()?.asList().map({ $0.getKey() }) else { continue }
+                for attr in names where !skipAttrs.contains(attr.lowercased()) {
+                    let values = sample.map { ((try? $0.attr(attr)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    guard values.allSatisfy({ v in (v.hasPrefix("http") || v.hasPrefix("//")) && !imageExt.contains(where: { ext in v.lowercased().contains(ext) }) }),
+                          Set(values).count * 10 >= values.count * 8,
+                          let sel = SelectorGenerator.listSelector(for: els), sel.coversAll,
+                          seen.insert(sel.selector + "@" + attr).inserted else { continue }
+                    var p = ScanProposal(role: .streams)
+                    p.list = Extractor(kind: .css, path: sel.selector, fingerprint: ElementFingerprint(first))
+                    p.fields = [ValueRule(name: "url", from: Extractor(kind: .css, path: "&", attr: attr, filters: ["absurl"]))]
+                    let labels = sample.map { text($0) }
+                    if labels.allSatisfy({ (1...30).contains($0.count) }), Set(labels).count * 10 >= labels.count * 8 {
+                        p.fields.append(ValueRule(name: "title", from: Extractor(kind: .css, path: "&")))
+                    }
+                    out.append(p)
+                }
+            }
+        }
+        return out
     }
 
     // Repeating siblings
@@ -573,35 +794,80 @@ enum SmartScan {
             for (_, items) in buckets where items.count >= minCount {
                 if inChrome(items[0]) { continue }
                 let f = features(items)
-                guard f.link >= 0.7, f.img > 0.3 || f.text > 0.7 else { continue }
-                out.append(RepeatGroup(items: items, prelim: Double(min(items.count, 60)) * (1 + 2 * f.link + 2 * f.img + f.head)))
+                // Cards link to different pages of the same kind; a row of identical links is a menu or a pager.
+                guard f.link >= 0.7, f.uniq >= 0.8, f.img > 0.3 || f.text > 0.7 else { continue }
+                out.append(RepeatGroup(items: items, prelim: Double(min(items.count, 60)) * (1 + 2 * f.link + 2 * f.img + f.head) * (0.5 + 0.5 * f.shape)))
             }
         }
         return out.sorted { $0.prelim > $1.prelim }
     }
 
-    private static func inChrome(_ el: Element) -> Bool {
+    private static func inChrome(_ el: Element, allowSidebar: Bool = false) -> Bool {
         var cur: Element? = el
+        let tags = allowSidebar ? ["nav", "header", "footer"] : ["nav", "header", "footer", "aside"]
+        var bad = ["menu", "navbar", "footer", "breadcrumb", "pagination", "pager", "page-numbers", "paging"]
+        if !allowSidebar { bad.append("sidebar") }
         while let c = cur, c.tagName() != "body" {
-            if ["nav", "header", "footer", "aside"].contains(c.tagName()) { return true }
+            if tags.contains(c.tagName()) { return true }
             let tokens = (((try? c.className()) ?? "") + " " + c.id()).lowercased()
-            for bad in ["menu", "navbar", "footer", "breadcrumb", "pagination", "sidebar"] where tokens.contains(bad) { return true }
+            if bad.contains(where: { tokens.contains($0) }) { return true }
             cur = c.parent()
         }
         return false
     }
 
-    private static func features(_ items: [Element]) -> (link: Double, img: Double, head: Double, text: Double) {
+    /// Relaxed episode-list finder. Still needs 3+ look-alike siblings that link to DIFFERENT pages of ONE shape,
+    /// but accepts numeric buttons, sidebars, and rows whose only evidence is an "episode-12" style URL.
+    private static func looseEpisodeGroups(in doc: HTMLDoc) -> [RepeatGroup] {
+        guard let all = try? doc.select("body, body *") else { return [] }
+        let skip: Set<String> = ["script", "style", "option", "br", "img", "svg", "path", "source", "meta", "link", "input", "td", "th"]
+        var out: [RepeatGroup] = []
+        for parent in all.prefix(20_000) {
+            var buckets: [String: [Element]] = [:]
+            for child in parent.children().array() where !skip.contains(child.tagName()) {
+                buckets[signature(child), default: []].append(child)
+            }
+            for (_, items) in buckets where items.count >= 3 {
+                if inChrome(items[0], allowSidebar: true) { continue }
+                let f = features(items)
+                guard f.link >= 0.8, f.uniq >= 0.9, f.shape >= 0.8 else { continue }
+                let sample = Array(items.prefix(10))
+                var wording = 0.0, numeric = 0.0, inURL = 0.0
+                for el in sample {
+                    let href = primaryLink(el).flatMap { try? $0.attr("href") } ?? ""
+                    let t = text(el)
+                    if EpisodePatterns.looksLikeEpisode(t + " " + href) { wording += 1 }
+                    if (1...4).contains(t.count), t.allSatisfy({ $0.isNumber }) { numeric += 1 }
+                    if href.range(of: EpisodePatterns.episodeInURL[0], options: .regularExpression) != nil { inURL += 1 }
+                }
+                let evidence = max(wording, numeric, inURL) / Double(sample.count)
+                guard evidence >= 0.6 else { continue }
+                out.append(RepeatGroup(items: items, prelim: Double(min(items.count, 200)) * (1 + evidence)))
+            }
+        }
+        return out.sorted { $0.prelim > $1.prelim }
+    }
+
+    private static func features(_ items: [Element]) -> (link: Double, img: Double, head: Double, text: Double, uniq: Double, shape: Double) {
         let sample = Array(items.prefix(10))
         let n = Double(sample.count)
         var l = 0.0, i = 0.0, h = 0.0, t = 0.0
+        var hrefs: [String] = []
         for el in sample {
-            if primaryLink(el) != nil { l += 1 }
+            if let a = primaryLink(el) { l += 1; hrefs.append((try? a.attr("href")) ?? "") }
             if el.tagName() == "img" || (try? el.select("img"))?.array().isEmpty == false { i += 1 }
             if (try? el.select("h1,h2,h3,h4,h5,h6,[class*=title]"))?.array().isEmpty == false { h += 1 }
             if text(el).count >= 2 { t += 1 }
         }
-        return (l / n, i / n, h / n, t / n)
+        let uniq = hrefs.isEmpty ? 0 : Double(Set(hrefs).count) / Double(hrefs.count)
+        var depths: [Int: Int] = [:]
+        for href in hrefs { depths[href.split(separator: "/").count, default: 0] += 1 }
+        let shape = hrefs.isEmpty ? 0 : Double(depths.values.max() ?? 0) / Double(hrefs.count)
+        return (l / n, i / n, h / n, t / n, uniq, shape)
+    }
+
+    private static func signature(_ el: Element) -> String {
+        el.tagName() + "." + SelectorGenerator.stableClasses(el).sorted().joined(separator: ".")
     }
 
     private static func listExtractor(for items: [Element]) -> Extractor? {
@@ -613,7 +879,7 @@ enum SmartScan {
         let sample = Array(items.prefix(10))
         let hits = sample.filter { el in
             let href = primaryLink(el).flatMap { try? $0.attr("href") } ?? ""
-            return (text(el) + " " + href).range(of: episodeRx, options: .regularExpression) != nil
+            return EpisodePatterns.looksLikeEpisode(text(el) + " " + href)
         }
         return Double(hits.count) / Double(max(1, sample.count)) >= 0.6
     }
@@ -640,55 +906,83 @@ enum SmartScan {
     }
 
     private static func nameSource(in item: Element, link: Element?) -> (el: Element, attr: String?)? {
+        func fits(_ e: Element) -> Bool { let t = text(e); return (2...150).contains(t.count) && !isGenericLabel(t) }
         for sel in ["h1", "h2", "h3", "h4", "h5", "h6", "[itemprop=name]", "[class*=title]", "[class*=name]"] {
-            if let el = ((try? item.select(sel))?.array() ?? []).first(where: { (2...150).contains(text($0).count) }) { return (el, nil) }
+            if let el = ((try? item.select(sel))?.array() ?? []).first(where: fits) { return (el, nil) }
         }
-        if let a = link, !((try? a.attr("title")) ?? "").isEmpty { return (a, "title") }
-        if let img = ((try? item.select("img[alt]"))?.array() ?? []).first(where: { !(((try? $0.attr("alt")) ?? "").isEmpty) }) { return (img, "alt") }
-        if let a = link, text(a).count >= 2 { return (a, nil) }
-        if text(item).count >= 2 { return (item, nil) }
+        if let a = link, let t = try? a.attr("title"), !t.isEmpty, !isGenericLabel(t) { return (a, "title") }
+        if let img = ((try? item.select("img[alt]"))?.array() ?? []).first(where: { e in
+            let alt = (try? e.attr("alt")) ?? ""
+            return !alt.isEmpty && !isGenericLabel(alt)
+        }) { return (img, "alt") }
+        if let a = link, fits(a) { return (a, nil) }
+        if fits(item) { return (item, nil) }
         return nil
     }
 
-    private static func catalogFields(item: Element) -> [ValueRule] {
+    /// Button / link wording that is never a title ("Watch", "Read more", a bare number…).
+    static func isGenericLabel(_ raw: String) -> Bool {
+        let t = raw.lowercased().trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet.punctuationCharacters))
+        if t.isEmpty || t.allSatisfy({ $0.isNumber }) { return true }
+        let generic: Set<String> = ["watch", "watch now", "play", "play now", "more", "read more", "details", "view", "view all", "see all",
+                                    "click here", "next", "prev", "previous", "download", "hd", "new", "trailer", "izle", "şimdi izle",
+                                    "detay", "devamı", "شاهد", "شاهد الآن", "مشاهدة", "المزيد", "تفاصيل", "جديد", "ver", "ver ahora", "voir", "смотреть"]
+        return generic.contains(t)
+    }
+
+    private static func catalogFields(item: Element, items: [Element]) -> [ValueRule] {
         var rules: [ValueRule] = []
         let link = primaryLink(item)
         if let a = link { rules.append(cssRule("id", a, in: item, attr: "abs:href")) }
         if let n = nameSource(in: item, link: link) { rules.append(cssRule("name", n.el, in: item, attr: n.attr)) }
-        if let img = item.tagName() == "img" ? item : ((try? item.select("img"))?.array() ?? []).first {
-            rules.append(cssRule("poster", img, in: item, attr: SelectorGenerator.suggestedAttr(for: img) ?? "abs:src"))
-        }
+        if let poster = posterRule(in: item) { rules.append(poster) }
         let yearRx = #"^\(?(?:19|20)\d{2}\)?$"#
         if let y = ((try? item.select("*"))?.array() ?? []).first(where: { $0.ownText().trimmingCharacters(in: .whitespaces).range(of: yearRx, options: .regularExpression) != nil }) {
             rules.append(cssRule("year", y, in: item, filters: ["regex:((?:19|20)\\d{2})"]))
+        } else if items.prefix(10).filter({ text($0).range(of: #"(?<!\d)(?:19|20)\d{2}(?!\d)"#, options: .regularExpression) != nil }).count * 2 >= min(items.count, 10) {
+            // No element holds the year alone, but most cards mention one in their text.
+            rules.append(ValueRule(name: "year", from: Extractor(kind: .css, path: "&", filters: ["regex:((?:19|20)\\d{2})"])))
         }
         return rules
     }
 
-    private static func episodeFields(item: Element, items: [Element]) -> [ValueRule] {
+    /// The card's poster: the first real image (lazy-load attributes first, no icons / placeholders / data: URIs),
+    /// else a CSS `background-image: url(...)`.
+    static func posterRule(in item: Element) -> ValueRule? {
+        let imgs = (item.tagName() == "img" ? [item] : []) + ((try? item.select("img"))?.array() ?? [])
+        let junk = ["logo", "icon", "avatar", "flag", "sprite", "blank", "placeholder", "spacer", "pixel"]
+        for img in imgs {
+            let attr = SelectorGenerator.suggestedAttr(for: img) ?? "abs:src"
+            let value = ((try? img.attr(attr.hasPrefix("abs:") ? String(attr.dropFirst(4)) : attr)) ?? "").lowercased()
+            if value.isEmpty || value.hasPrefix("data:") || junk.contains(where: { value.contains($0) }) { continue }
+            return cssRule("poster", img, in: item, attr: attr)
+        }
+        if let bg = ((try? item.select("[style*=background]"))?.array() ?? []).first(where: { ((try? $0.attr("style")) ?? "").contains("url(") }) {
+            return cssRule("poster", bg, in: item, attr: "style", filters: ["regex:url\\(['\"]?([^'\")]+)['\"]?\\)", "absurl"])
+        }
+        return nil
+    }
+
+    static func episodeFields(item: Element, items: [Element]) -> [ValueRule] {
         var rules: [ValueRule] = []
         let link = primaryLink(item)
         if let a = link { rules.append(cssRule("url", a, in: item, attr: "abs:href")) }
         if let n = nameSource(in: item, link: link) { rules.append(cssRule("title", n.el, in: item, attr: n.attr)) }
 
         let texts = items.prefix(10).map { text($0) }
-        if let rx = bestRegex(["(?i)(?:bölüm|bolum|episode|ep\\.?)\\s*(\\d+)", "(?i)(\\d+)\\s*\\.?\\s*(?:bölüm|bolum|episode)", "(?i)s\\d+\\s*e(\\d+)"], over: texts) {
+        if let rx = EpisodePatterns.bestRegex(EpisodePatterns.episodeNumber, over: texts, distinct: true) {
             rules.append(ValueRule(name: "episode", from: Extractor(kind: .css, path: "&", filters: ["regex:\(rx)"])))
+        } else if let a = link {
+            // The text has no number: try the link (".../episode-12/").
+            let hrefs = items.prefix(10).map { primaryLink($0).flatMap { try? $0.attr("href") } ?? "" }
+            if let rx = EpisodePatterns.bestRegex(EpisodePatterns.episodeInURL, over: hrefs, distinct: true) {
+                rules.append(cssRule("episode", a, in: item, attr: "href", filters: ["regex:\(rx)"]))
+            }
         }
-        if let rx = bestRegex(["(?i)(?:sezon|season)\\s*(\\d+)", "(?i)(\\d+)\\s*\\.?\\s*(?:sezon|season)", "(?i)\\bs(\\d+)\\s*e\\d+"], over: texts) {
+        if let rx = EpisodePatterns.bestRegex(EpisodePatterns.seasonNumber, over: texts, distinct: false) {
             rules.append(ValueRule(name: "season", from: Extractor(kind: .css, path: "&", filters: ["regex:\(rx)"])))
         }
         return rules
-    }
-
-    private static func bestRegex(_ patterns: [String], over texts: [String]) -> String? {
-        var best: (String, Int)?
-        for p in patterns {
-            guard let re = try? NSRegularExpression(pattern: p) else { continue }
-            let n = texts.filter { re.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }.count
-            if n > 0, n * 2 >= texts.count, best == nil || n > best!.1 { best = (p, n) }
-        }
-        return best?.0
     }
 
     // Single values (meta page)
@@ -750,6 +1044,8 @@ enum StepEditorHelper {
         var verified: [StepRole: RoleReport.Status] = [:]
         /// Variables found by comparing two recordings.
         var variables: [String] = []
+        /// The editor model the scan built; lets the UI open the Stremio-style preview right away.
+        var model: RecipeEditorModel?
     }
 
     /// Everything the review screen needs: all candidates, plus what an automatic scan would pick.
@@ -760,7 +1056,20 @@ enum StepEditorHelper {
         var ranked: [StepGuess]
         var defaults: [StepGuess]
 
-        func candidates(for role: StepRole) -> [StepGuess] { ranked.filter { $0.role == role } }
+        func candidates(for role: StepRole) -> [StepGuess] { ranked.filter { $0.role == role && !$0.episodesOnly } }
+        var episodeCandidates: [StepGuess] { ranked.filter { $0.episodesOnly } }
+
+        /// The user marked this request as the show page (or its episode list): analyse it with relaxed rules and
+        /// make it the top Meta candidate. nil = nothing recognisable in that response.
+        mutating func mark(exchangeID id: String) -> StepGuess? {
+            guard let ex = exchanges[id], let url = URL(string: ex.url), let body = bodies[id],
+                  let p = SmartScan.propose(role: .meta, body: body, url: url, loose: true) else { return nil }
+            var g = StepGuess(exchangeID: id, role: .meta, proposal: p, score: 1e9)
+            g.episodesOnly = p.values.isEmpty
+            ranked.removeAll { $0.role == .meta && $0.exchangeID == id }
+            ranked.insert(g, at: 0)
+            return g
+        }
 
         /// "20 items · id, name, poster" + "e.g. Title", from running the rules for real.
         func preview(_ g: StepGuess) -> String {
@@ -779,6 +1088,9 @@ enum StepEditorHelper {
                let hb = bodies[hop.exchange.id], let hu = URL(string: hop.exchange.url) {
                 let n = SmartScan.extract(hop.proposal, body: hb, url: hu).items.count
                 text += "\n↳ then \(hu.host ?? "embed page"): \(n) media source(s)"
+            }
+            if g.role == .streams, let sv = g.servers {
+                text += "\n⇢ \(sv.names.count) servers: " + sv.names.prefix(6).joined(separator: ", ")
             }
             return text
         }
@@ -844,7 +1156,21 @@ enum StepEditorHelper {
     static func build(plan: ScanPlan, choices: [StepGuess], recorder: PlaygroundRecorder = .shared) async -> Report {
         let all: [StepRole] = [.search, .catalog, .meta, .streams]
         let order: [StepRole] = [.helper, .search, .catalog, .meta, .streams]
-        let guesses = choices.sorted { (order.firstIndex(of: $0.role) ?? 9) < (order.firstIndex(of: $1.role) ?? 9) }
+        var guesses = choices.sorted { (order.firstIndex(of: $0.role) ?? 9) < (order.firstIndex(of: $1.role) ?? 9) }
+
+        // A Helper whose token no chosen request sends back would never run: leave it out.
+        var skippedHelper = false
+        if let h = guesses.first(where: { $0.role == .helper }), let hex = plan.exchanges[h.exchangeID],
+           let hu = URL(string: hex.url), let hb = plan.bodies[h.exchangeID] {
+            let tokens = SmartScan.extract(h.proposal, body: hb, url: hu).values.values
+            let texts = guesses.filter { $0.role != .helper }.compactMap { plan.exchanges[$0.exchangeID] }
+                .flatMap { SmartScan.requestTexts($0) }
+            let used = tokens.contains { v in
+                let enc = v.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? v
+                return texts.contains { $0.contains(v) || $0.contains(enc) }
+            }
+            if !used { guesses.removeAll { $0.role == .helper }; skippedHelper = true }
+        }
         guard !guesses.isEmpty else { return Report(found: [], missing: all, summary: "Nothing was selected.") }
 
         let byID = plan.exchanges, bodies = plan.bodies, session = plan.session
@@ -864,6 +1190,8 @@ enum StepEditorHelper {
         }
         for g in guesses {
             guard let ex = byID[g.exchangeID] else { continue }
+            // Server switcher: one Helper lists the servers, the page step then runs once per server.
+            if g.role == .streams, g.servers != nil { pin(.helper, ex, key: "servers", title: "Servers: " + ex.displayName) }
             pin(g.role == .streams && hop != nil ? .helper : g.role, ex, key: "\(g.role.rawValue)|\(g.exchangeID)")
         }
         if let hop { pin(.streams, hop.exchange, key: "hop", title: "Streams: " + hop.exchange.displayName) }
@@ -874,21 +1202,48 @@ enum StepEditorHelper {
 
         let model = RecipeEditorModel(draft: pinned)
         for g in guesses { apply(g.proposal, to: model, stepID: id(g)) }
+        let serverGuess = guesses.first { $0.role == .streams && $0.servers != nil }
+        if let g = serverGuess, let sv = g.servers, let svID = stepIDs["servers"] {
+            model.setItemsList(step: svID, list: sv.list, unique: "url")
+            for f in sv.fields { model.setItemField(step: svID, rule: f) }
+            let pageID = id(g)
+            model.setRequest(step: pageID) { $0.url = "{{server.url}}" }
+            model.setForEach(step: pageID, ForEachRule(source: "\(svID).items", alias: "server", limit: nil, match: nil))
+            model.setDependsOn(step: pageID, [svID])
+            model.setItemField(step: pageID, rule: ValueRule(name: "title", from: Extractor(kind: .template, path: "{{server.title?}}")))
+        }
         if let hop, let hopID = stepIDs["hop"], let first = guesses.first(where: { $0.role == .streams }) {
-            apply(hop.proposal, to: model, stepID: hopID)
+            var hopProposal = hop.proposal
+            if serverGuess != nil, let hb = bodies[hop.exchange.id], let hu = URL(string: hop.exchange.url) {
+                hopProposal = SmartScan.universalHop(hop, body: hb, url: hu)
+            }
+            apply(hopProposal, to: model, stepID: hopID)
+            if serverGuess != nil {
+                model.setItemField(step: hopID, rule: ValueRule(name: "title", from: Extractor(kind: .template, path: "{{embed.title?}}")))
+            }
             // Media hosts usually check the Referer: send the embed page the stream was found on.
             model.setItemField(step: hopID, rule: ValueRule(
                 name: "header.Referer", from: Extractor(kind: .template, path: "{{embed.url?}}")))
             model.setRequest(step: hopID) { $0.url = "{{embed.url}}" }
-            model.setForEach(step: hopID, ForEachRule(source: "\(id(first)).items", alias: "embed", limit: 6, match: nil))
+            model.setForEach(step: hopID, ForEachRule(source: "\(id(first)).items", alias: "embed",
+                                                       limit: max(6, serverGuess?.servers?.names.count ?? 0), match: nil))
             model.setDependsOn(step: hopID, [id(first)])
         }
         let variables = applyPairVariables(model: model, guesses: guesses, exchanges: byID, bodies: bodies, idOf: id)
-        let streamsID = guesses.first(where: { $0.role == .streams }).map(id) ?? "streams"
-        link(model: model, guesses: guesses, exchanges: byID, bodies: bodies, streamsID: streamsID)
+        // With a server switcher the recorded page URL lives on the Servers helper (that is what gets chained).
+        let streamsID = stepIDs["servers"] ?? guesses.first(where: { $0.role == .streams }).map(id) ?? "streams"
+        let metaIDs = guesses.filter { $0.role == .meta }.map(id)
+        let epGuess = guesses.first { $0.role == .meta && $0.proposal.list != nil }
+        link(model: model, guesses: guesses, exchanges: byID, bodies: bodies, streamsID: streamsID,
+             epStepID: epGuess.map(id) ?? "meta", extraMetaID: metaIDs.count > 1 ? metaIDs[1] : nil)
+
+        // Stremio sends skip = items already shown; the Worker turns that into {{page}} with this page size.
+        if let c = guesses.first(where: { $0.role == .catalog }), c.proposal.itemCount >= 5 {
+            model.setPageSize(min(c.proposal.itemCount, 100))
+        }
 
         model.renameRecipe(session.host ?? pinned.name)
-        let hasEpisodes = guesses.first { $0.role == .meta }?.proposal.list != nil
+        let hasEpisodes = guesses.contains { $0.role == .meta && $0.proposal.list != nil }
         model.setContentType(hasEpisodes ? "series" : "movie")
         if let first = guesses.compactMap({ byID[$0.exchangeID].flatMap { URL(string: $0.url) } }).first,
            let scheme = first.scheme, let host = first.host {
@@ -896,7 +1251,8 @@ enum StepEditorHelper {
         }
 
         // Verify: replay every role against the recordings; the editor opens with these previews warm.
-        let found = guesses.map(\.role)
+        var found: [StepRole] = []
+        for r in guesses.map(\.role) where !found.contains(r) { found.append(r) }
         for role in found where role != .helper { await model.runPreview(for: role) }
         let reports = await model.recordGolden()
 
@@ -923,9 +1279,11 @@ enum StepEditorHelper {
         var summary = "Found: " + found.map(\.title).joined(separator: ", ")
         if !missing.isEmpty { summary += "\nMissing: " + missing.map(\.title).joined(separator: ", ") }
         if hop != nil { summary += "\nStreams: 2 hops (page → embed page → media)" }
+        if let n = guesses.first(where: { $0.servers != nil })?.servers?.names.count { summary += "\nServers: \(n) (one request per server)" }
+        if skippedHelper { summary += "\nHelper skipped: none of the chosen requests sends its token" }
         if !variables.isEmpty { summary += "\nVariables: " + variables.map { "{{\($0)}}" }.joined(separator: ", ") }
         if !lines.isEmpty { summary += "\n\nChecked offline:\n" + lines.joined(separator: "\n") }
-        return Report(found: found, missing: missing, summary: summary, verified: verified, variables: variables)
+        return Report(found: found, missing: missing, summary: summary, verified: verified, variables: variables, model: model)
     }
 
     // MARK: Variables from two recordings
@@ -964,12 +1322,13 @@ enum StepEditorHelper {
     // MARK: Linking (recorded values → variables, steps → chain)
 
     private static let queryKeys: Set<String> = ["q", "s", "query", "search", "keyword", "keywords", "term", "text", "k"]
-    private static let pageKeys: Set<String> = ["page", "p", "pg", "paged", "pagenum"]
+    private static let pageKeys: Set<String> = ["page", "p", "pg", "paged", "pagenum", "pagenumber", "page_number", "pageindex", "page_index",
+                                                  "currentpage", "current_page", "pageno", "page_no"]
     private static let skipKeys: Set<String> = ["offset", "skip", "start"]
 
     private static func link(model: RecipeEditorModel, guesses: [StepGuess],
                              exchanges: [String: RecordedExchange], bodies: [String: String],
-                             streamsID: String = "streams") {
+                             streamsID: String = "streams", epStepID: String = "meta", extraMetaID: String? = nil) {
         func guess(_ r: StepRole) -> StepGuess? { guesses.first { $0.role == r } }
         func items(_ g: StepGuess) -> [[String: String]] {
             guard let ex = exchanges[g.exchangeID], let url = URL(string: ex.url), let body = bodies[g.exchangeID] else { return [] }
@@ -979,6 +1338,8 @@ enum StepEditorHelper {
         // search / catalog: query & page parameters
         templateQuery("search", model: model, allowQuery: true)
         templateQuery("catalog", model: model, allowQuery: false)
+        templatePathPage("search", model: model)
+        templatePathPage("catalog", model: model)
 
         // meta: the page of one catalog (or search) item  → {{id}}
         var sampleID: String?
@@ -994,11 +1355,35 @@ enum StepEditorHelper {
                 model.setRequest(step: "meta") { $0.url = $0.url.replacingOccurrences(of: id, with: "{{id}}") }
                 model.samples["id"] = id
                 sampleID = id
+            } else if let first = pool.compactMap({ $0["id"] ?? $0["url"] }).first(where: { $0.hasPrefix("http") }),
+                      sameShape(first, meta.request.url) {
+                // The recorded page isn't one of the listed items, but catalog ids are page URLs on the same site:
+                // every item's own page is the meta page.
+                let recorded = meta.request.url
+                model.setRequest(step: "meta") { $0.url = "{{id}}" }
+                model.samples["id"] = recorded
+                sampleID = recorded
+            }
+        }
+
+        // second Meta request (the AJAX episode list): it needs the show's id as well
+        if let extra = extraMetaID, let s = model.step(extra) {
+            let pool = [guess(.catalog), guess(.search)].compactMap { $0 }.flatMap { items($0) }
+            var match: String?
+            for item in pool {
+                for key in ["id", "url"] {
+                    if let v = item[key], v.count >= 3, s.request.url.contains(v), v.count > (match?.count ?? 0) { match = v }
+                }
+            }
+            if let id = match {
+                model.setRequest(step: extra) { $0.url = $0.url.replacingOccurrences(of: id, with: "{{id}}") }
+                if model.samples["id"] == nil { model.samples["id"] = id }
             }
         }
 
         // streams: an episode page of the meta step → {{ep.url}}, or the meta page itself → {{id}}
-        if let streams = model.step(streamsID), model.step("meta") != nil, let metaGuess = guess(.meta) {
+        if let streams = model.step(streamsID), model.step(epStepID) != nil,
+           let metaGuess = guesses.first(where: { $0.role == .meta && $0.proposal.list != nil }) ?? guess(.meta) {
             let episodes = items(metaGuess)
             var match: [String: String]?
             for ep in episodes {
@@ -1007,13 +1392,32 @@ enum StepEditorHelper {
             }
             if let ep = match, let u = ep["url"] {
                 model.setRequest(step: streamsID) { $0.url = $0.url.replacingOccurrences(of: u, with: "{{ep.url}}") }
-                model.setForEach(step: streamsID, ForEachRule(source: "meta.items", alias: "ep", limit: nil,
+                model.setForEach(step: streamsID, ForEachRule(source: "\(epStepID).items", alias: "ep", limit: nil,
                                                               match: ["season": "{{season?}}", "episode": "{{episode?}}"]))
-                model.setDependsOn(step: streamsID, ["meta"])
+                model.setDependsOn(step: streamsID, [epStepID])
                 if let s = ep["season"] { model.samples["season"] = s }
                 if let e = ep["episode"] { model.samples["episode"] = e }
             } else if let id = sampleID, streams.request.url.contains(id) {
                 model.setRequest(step: streamsID) { $0.url = $0.url.replacingOccurrences(of: id, with: "{{id}}") }
+                model.setDependsOn(step: streamsID, [])
+            } else if let ep = episodes.first(where: { e in
+                guard let eid = e["id"], eid.count >= 3 else { return false }
+                return streams.request.url.contains(eid)
+            }), let eid = ep["id"] {
+                // Episodes with their own id (JSON APIs): the streams request takes that id.
+                model.setRequest(step: streamsID) { $0.url = $0.url.replacingOccurrences(of: eid, with: "{{id}}") }
+                model.setDependsOn(step: streamsID, [])
+            } else if let ep = episodes.first(where: { sameShape($0["url"] ?? "", streams.request.url) }) {
+                // Recorded episode isn't in the list, but episode pages share the streams page's shape.
+                model.setRequest(step: streamsID) { $0.url = "{{ep.url}}" }
+                model.setForEach(step: streamsID, ForEachRule(source: "\(epStepID).items", alias: "ep", limit: nil,
+                                                              match: ["season": "{{season?}}", "episode": "{{episode?}}"]))
+                model.setDependsOn(step: streamsID, [epStepID])
+                if let s = ep["season"] { model.samples["season"] = s }
+                if let e = ep["episode"] { model.samples["episode"] = e }
+            } else if episodes.isEmpty, let id = sampleID, sameShape(id, streams.request.url) {
+                // Movie: the streams page is the item's own page.
+                model.setRequest(step: streamsID) { $0.url = "{{id}}" }
                 model.setDependsOn(step: streamsID, [])
             }
         }
@@ -1056,6 +1460,25 @@ enum StepEditorHelper {
         }
     }
 
+    /// Same host and same number of path segments: two pages of the same kind.
+    private static func sameShape(_ a: String, _ b: String) -> Bool {
+        guard let ua = URL(string: a), let ub = URL(string: b), let ha = ua.host, ha == ub.host else { return false }
+        return ua.pathComponents.filter { $0 != "/" }.count == ub.pathComponents.filter { $0 != "/" }.count
+    }
+
+    /// `/page/2/` in the path → `/page/{{page}}/` (the recorded number stays as the preview sample).
+    private static func templatePathPage(_ stepID: String, model: RecipeEditorModel) {
+        guard let step = model.step(stepID), !step.request.url.contains("{{page"),
+              !(step.request.query ?? [:]).values.contains(where: { $0.contains("{{page") }),
+              let re = try? NSRegularExpression(pattern: #"(/(?:page|p|pg|paged)[/_-])(\d+)(?=/|$|\?|#|\.html?)"#, options: .caseInsensitive) else { return }
+        let url = step.request.url as NSString
+        guard let m = re.firstMatch(in: step.request.url, range: NSRange(location: 0, length: url.length)) else { return }
+        let number = url.substring(with: m.range(at: 2))
+        let templated = url.replacingCharacters(in: m.range(at: 2), with: "{{page}}")
+        model.setRequest(step: stepID) { $0.url = templated }
+        if model.samples["page"] == nil { model.samples["page"] = number }
+    }
+
     private static func templateQuery(_ stepID: String, model: RecipeEditorModel, allowQuery: Bool) {
         guard let step = model.step(stepID), var comps = URLComponents(string: step.request.url) else { return }
         var keep: [URLQueryItem] = []
@@ -1067,8 +1490,15 @@ enum StepEditorHelper {
             else if pageKeys.contains(k) { name = "page" }
             else if skipKeys.contains(k) { name = "skip" }
             guard let n = name, let value = item.value, !value.isEmpty else { keep.append(item); continue }
-            moved[item.name] = "{{\(n)}}"
-            if model.samples[n] == nil { model.samples[n] = value }
+            var template = "{{\(n)}}"
+            var sample = value
+            // ?pageIndex=0 / ?page=0 count from zero: shift Stremio's 1-based page (preview sample stays the recorded page).
+            if n == "page", let v = Int(value), k.contains("index") || v == 0 {
+                template = "{{ page | add:-1 }}"
+                sample = String(v + 1)
+            }
+            moved[item.name] = template
+            if model.samples[n] == nil { model.samples[n] = sample }
         }
         guard !moved.isEmpty else { return }
         comps.queryItems = keep.isEmpty ? nil : keep

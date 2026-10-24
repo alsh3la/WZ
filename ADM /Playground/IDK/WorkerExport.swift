@@ -15,7 +15,7 @@ enum WorkerExport {
 
     /// Step editor: the recipe being edited.
     static func menu(model: RecipeEditorModel, from vc: UIViewController, barButton: UIBarButtonItem?) -> UIMenu {
-        actions(title: "", recipe: { model.recipe }, from: vc, barButton: barButton, sourceView: nil)
+        actions(title: "", recipe: { model.recipe }, from: vc, barButton: barButton, sourceView: nil, model: model)
     }
 
     /// Playground ⋯ menu: one submenu per saved recipe, built when the menu opens.
@@ -36,15 +36,20 @@ enum WorkerExport {
     }
 
     private static func actions(title: String, recipe: @escaping () -> Recipe, from vc: UIViewController,
-                                barButton: UIBarButtonItem?, sourceView: UIView?, deletable: Bool = false) -> UIMenu {
+                                barButton: UIBarButtonItem?, sourceView: UIView?, deletable: Bool = false,
+                                model: RecipeEditorModel? = nil) -> UIMenu {
         var children: [UIMenuElement] = [
-            UIAction(title: "Share Worker files…", image: UIImage(systemName: "square.and.arrow.up")) { [weak vc, weak barButton, weak sourceView] _ in
+            UIAction(title: "Share Worker files…", image: UIImage(systemName: "square.and.arrow.up")) { [weak vc, weak barButton, weak sourceView, weak model] _ in
                 guard let vc else { return }
-                share(recipe(), from: vc, barButton: barButton, sourceView: sourceView)
+                share(recipe(), from: vc, barButton: barButton, sourceView: sourceView, model: model)
             },
-            UIAction(title: "Copy worker.js", image: UIImage(systemName: "doc.on.doc")) { [weak vc] _ in
+            UIAction(title: "Copy worker.js", image: UIImage(systemName: "doc.on.doc")) { [weak vc, weak model] _ in
                 guard let vc else { return }
-                copy(recipe(), from: vc)
+                copy(recipe(), from: vc, model: model)
+            },
+            UIAction(title: "Preview Addon", image: UIImage(systemName: "play.rectangle.on.rectangle")) { [weak vc, weak model] _ in
+                guard let vc else { return }
+                preview(recipe(), model: model, from: vc)
             }
         ]
         if deletable {
@@ -60,7 +65,25 @@ enum WorkerExport {
 
     // MARK: Actions
 
-    static func share(_ recipe: Recipe, from vc: UIViewController, barButton: UIBarButtonItem?, sourceView: UIView?) {
+    /// Opens the Stremio-style preview: the editor's (offline) model when there is one, else the saved recipe live.
+    static func preview(_ recipe: Recipe, model: RecipeEditorModel?, from vc: UIViewController) {
+        let source = model.map { StremioPreview.editorSource(for: $0) } ?? StremioPreview.liveSource(for: recipe)
+        StremioPreview.show(source, from: vc)
+    }
+
+    private static func offerPreview(_ title: String, recipe: Recipe, model: RecipeEditorModel?, from vc: UIViewController) {
+        let ac = UIAlertController(title: title,
+                                   message: "Browse the addon the way Stremio shows it: board, details, streams.",
+                                   preferredStyle: .alert)
+        ac.addAction(UIAlertAction(title: "Preview Addon", style: .default) { _ in
+            preview(recipe, model: model, from: vc)
+        })
+        ac.addAction(UIAlertAction(title: "Done", style: .cancel))
+        vc.present(ac, animated: true)
+    }
+
+    static func share(_ recipe: Recipe, from vc: UIViewController, barButton: UIBarButtonItem?, sourceView: UIView?,
+                      model: RecipeEditorModel? = nil) {
         do {
             let bundle = try WorkerGenerator.generate(recipe)
             let dir = try bundle.write(to: FileManager.default.temporaryDirectory)
@@ -68,6 +91,13 @@ enum WorkerExport {
             let present = { [weak vc, weak sourceView] in
                 guard let vc else { return }
                 let sheet = UIActivityViewController(activityItems: files, applicationActivities: nil)
+                sheet.completionWithItemsHandler = { [weak vc, weak model] _, completed, _, _ in
+                    guard completed else { return }
+                    Task { @MainActor in
+                        guard let vc else { return }
+                        offerPreview("Worker files shared", recipe: recipe, model: model, from: vc)
+                    }
+                }
                 if let barButton {
                     sheet.popoverPresentationController?.barButtonItem = barButton
                 } else {
@@ -83,12 +113,13 @@ enum WorkerExport {
         }
     }
 
-    static func copy(_ recipe: Recipe, from vc: UIViewController) {
+    static func copy(_ recipe: Recipe, from vc: UIViewController, model: RecipeEditorModel? = nil) {
         do {
             let bundle = try WorkerGenerator.generate(recipe)
             UIPasteboard.general.string = bundle.workerJS
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            if !bundle.warnings.isEmpty { warn(bundle.warnings, from: vc, then: {}) }
+            let finish = { offerPreview("Copied worker.js", recipe: recipe, model: model, from: vc) }
+            if bundle.warnings.isEmpty { finish() } else { warn(bundle.warnings, from: vc, then: finish) }
         } catch {
             fail(error, from: vc)
         }

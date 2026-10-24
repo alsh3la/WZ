@@ -271,11 +271,24 @@ final class PlaygroundPanelViewController: UIViewController, InspectorPanel {
                 let n = await model.autoFill()
                 model.save()
                 UINotificationFeedbackGenerator().notificationOccurred(n > 0 ? .success : .warning)
-                InspectorUI.alert("Auto-fill",
-                                  n > 0 ? "Applied \(n) suggestion(s). Open a step to review its preview."
-                                        : "Nothing recognizable to fill in.",
-                                  from: self)
+                let alert = UIAlertController(title: "Auto-fill",
+                                              message: n > 0 ? "Applied \(n) suggestion(s). Open a step to review its preview."
+                                                             : "Nothing recognizable to fill in.",
+                                              preferredStyle: .alert)
+                if n > 0 {
+                    alert.addAction(UIAlertAction(title: "Preview Addon", style: .default) { _ in
+                        StremioPreview.show(StremioPreview.editorSource(for: model), from: self)
+                    })
+                }
+                alert.addAction(UIAlertAction(title: "Close", style: .cancel))
+                self.present(alert, animated: true)
             }
+        }
+
+        let preview = UIAction(title: "Preview Addon (Stremio-style)", image: UIImage(systemName: "play.rectangle.on.rectangle"),
+                               attributes: recorder.activeDraft == nil ? .disabled : []) { [weak self] _ in
+            guard let self, let d = self.recorder.activeDraft else { return }
+            StremioPreview.show(StremioPreview.editorSource(for: self.editorModel(for: d)), from: self)
         }
 
         menuButton.menu = UIMenu(children: [
@@ -283,6 +296,7 @@ final class PlaygroundPanelViewController: UIViewController, InspectorPanel {
             UIMenu(title: "Drafts", image: UIImage(systemName: "doc.text"), children: draftActions + [newDraft, rename, delete]),
             scanLast,
             autofill,
+            preview,
             WorkerExport.savedRecipesMenu(from: self, sourceView: menuButton),
             export
         ])
@@ -674,6 +688,13 @@ enum PlaygroundScan {
         let clean = !report.found.isEmpty && !report.verified.values.contains(.failed)
         UINotificationFeedbackGenerator().notificationOccurred(clean ? .success : .warning)
         let tail = report.found.isEmpty ? "" : "\n\nOpen the Draft tab and tap a step to review or fix it."
-        InspectorUI.alert("Smart Scan", report.summary + tail, from: presenter)
+        let alert = UIAlertController(title: "Smart Scan", message: report.summary + tail, preferredStyle: .alert)
+        if let model = report.model, !report.found.isEmpty {
+            alert.addAction(UIAlertAction(title: "Preview Addon", style: .default) { _ in
+                StremioPreview.show(StremioPreview.editorSource(for: model), from: presenter)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Close", style: .cancel))
+        presenter.present(alert, animated: true)
     }
 }

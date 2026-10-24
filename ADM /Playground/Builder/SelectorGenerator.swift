@@ -134,7 +134,7 @@ enum SelectorGenerator {
         case "a":
             return "abs:href"
         case "img":
-            for lazy in ["data-src", "data-lazy-src", "data-original"] {
+            for lazy in ["data-src", "data-lazy-src", "data-original", "data-lazy", "data-img", "data-image", "data-echo", "data-thumb"] {
                 if let v = try? el.attr(lazy), !v.isEmpty { return "abs:\(lazy)" }
             }
             return "abs:src"

@@ -9,6 +9,39 @@
 
 import Foundation
 
+/// What a For each rule will do, computed exactly like the interpreter / Worker: source items → match filter →
+/// fan-out cap → one rendered request per item.
+struct ForEachPreview {
+    var source = ""
+    var alias = "item"
+    var sourceCount = 0
+    var wanted: [String: String] = [:]
+    var matched = 0
+    var limit = 0
+    var cap = 30
+    var runs = 0
+    var requests: [(item: String, url: String)] = []
+    var error: String?
+
+    var headline: String { "\(runs) request(s) from \(sourceCount) item(s) of “\(source)”" }
+
+    var detail: String {
+        var lines: [String] = []
+        if wanted.isEmpty { lines.append("no match filter") }
+        else { lines.append("match " + wanted.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", ") + " → \(matched) of \(sourceCount)") }
+        lines.append("limit \(limit) · Worker cap \(cap)")
+        if sourceCount == 0 { lines.append("⚠︎ the source step returned no items") }
+        else if matched == 0 { lines.append("⚠︎ no item matches the filter") }
+        if matched > limit { lines.append("⚠︎ \(matched - limit) item(s) beyond the limit are skipped") }
+        return lines.joined(separator: "\n")
+    }
+
+    var text: String {
+        ([headline, detail, ""] + requests.enumerated().map { "\($0.offset + 1). \($0.element.item)\n   \($0.element.url)" })
+            .joined(separator: "\n")
+    }
+}
+
 @MainActor
 final class RecipeEditorModel: ObservableObject {
 
@@ -194,6 +227,7 @@ final class RecipeEditorModel: ObservableObject {
     func renameRecipe(_ name: String) { recipe.name = name }
     func setBaseURL(_ url: String?) { recipe.baseURL = (url?.isEmpty ?? true) ? nil : url }
     func setContentType(_ type: String) { recipe.contentType = type }
+    func setPageSize(_ n: Int?) { recipe.pageSize = n }
     func removeSeedCookies() { recipe.seedCookies = nil }
     func setAllowedHosts(_ hosts: [String]) { recipe.allowedHosts = hosts.isEmpty ? nil : hosts }
 
@@ -225,6 +259,45 @@ final class RecipeEditorModel: ObservableObject {
     func run(role: StepRole, inputs: [String: String]) async throws -> RoleResult {
         let merged = samples.merging(inputs) { _, new in new }
         return try await RecipeInterpreter(recipe: recipe, transport: activeTransport).run(role: role, inputs: merged)
+    }
+
+    // MARK: For each preview
+
+    func forEachPreview(step stepID: String) async -> ForEachPreview {
+        var p = ForEachPreview()
+        guard let target = step(stepID), let fan = target.foreach else { p.error = "This step has no For each rule."; return p }
+        let interpreter = RecipeInterpreter(recipe: recipe, transport: activeTransport)
+        p.source = fan.sourceStepID
+        p.alias = fan.aliasName
+        p.cap = interpreter.maxFanOut
+        do {
+            let ran = try await interpreter.runStep(fan.sourceStepID, inputs: samples)
+            var items = ran.items
+            p.sourceCount = items.count
+            if let match = fan.match, !match.isEmpty {
+                var wanted: [String: String] = [:]
+                for (k, t) in match { if let v = try? Template.render(t, vars: ran.vars), !v.isEmpty { wanted[k] = v } }
+                p.wanted = wanted
+                items = items.filter { item in wanted.allSatisfy { item[$0.key] == $0.value } }
+            }
+            p.matched = items.count
+            p.limit = max(0, min(fan.limit ?? interpreter.maxFanOut, interpreter.maxFanOut))
+            for (index, item) in items.prefix(p.limit).enumerated() {
+                var vars = ran.vars
+                for (k, v) in item { vars["\(fan.aliasName).\(k)"] = v }
+                vars["\(fan.aliasName).index"] = String(index)
+                let label = item["name"] ?? item["title"] ?? item["url"] ?? item["id"] ?? "item \(index + 1)"
+                do {
+                    p.requests.append((label, try interpreter.buildRequest(target, vars: vars).url.absoluteString))
+                } catch {
+                    p.requests.append((label, "✗ " + ((error as? LocalizedError)?.errorDescription ?? "\(error)")))
+                }
+            }
+            p.runs = min(items.count, p.limit)
+        } catch {
+            p.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        }
+        return p
     }
 
     // MARK: Regression (5.5)
