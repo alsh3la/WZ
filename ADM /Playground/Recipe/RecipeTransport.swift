@@ -265,6 +265,29 @@ final class FixtureTransport: RecipeTransport, @unchecked Sendable {
     }
 }
 
+// MARK: - Recordings first, live on a miss
+
+/// Preview transport: replays a recording when there is one; a request nobody recorded
+/// (another title's page, page 2, an episode you never opened) goes out for real.
+final class FallbackTransport: RecipeTransport, @unchecked Sendable {
+    let primary: RecipeTransport
+    let fallback: RecipeTransport
+
+    init(primary: RecipeTransport, fallback: RecipeTransport) {
+        self.primary = primary
+        self.fallback = fallback
+    }
+
+    func send(_ request: ResolvedRequest) async throws -> ResolvedResponse {
+        do {
+            return try await primary.send(request)
+        } catch let error as RecipeError {
+            if case .fixtureMiss = error { return try await fallback.send(request) }
+            throw error
+        }
+    }
+}
+
 // MARK: - Bridge from Stage 1 (drafts → fixtures)
 
 @MainActor

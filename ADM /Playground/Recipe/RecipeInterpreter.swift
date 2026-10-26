@@ -171,7 +171,7 @@ final class RecipeInterpreter: @unchecked Sendable {
         func ms() -> Int { Int(Date().timeIntervalSince(started) * 1000) }
 
         do {
-            let request = try buildRequest(step, vars: vars)
+            let request = try buildRequest(pinToId(step, vars: vars), vars: vars)
             t.url = request.url.absoluteString
             let response = try await transport.send(request)
             t.status = response.status
@@ -212,6 +212,18 @@ final class RecipeInterpreter: @unchecked Sendable {
             trace.append(t)
             throw error
         }
+    }
+
+    /// Same rule as the Worker: a meta (or movie streams) step with a fixed URL answers every item with that one page.
+    /// When the requested id is itself a page URL, that URL is the page to load.
+    private func pinToId(_ step: RecipeStep, vars: [String: String]) -> RecipeStep {
+        let applies = step.role == .meta || (step.role == .streams && recipe.type != "series")
+        guard applies, step.foreach == nil, let id = vars["id"],
+              id.lowercased().hasPrefix("http://") || id.lowercased().hasPrefix("https://"),
+              !step.request.url.contains("{{") else { return step }
+        var pinned = step
+        pinned.request.url = id
+        return pinned
     }
 
     // MARK: Request building

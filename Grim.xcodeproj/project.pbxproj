@@ -85,6 +85,8 @@
 		53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */; };
 		53A0C8AE308D1192005E3AAE /* StremioPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */; };
 		53A0C8B0308D291D005E3AAE /* StremioRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8AF308D291C005E3AAE /* StremioRules.swift */; };
+		53AA9D8C308D8C1500FDDCBE /* BrowserPick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53AA9D8B308D8C1500FDDCBE /* BrowserPick.swift */; };
+		53AA9EF0308EE38900FDDCBE /* RSSNotifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53AA9EEF308EE38900FDDCBE /* RSSNotifier.swift */; };
 		53D99DF3308B9E3500216C10 /* ExportManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF2308B9E3500216C10 /* ExportManifest.swift */; };
 		53D99DF5308B9E4000216C10 /* ManifestStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF4308B9E4000216C10 /* ManifestStore.swift */; };
 		53D99DF7308B9E5500216C10 /* IncrementalPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */; };
@@ -129,7 +131,6 @@
 		7FBE4C21731EA72C213CD12B /* MusicPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A4F5939E24B1A4A09C5DD7 /* MusicPlayer.swift */; };
 		816337BB8E267AA8104E3ADF /* LyricsCorrectorHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6339344AC2A289FE83975EF0 /* LyricsCorrectorHostView.swift */; };
 		8174EEE7E39A2095457DEBEC /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE8B91D2498292780D7C352 /* BrowserTab.swift */; };
-		8424D55EA00D00B05515413A /* MeMenuViewModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = E35AAFE7EF4A5F386F83C6CE /* MeMenuViewModifiers.swift */; };
 		8732BEBD1EBCB187D3348610 /* VLCPlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DB76E4D2C12EC6433F7BBDE /* VLCPlayerViewController.swift */; };
 		87FFB3A2435C5529ACD810AA /* PerkPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2258E11986FBF6C45DAF424F /* PerkPackage.swift */; };
 		8AF1090D66EA723675309468 /* WebBrowserLoadoutScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63A6934F586DA3E79206B48B /* WebBrowserLoadoutScanner.swift */; };
@@ -144,7 +145,6 @@
 		A984AAC41A7165C8DFD7CF0B /* PerkTierListWebScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 505AF56FE27F7617D69AD4E6 /* PerkTierListWebScanner.swift */; };
 		A9EA00A776BE9D59F976DF87 /* LRCEditorDS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34A16F8672D76B928933FD70 /* LRCEditorDS.swift */; };
 		AC12947C90C6E1FDF2A47259 /* LoadoutChangeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 083851DC15EB7B6D469CC894 /* LoadoutChangeMonitor.swift */; };
-		ACB7400B6317D6C131F7E437 /* MenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31BC7F5685360434B20D1609 /* MenuView.swift */; };
 		AFABBD80A852C364519F32A5 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 2F6C9B53BEC5157FE4859D70 /* ZIPFoundation */; };
 		B05111F8B8C9891945C7A31A /* CobaltTurnstileSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC63B0C5686E4E3CB74B83A6 /* CobaltTurnstileSheet.swift */; };
 		B553ECD18B072593CC4B662F /* SubtitleDownloadBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF77B33E80395587AFF900AC /* SubtitleDownloadBridge.swift */; };
@@ -162,7 +162,6 @@
 		D113A0C6697BB80AB828DC2C /* ReverseImageSearchYandex.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6C005276520B0845D274239 /* ReverseImageSearchYandex.swift */; };
 		D2312A89CA412AF6E76851D5 /* RSSArticleContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F3B49B59B9D965DC8BABE14 /* RSSArticleContent.swift */; };
 		D3A9AE3C86E2970A41F749C7 /* SubtitleCue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E9FF8B6CF7B9E31BAB7B6AB /* SubtitleCue.swift */; };
-		D47DEE578C01FD8977858CA8 /* MenuDesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 254E58901F45B0A73D1E050F /* MenuDesignTokens.swift */; };
 		D818B711CF793112698186A8 /* WeaponLoadoutService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3775A808240B4515FC8211 /* WeaponLoadoutService.swift */; };
 		DC4D69EC8303C05CB7FE97DA /* LocalSubtitleMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E283C12320125A426D031110 /* LocalSubtitleMatcher.swift */; };
 		E02C4DAE009896B4115EF600 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D2C7D3B9EA169FAC85FB682 /* InboxView.swift */; };
@@ -212,12 +211,10 @@
 		15B5D2D771C8F43CFBACB2D8 /* CobaltInstancePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CobaltInstancePicker.swift; sourceTree = "<group>"; };
 		224A4178A3EC752F1C40BD18 /* PerkScrapeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerkScrapeError.swift; sourceTree = "<group>"; };
 		2258E11986FBF6C45DAF424F /* PerkPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerkPackage.swift; sourceTree = "<group>"; };
-		254E58901F45B0A73D1E050F /* MenuDesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuDesignTokens.swift; sourceTree = "<group>"; };
 		283CF3FAFC04FA5C261B20C3 /* EngineAudioSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineAudioSession.swift; sourceTree = "<group>"; };
 		2AC6ACC47D5403707B2D74F7 /* NextEpisodeOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextEpisodeOverlayView.swift; sourceTree = "<group>"; };
 		2EC4E6B26B26817A42BD73AA /* LibraryTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTheme.swift; sourceTree = "<group>"; };
 		30ADBA94DCEE13CA05C2ACD3 /* WeaponRosterStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaponRosterStore.swift; sourceTree = "<group>"; };
-		31BC7F5685360434B20D1609 /* MenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuView.swift; sourceTree = "<group>"; };
 		3344D6E156884D6C93F9C417 /* RSSFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSSFeed.swift; sourceTree = "<group>"; };
 		3460AA1AD3F97C3BC7DD12A0 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		34A16F8672D76B928933FD70 /* LRCEditorDS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LRCEditorDS.swift; sourceTree = "<group>"; };
@@ -297,6 +294,8 @@
 		53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtractionSuggestion.swift; sourceTree = "<group>"; };
 		53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremioPreviewViewController.swift; sourceTree = "<group>"; };
 		53A0C8AF308D291C005E3AAE /* StremioRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremioRules.swift; sourceTree = "<group>"; };
+		53AA9D8B308D8C1500FDDCBE /* BrowserPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPick.swift; sourceTree = "<group>"; };
+		53AA9EEF308EE38900FDDCBE /* RSSNotifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSSNotifier.swift; sourceTree = "<group>"; };
 		53D99DF2308B9E3500216C10 /* ExportManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportManifest.swift; sourceTree = "<group>"; };
 		53D99DF4308B9E4000216C10 /* ManifestStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManifestStore.swift; sourceTree = "<group>"; };
 		53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncrementalPlan.swift; sourceTree = "<group>"; };
@@ -366,7 +365,6 @@
 		D9E5E3A374B6A75944D6901A /* BrowserSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSettingsView.swift; sourceTree = "<group>"; };
 		DE573F874F40074FED1883AB /* BrowserDownloadDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserDownloadDelegate.swift; sourceTree = "<group>"; };
 		E283C12320125A426D031110 /* LocalSubtitleMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSubtitleMatcher.swift; sourceTree = "<group>"; };
-		E35AAFE7EF4A5F386F83C6CE /* MeMenuViewModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeMenuViewModifiers.swift; sourceTree = "<group>"; };
 		E6C005276520B0845D274239 /* ReverseImageSearchYandex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReverseImageSearchYandex.swift; sourceTree = "<group>"; };
 		EC63B0C5686E4E3CB74B83A6 /* CobaltTurnstileSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CobaltTurnstileSheet.swift; sourceTree = "<group>"; };
 		EEA818D728A313B7F9AC1DE0 /* WeaponCategory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaponCategory.swift; sourceTree = "<group>"; };
@@ -433,6 +431,11 @@
 		53A0C898308C8D13005E3AAE /* IDK */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = IDK;
+			sourceTree = "<group>";
+		};
+		53AA9EF1308EE86E00FDDCBE /* Menu View */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "Menu View";
 			sourceTree = "<group>";
 		};
 		53F4D05F3085D2E00019CA91 /* RS TODO */ = {
@@ -622,6 +625,7 @@
 		53A0C67E308C85F1005E3AAE /* Playground */ = {
 			isa = PBXGroup;
 			children = (
+				53AA9D8B308D8C1500FDDCBE /* BrowserPick.swift */,
 				53A0C8AF308D291C005E3AAE /* StremioRules.swift */,
 				53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */,
 				53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */,
@@ -708,15 +712,13 @@
 		57B74F32AA5C118FB1858E37 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				53AA9EF1308EE86E00FDDCBE /* Menu View */,
 				53F4D05B3085CE2F0019CA91 /* RSMsgKind.swift */,
 				53F4D05D3085CF560019CA91 /* RSChatFileBridge.swift */,
 				538FBF9A30820AF9005AFCAB /* TitleBar */,
 				5310F0B73080D8FA0038990C /* AccentTheme.swift */,
 				6FBE47A0C3D1F3183AE9DAE5 /* AppSettingsStore.swift */,
 				0CA603DB683188EE7A3964BD /* AppSettingsStore+Export.swift */,
-				E35AAFE7EF4A5F386F83C6CE /* MeMenuViewModifiers.swift */,
-				254E58901F45B0A73D1E050F /* MenuDesignTokens.swift */,
-				31BC7F5685360434B20D1609 /* MenuView.swift */,
 				FAF1082FEA86205DE5B3D705 /* SettingsArchive.swift */,
 				3460AA1AD3F97C3BC7DD12A0 /* SettingsView.swift */,
 				532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */,
@@ -757,6 +759,7 @@
 		A79A1C62C6A79362EE51511F /* Index */ = {
 			isa = PBXGroup;
 			children = (
+				53AA9EEF308EE38900FDDCBE /* RSSNotifier.swift */,
 				5310F0AE3080A58F0038990C /* FeedFryRSSView.swift */,
 				5D2C7D3B9EA169FAC85FB682 /* InboxView.swift */,
 				9F3B49B59B9D965DC8BABE14 /* RSSArticleContent.swift */,
@@ -912,6 +915,7 @@
 				537DBD41307E62510024134B /* TV Show View  */,
 				538FBF9A30820AF9005AFCAB /* TitleBar */,
 				53A0C898308C8D13005E3AAE /* IDK */,
+				53AA9EF1308EE86E00FDDCBE /* Menu View */,
 				53F4D05F3085D2E00019CA91 /* RS TODO */,
 				53F4D06A3085DA360019CA91 /* Core */,
 				53F7670A308AE1C500624479 /* Build-in text Editor */,
@@ -1079,6 +1083,7 @@
 				53A0C68C308C85F1005E3AAE /* RecipeInterpreter.swift in Sources */,
 				53A0C68D308C85F1005E3AAE /* VariableDetector.swift in Sources */,
 				53A0C68E308C85F1005E3AAE /* SelectorGenerator.swift in Sources */,
+				53AA9EF0308EE38900FDDCBE /* RSSNotifier.swift in Sources */,
 				53A0C68F308C85F1005E3AAE /* RecipeExtraction.swift in Sources */,
 				E829E436948D527FD15A84AB /* DS.swift in Sources */,
 				9916003A14E83611701725DD /* DownloadHistory.swift in Sources */,
@@ -1118,9 +1123,6 @@
 				53F4D0833085F9920019CA91 /* DropTransfer.swift in Sources */,
 				53F4D05A3085C8A70019CA91 /* AppUpdateChecker.swift in Sources */,
 				538FC01E308268E4005AFCAB /* DriveMusicFolder.swift in Sources */,
-				8424D55EA00D00B05515413A /* MeMenuViewModifiers.swift in Sources */,
-				D47DEE578C01FD8977858CA8 /* MenuDesignTokens.swift in Sources */,
-				ACB7400B6317D6C131F7E437 /* MenuView.swift in Sources */,
 				C3A0AB682DA059FB5C439928 /* MultipartDownload.swift in Sources */,
 				7FBE4C21731EA72C213CD12B /* MusicPlayer.swift in Sources */,
 				F8404E7356E4AAC3F8349B2A /* NextEpisodeOverlayView.swift in Sources */,
@@ -1197,6 +1199,7 @@
 				B7668589671991CD527E3CAF /* UploadView.swift in Sources */,
 				8732BEBD1EBCB187D3348610 /* VLCPlayerViewController.swift in Sources */,
 				076D2E03DCAAA99A8B03537F /* WeaponCategory.swift in Sources */,
+				53AA9D8C308D8C1500FDDCBE /* BrowserPick.swift in Sources */,
 				6B766E373F135990A179B242 /* WeaponImageURLProvider.swift in Sources */,
 				D818B711CF793112698186A8 /* WeaponLoadoutService.swift in Sources */,
 				76DFC895B1B36A2B5C105078 /* WeaponRosterStore.swift in Sources */,

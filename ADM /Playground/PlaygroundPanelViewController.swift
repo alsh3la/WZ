@@ -257,6 +257,33 @@ final class PlaygroundPanelViewController: UIViewController, InspectorPanel {
             self.exportHAR(s, source: self.menuButton)
         }
 
+        let exportDraft = UIAction(title: "Export Draft as Text", image: UIImage(systemName: "doc.plaintext"),
+                                   attributes: recorder.activeDraft == nil ? .disabled : []) { [weak self] _ in
+            guard let self, let d = self.recorder.activeDraft else { return }
+            PlaygroundExport.share(PlaygroundExport.draftText(d), name: "draft-" + d.name, from: self, source: self.menuButton)
+        }
+        let exportText = UIAction(title: "Export Last Session as Text", image: UIImage(systemName: "doc.plaintext"),
+                                  attributes: lastSession == nil ? .disabled : []) { [weak self] _ in
+            guard let self, let s = lastSession else { return }
+            self.exportSessionText(s, source: self.menuButton)
+        }
+
+        let exportDraftBundle = UIAction(title: "Export Draft Bundle (re-importable)", image: UIImage(systemName: "shippingbox"),
+                                         attributes: recorder.activeDraft == nil ? .disabled : []) { [weak self] _ in
+            guard let self, let d = self.recorder.activeDraft, let data = PlaygroundImport.bundle(draft: d) else { return }
+            PlaygroundImport.share(data, name: "draft-" + d.name, from: self, source: self.menuButton)
+        }
+        let exportSessionBundle = UIAction(title: "Export Last Session Bundle", image: UIImage(systemName: "shippingbox"),
+                                           attributes: lastSession == nil ? .disabled : []) { [weak self] _ in
+            guard let self, let s = lastSession else { return }
+            let latest = self.recorder.sessions.first { $0.id == s.id } ?? s
+            guard let data = PlaygroundImport.bundle(session: latest) else { return }
+            PlaygroundImport.share(data, name: "session-" + latest.name, from: self, source: self.menuButton)
+        }
+        let importAction = UIAction(title: "Import Draft / Session / Recipe…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+            self?.presentImporter()
+        }
+
         let scanLast = UIAction(title: "Scan Last Session for Rules", image: UIImage(systemName: "wand.and.stars"),
                                 attributes: lastSession == nil ? .disabled : []) { [weak self] _ in
             guard let self, let s = lastSession else { return }
@@ -298,7 +325,9 @@ final class PlaygroundPanelViewController: UIViewController, InspectorPanel {
             autofill,
             preview,
             WorkerExport.savedRecipesMenu(from: self, sourceView: menuButton),
-            export
+            importAction,
+            UIMenu(title: "Export", image: UIImage(systemName: "square.and.arrow.up"),
+                   children: [exportDraftBundle, exportSessionBundle, exportDraft, exportText, export])
         ])
     }
 
@@ -334,6 +363,18 @@ final class PlaygroundPanelViewController: UIViewController, InspectorPanel {
             self.segment.selectedSegmentIndex = 0
             self.refresh()
         }
+    }
+
+    private func presentImporter() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
+    }
+
+    private func exportSessionText(_ s: RecordingSession, source: UIView) {
+        let latest = recorder.sessions.first { $0.id == s.id } ?? s
+        PlaygroundExport.share(PlaygroundExport.sessionText(latest), name: "session-" + latest.name, from: self, source: source)
     }
 
     private func exportHAR(_ s: RecordingSession, source: UIView) {
@@ -470,7 +511,10 @@ extension PlaygroundPanelViewController: UITableViewDataSource, UITableViewDeleg
                 let scan = UIAction(title: "Extract Rules (Smart Scan)", image: UIImage(systemName: "wand.and.stars")) { _ in
                     self.scan(s)
                 }
-                return UIMenu(children: [scan, export, delete])
+                let text = UIAction(title: "Export as Text", image: UIImage(systemName: "doc.plaintext")) { _ in
+                    self.exportSessionText(s, source: tableView)
+                }
+                return UIMenu(children: [scan, text, export, delete])
             }
         }
     }
@@ -696,5 +740,27 @@ enum PlaygroundScan {
         }
         alert.addAction(UIAlertAction(title: "Close", style: .cancel))
         presenter.present(alert, animated: true)
+    }
+}
+
+// MARK: - Import picker
+
+extension PlaygroundPanelViewController: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))   // let the picker finish dismissing
+            do {
+                let outcome = try PlaygroundImport.run(url: url, recorder: recorder)
+                mode = outcome.isSession ? .sessions : .draft
+                segment.selectedSegmentIndex = mode.rawValue
+                refresh()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                InspectorUI.alert("Imported", outcome.message, from: self)
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                InspectorUI.alert("Can't import", (error as? LocalizedError)?.errorDescription ?? error.localizedDescription, from: self)
+            }
+        }
     }
 }

@@ -173,12 +173,18 @@ struct ItemsRule: Codable, Hashable, Sendable {
     /// Drop later items whose value for this field repeats.
     var unique: String?
     var limit: Int?
+    /// Keep-rules: item field → regex. An item is kept only when EVERY listed field matches (e.g. url ~ "/episode/").
+    var only: [String: String]?
+    /// Reverse the kept items (sites that list the newest episode first).
+    var reverse: Bool?
 
-    init(list: Extractor, fields: [ValueRule] = [], unique: String? = nil, limit: Int? = nil) {
+    init(list: Extractor, fields: [ValueRule] = [], unique: String? = nil, limit: Int? = nil,
+         only: [String: String]? = nil, reverse: Bool? = nil) {
         self.list = list; self.fields = fields; self.unique = unique; self.limit = limit
+        self.only = only; self.reverse = reverse
     }
 
-    private enum CodingKeys: String, CodingKey { case list, fields, unique, limit }
+    private enum CodingKeys: String, CodingKey { case list, fields, unique, limit, only, reverse }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -186,6 +192,8 @@ struct ItemsRule: Codable, Hashable, Sendable {
         fields = try c.decodeIfPresent([ValueRule].self, forKey: .fields) ?? []
         unique = try c.decodeIfPresent(String.self, forKey: .unique)
         limit  = try c.decodeIfPresent(Int.self, forKey: .limit)
+        only   = try c.decodeIfPresent([String: String].self, forKey: .only)
+        reverse = try c.decodeIfPresent(Bool.self, forKey: .reverse)
     }
 }
 

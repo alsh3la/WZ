@@ -11,6 +11,14 @@ import UIKit
 /// it boots (see OrientationController.swift); at all other times this returns the Info.plist set.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // Lets countdown notifications show as a banner while the app is open
+        // (CountdownEvent.swift). Skipped automatically if a delegate is already set.
+        NotificationManager.installDelegate()
+        return true
+    }
+
+    func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationController.mask
     }
@@ -26,6 +34,7 @@ struct Wz: App {
         // from a view's .task or onAppear is too late and iOS will just
         // never call the handler.
         BackgroundRefreshScheduler.shared.registerTask()
+        RSSBackgroundRefresh.register()   // new-article notifications (RSSNotifications.swift)
     }
 
     var body: some Scene {
@@ -53,6 +62,7 @@ struct Wz: App {
                 // request either gets consumed early or expires long
                 // before the app is ever backgrounded again.
                 BackgroundRefreshScheduler.shared.scheduleNextRefresh()
+                RSSBackgroundRefresh.schedule()
             }
         }
     }

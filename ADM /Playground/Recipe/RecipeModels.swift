@@ -80,6 +80,16 @@ final class RecipeEditorModel: ObservableObject {
         if liveTransport == nil { liveTransport = TransportFactory.make(for: recipe) }
         return liveTransport!
     }
+
+    /// Offline previews replay recordings; with this on, a request that was never recorded goes out live
+    /// instead of failing with “No recorded response”.
+    @Published var liveFallback = true
+
+    private var previewTransport: RecipeTransport {
+        guard !live, liveFallback else { return activeTransport }
+        if liveTransport == nil { liveTransport = TransportFactory.make(for: recipe) }
+        return FallbackTransport(primary: transport, fallback: liveTransport!)
+    }
     /// The recorded request behind each step (present when built from a draft).
     private(set) var exchanges: [String: RecordedExchange] = [:]
     private(set) var draft: RecipeDraft?
@@ -99,16 +109,29 @@ final class RecipeEditorModel: ObservableObject {
         self.init(recipe: restored, transport: FixtureTransport.from(draft: draft, recorder: recorder),
                   samples: restored.healthSamples ?? [:])
         self.draft = draft
-        for (step, pinned) in zip(recipe.steps, draft.steps) { exchanges[step.id] = pinned.exchange }
+        for (step, pinned) in zip(fresh.steps, draft.steps) { exchanges[step.id] = pinned.exchange }
     }
 
-    /// Saved recipe wins; steps pinned since then are added, steps removed from the draft are dropped.
-    private static func merge(saved: Recipe, into fresh: Recipe) -> Recipe {
-        var result = saved
-        let savedByID = Dictionary(saved.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        result.steps = fresh.steps.map { savedByID[$0.id] ?? $0 }
-        return result
-    }
+    /// Saved recipe wins; steps pinned since then are added, pinned steps removed from the draft are dropped.
+        /// Steps added in the editor (no recording behind them: the embed follow-up …) are kept, right after the step they
+        /// depend on. An id that looks like a skeleton id (role, role2 …) is a pinned step, so it can be "removed".
+        private static func merge(saved: Recipe, into fresh: Recipe) -> Recipe {
+            var result = saved
+            let savedByID = Dictionary(saved.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var steps = fresh.steps.map { savedByID[$0.id] ?? $0 }
+            let freshIDs = Set(fresh.steps.map(\.id))
+            for extra in saved.steps where !freshIDs.contains(extra.id) && !isSkeletonID(extra.id) {
+                let anchor = (extra.dependsOn ?? []).compactMap { dep in steps.firstIndex { $0.id == dep } }.max()
+                steps.insert(extra, at: anchor.map { $0 + 1 } ?? steps.count)
+            }
+            result.steps = steps
+            return result
+        }
+
+        /// `search`, `catalog2`, `streams3` … — the ids RecipeSkeleton gives to pinned requests.
+        private static func isSkeletonID(_ id: String) -> Bool {
+            id.range(of: #"^(search|catalog|meta|streams|helper)\d*$"#, options: .regularExpression) != nil
+        }
 
     // MARK: Picker source
 
@@ -191,6 +214,15 @@ final class RecipeEditorModel: ObservableObject {
         }
     }
 
+    /// Edits a step's list rule in place (keep-rules, reverse, …).
+    func updateItems(step: String, _ change: (inout ItemsRule) -> Void) {
+        mutate(step) { s in
+            guard var rule = s.items else { return }
+            change(&rule)
+            s.items = rule
+        }
+    }
+
     // MARK: Request editing (3.6)
 
     func setRequest(step: String, _ change: (inout RequestSpec) -> Void) {
@@ -258,7 +290,7 @@ final class RecipeEditorModel: ObservableObject {
     /// One-off run used by the test lab.
     func run(role: StepRole, inputs: [String: String]) async throws -> RoleResult {
         let merged = samples.merging(inputs) { _, new in new }
-        return try await RecipeInterpreter(recipe: recipe, transport: activeTransport).run(role: role, inputs: merged)
+        return try await RecipeInterpreter(recipe: recipe, transport: previewTransport).run(role: role, inputs: merged)
     }
 
     // MARK: For each preview

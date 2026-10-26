@@ -107,6 +107,108 @@ enum SelectorGenerator {
         return ListSelection(selector: base, matchCount: count, coversAll: false)
     }
 
+    // MARK: Lists inside one block (never gives up)
+
+    struct ScopedSelection {
+        var selection: ListSelection
+        /// nil = a readable selector worked. Otherwise one line saying which fallback was used.
+        var note: String?
+    }
+
+    /// A selector for `elements` (siblings under `parent`) that is valid and matches every one of them.
+    /// Order: the normal builder → selectors anchored on the parent (readable, DOM path, structural path)
+    /// → child positions. Every candidate is run on the real DOM before it is returned, so what comes back
+    /// is proven. Only nil when the elements don't share one parent.
+    static func scopedListSelector(for elements: [Element], parent: Element? = nil) -> ScopedSelection? {
+        guard let first = elements.first, let doc = first.ownerDocument() else { return nil }
+
+        if let sel = listSelector(for: elements), sel.coversAll { return ScopedSelection(selection: sel, note: nil) }
+
+        guard let holder = parent ?? first.parent(), !(holder is Document),
+              elements.allSatisfy({ $0.parent() === holder }) else { return nil }
+
+        var anchors: [(css: String, label: String)] = []
+        func addAnchor(_ css: String?, _ label: String) {
+            guard let css, !css.isEmpty, !anchors.contains(where: { $0.css == css }) else { return }
+            anchors.append((css, label))
+        }
+        addAnchor(selector(for: holder), "readable")
+        addAnchor(try? holder.cssSelector(), "DOM path")
+        addAnchor(structuralPath(holder), "structural path")
+
+        // What the items look like under the anchor: tag + shared classes, then tag, then anything.
+        var shapes: [String] = []
+        let tags = Set(elements.map { $0.tagName() })
+        if tags.count == 1, let tag = tags.first {
+            var common = Set(stableClasses(first))
+            for e in elements.dropFirst() { common.formIntersection(stableClasses(e)) }
+            let classes = stableClasses(first).filter { common.contains($0) }
+            if !classes.isEmpty {
+                for k in stride(from: min(2, classes.count), through: 1, by: -1) {
+                    shapes.append(tag + classes.prefix(k).map { "." + $0 }.joined())
+                }
+            }
+            shapes.append(tag)
+        }
+        shapes.append("*")
+
+        var best: ScopedSelection?
+        for anchor in anchors {
+            for shape in shapes {
+                guard let sel = verified(anchor.css + " > " + shape, covering: elements, in: doc) else { continue }
+                var note = anchor.label == "readable" ? nil : "The usual selector builder couldn't pin this block; used its \(anchor.label) instead."
+                if sel.matchCount > elements.count {
+                    note = (note.map { $0 + " " } ?? "") + "It also matches \(sel.matchCount - elements.count) other element(s) in the same block."
+                }
+                if sel.matchCount == elements.count { return ScopedSelection(selection: sel, note: note) }
+                if best == nil || sel.matchCount < best!.selection.matchCount {
+                    best = ScopedSelection(selection: sel, note: note)
+                }
+            }
+        }
+        if let best { return best }
+
+        // Last resort: pin the items by position. Always valid; it just won't grow if the site adds items.
+        guard elements.count <= 80 else { return nil }
+        let kids = holder.children().array()
+        for anchor in anchors {
+            var parts: [String] = []
+            for e in elements {
+                guard let i = kids.firstIndex(where: { $0 === e }) else { break }
+                parts.append("\(anchor.css) > \(e.tagName()):nth-child(\(i + 1))")
+            }
+            guard parts.count == elements.count,
+                  let sel = verified(parts.joined(separator: ", "), covering: elements, in: doc) else { continue }
+            return ScopedSelection(selection: sel,
+                                   note: "Pinned by position (\(elements.count) items): it won't pick up items the site adds later.")
+        }
+        return nil
+    }
+
+    private static func verified(_ css: String, covering elements: [Element], in doc: Element) -> ListSelection? {
+        guard let found = try? doc.select(css).array(), !found.isEmpty,
+              elements.allSatisfy({ e in found.contains { $0 === e } }) else { return nil }
+        return ListSelection(selector: css, matchCount: found.count, coversAll: true)
+    }
+
+    /// `html > body > div:nth-child(2) > div:nth-child(1)`: unique and valid by construction.
+    private static func structuralPath(_ el: Element) -> String? {
+        var parts: [String] = []
+        var current: Element? = el
+        while let c = current, !(c is Document) {
+            let tag = c.tagName()
+            guard !tag.isEmpty, tag.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
+            if let p = c.parent(), !(p is Document) {
+                let index = p.children().array().firstIndex(where: { $0 === c }) ?? 0
+                parts.insert("\(tag):nth-child(\(index + 1))", at: 0)
+            } else {
+                parts.insert(tag, at: 0)
+            }
+            current = c.parent()
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " > ")
+    }
+
     // MARK: Inside a list item
 
     /// Selector of `field` relative to `item` (`&` when they are the same element).
@@ -186,5 +288,77 @@ enum SelectorGenerator {
     private static func matchesOnly(_ selector: String, _ element: Element, in scope: Element) -> Bool {
         guard let found = try? scope.select(selector).array(), found.count == 1 else { return false }
         return found[0] === element
+    }
+}
+
+// MARK: - Which block belongs to THIS title?
+
+/// An episode page repeats the same cards in several blocks: this title's episodes, "latest episodes",
+/// "related series"… Only the right block mentions the page's own title, so score each block by how many of
+/// the title's distinctive words its items contain.
+enum BlockPicker {
+
+    private static let stop: Set<String> = [
+        "مسلسل", "الحلقة", "حلقة", "الحلقه", "مترجمة", "مترجم", "مدبلجة", "مدبلج", "كامل", "كاملة", "اون", "لاين",
+        "الاخيرة", "الأخيرة", "والاخيرة", "والأخيرة", "جودة", "عالية", "مشاهدة", "تحميل", "فيلم", "برنامج",
+        "episode", "episodes", "season", "watch", "online", "full", "series", "movie", "free", "subtitled", "dubbed",
+        "bölüm", "sezon", "izle", "dizi"
+    ]
+
+    /// Distinctive words of a page title: "مسلسل ورود وذنوب الحلقة 113 مدبلجة - Site" → ["ورود", "وذنوب"].
+    static func tokens(fromTitle title: String) -> [String] {
+        var head = title
+        for sep in [" - ", " | ", " – ", " — ", " :: ", " » "] {
+            if let r = head.range(of: sep) { head = String(head[..<r.lowerBound]) }
+        }
+        var seen = Set<String>()
+        return head.lowercased()
+            .split(whereSeparator: { !($0.isLetter || $0.isCombiningMark) })
+            .map(String.init)
+            .filter { $0.count > 2 && !stop.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// 0…1: the average share of `tokens` found in each text.
+    static func relevance(_ texts: [String], tokens: [String]) -> Double {
+        guard !tokens.isEmpty, !texts.isEmpty else { return 0 }
+        let total = texts.reduce(0.0) { acc, text in
+            let lower = text.lowercased()
+            return acc + Double(tokens.filter { lower.contains($0) }.count) / Double(tokens.count)
+        }
+        return total / Double(texts.count)
+    }
+
+    /// Index of the block that most likely holds this title's own items (relevance first, then how episode-like
+    /// the items are, then size). nil only for an empty list.
+    static func best(_ blocks: [[Element]], pageTitle: String) -> Int? {
+        guard !blocks.isEmpty else { return nil }
+        let words = tokens(fromTitle: pageTitle)
+        var bestIndex = 0
+        var bestScore = -1.0
+        for (i, block) in blocks.enumerated() {
+            let sample = Array(block.prefix(40))
+            let texts = sample.map { ((try? $0.text()) ?? "") }
+            let hrefs = sample.map { el -> String in
+                let link: Element? = el.tagName() == "a" ? el : (try? el.select("a[href]").array())?.first
+                return link.flatMap { try? $0.attr("href") } ?? ""
+            }
+            let episodeLike = zip(texts, hrefs).filter { EpisodePatterns.looksLikeEpisode($0.0 + " " + $0.1) }.count
+            let share = Double(episodeLike) / Double(max(1, sample.count))
+            let score = relevance(texts, tokens: words) * 100 + share * 10 + min(Double(block.count), 60) * 0.05
+            if score > bestScore { bestScore = score; bestIndex = i }
+        }
+        return bestIndex
+    }
+}
+
+private extension Character {
+    /// Diacritics (Arabic tashkeel, accents stored as separate scalars…). `Character` has no `isMark`.
+    var isCombiningMark: Bool {
+        unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark: return true
+            default: return false
+            }
+        }
     }
 }

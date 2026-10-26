@@ -46,8 +46,12 @@ final class BackgroundRefreshScheduler {
             forTaskWithIdentifier: taskIdentifier,
             using: nil
         ) { [weak self] task in
-            guard let refreshTask = task as? BGAppRefreshTask else { return }
-            self?.handle(refreshTask)
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            // The handler runs on a background queue; `handle` is main-actor isolated.
+            Task { @MainActor in self?.handle(refreshTask) }
         }
     }
 
@@ -88,14 +92,18 @@ final class BackgroundRefreshScheduler {
             LoadoutChangeMonitor.shared.check(current: loadouts, weapons: metaWeapons)
             LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
             await WeaponRosterStore.shared.refresh()
+            // After expiry iOS has already been told we're done: don't stamp the
+            // refresh as complete, start more work, or complete the task twice.
+            guard !Task.isCancelled else { return }
             markRefreshed()
             // Google Drive auto sync (self-gated: toggle on, signed in, 24 h elapsed).
             await DriveSyncEngine.shared.autoSyncIfDue()
-            task.setTaskCompleted(success: true)
+            if !Task.isCancelled { task.setTaskCompleted(success: true) }
         }
 
         task.expirationHandler = {
             work.cancel()
+            task.setTaskCompleted(success: false)
         }
     }
 

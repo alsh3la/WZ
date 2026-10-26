@@ -21,6 +21,9 @@ final class IncomingURLRouter: ObservableObject {
     /// Set when files were shared into the app; the UI imports them, then clears it.
     @Published var importRequested = false
 
+    /// Text shared to the mini terminal. Put it in the terminal's input (don't auto-run), then clear it.
+    @Published var pendingTerminalText: String?
+
     /// Must match the scheme in the app's Info.plist URL Types and in ShareViewController.
     static let scheme = "grim"
 
@@ -34,6 +37,12 @@ final class IncomingURLRouter: ObservableObject {
         // grim://import — the share extension left files in the App Group inbox.
         if url.host?.lowercased() == "import" {
             importRequested = true
+            return true
+        }
+
+        // grim://terminal — the share extension staged text for the mini terminal.
+        if url.host?.lowercased() == "terminal" {
+            pendingTerminalText = SharedInbox.takeTerminalText()
             return true
         }
 

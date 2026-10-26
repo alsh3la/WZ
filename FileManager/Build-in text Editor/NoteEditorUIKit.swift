@@ -802,6 +802,7 @@ struct TextEditorRepresentable: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) {
             viewModel.editorDidChange(textView.text ?? "")
             viewModel.updateWordCount()
+            scheduleHighlight(delay: 0.1)
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -818,7 +819,6 @@ struct TextEditorRepresentable: UIViewRepresentable {
             highlightGeneration &+= 1
             // Plain String assignment — NOT a @Published write.
             viewModel.editorDidChange(textView.text ?? "")
-            scheduleHighlight()
             scheduleWordCount()
             // Single choke point for every edit path — follow the caret
             // explicitly (StableTextView blocks implicit auto-scroll).

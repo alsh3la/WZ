@@ -58,6 +58,11 @@ final class StepEditorViewController: RowListViewController {
         if step?.values == nil, step?.items == nil { runAdvice(auto: true) }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reload()   // the debug screen may have changed the list rules
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isMovingFromParent { model.save() }   // appears under Playground ▸ Generate Worker
@@ -236,6 +241,12 @@ final class StepEditorViewController: RowListViewController {
                 }))
             }
             rows.append(Row(title: "Add field from the first item…", symbol: "plus.circle", disclosure: true, onTap: { [weak self] in self?.startPick(.field) }))
+            rows.append(Row(title: step.role == .meta ? "Debug episode list…" : "Debug list…",
+                            subtitle: "Blocks matched, S/E collisions, keep-rules, numbering, test another title",
+                            symbol: "ladybug", disclosure: true, onTap: { [weak self] in
+                guard let self else { return }
+                self.navigationController?.pushViewController(EpisodeDebugViewController(model: self.model, stepID: self.stepID), animated: true)
+            }))
         } else {
             rows.append(Row(title: "Set list from response…", subtitle: "Search results, episodes, stream sources…", symbol: "plus.circle", disclosure: true,
                             onTap: { [weak self] in self?.startPick(.list) }))
@@ -478,6 +489,14 @@ final class StepEditorViewController: RowListViewController {
     private func previewSection(_ step: RecipeStep) -> RowSection {
         var rows: [Row] = [Row(title: running ? "Running…" : "Run “\(step.role.title)” preview", symbol: "play.fill",
                                onTap: running ? nil : { [weak self] in self?.runPreview() })]
+        rows.append(Row(title: "Debug this step…", subtitle: "Request, recorded response, extraction results, live check", symbol: "ladybug", disclosure: true, onTap: { [weak self] in
+            guard let self else { return }
+            self.navigationController?.pushViewController(StepDebugViewController(model: self.model, stepID: self.stepID), animated: true)
+        }))
+        rows.append(Row(title: "Find in response…", subtitle: "Search the page for text, turn a hit into a rule", symbol: "magnifyingglass", disclosure: true, onTap: { [weak self] in
+            guard let self else { return }
+            self.navigationController?.pushViewController(ResponseSearchViewController(model: self.model, stepID: self.stepID), animated: true)
+        }))
         guard let outcome = model.outcomes[step.role] else { return RowSection(header: "PREVIEW", rows: rows) }
 
         if let error = outcome.error {

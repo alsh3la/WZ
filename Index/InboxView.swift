@@ -223,8 +223,28 @@ final class InboxStore: ObservableObject {
     /// Canonical form of a file path. Dedupe used to compare raw path strings,
     /// so the same file reached as "/private/var/..." (notification / URLSession
     /// temp move) and "/var/..." (directory listing) counted as two files.
+    ///
+    /// The app container's UUID is also stripped: every Xcode build/reinstall can move the
+    /// app to a new ".../Containers/Data/Application/<UUID>/", so the same file would
+    /// otherwise look like a new one after each build and be added to the inbox again.
     private static func key(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+            .replacingOccurrences(of: containerPattern, with: "", options: .regularExpression)
+    }
+
+    /// "<anything>/Containers/Data/Application/<UUID>"
+    private static let containerPattern = #"^.*?/Containers/Data/Application/[0-9A-Fa-f-]{36}"#
+
+    /// Re-points a path saved under an old app container at the current one.
+    private static func rebase(_ path: String) -> String {
+        guard let r = path.range(of: containerPattern, options: .regularExpression) else { return path }
+        return NSHomeDirectory() + path[r.upperBound...]
+    }
+
+    /// `key` strings are container-relative, so check both forms.
+    private static func existsOnDisk(_ key: String) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: key) || fm.fileExists(atPath: NSHomeDirectory() + key)
     }
 
     private var downloadObserver: NSObjectProtocol?
@@ -698,9 +718,9 @@ final class InboxStore: ObservableObject {
     /// (nothing left to re-add, so no reason to keep remembering them).
     private func loadDismissed() {
         let saved = UserDefaults.standard.stringArray(forKey: dismissedKey) ?? []
-        let alive = saved.filter { FileManager.default.fileExists(atPath: $0) }
+        let alive = saved.map(Self.key).filter(Self.existsOnDisk)
         dismissedPaths = Set(alive)
-        if alive.count != saved.count { saveDismissed() }
+        if dismissedPaths != Set(saved) { saveDismissed() }
     }
 
     /// Best-effort: a `notification`/`update` item has no `filePath` at all, and a
@@ -727,7 +747,26 @@ final class InboxStore: ObservableObject {
             let data = UserDefaults.standard.data(forKey: storageKey),
             let decoded = try? JSONDecoder().decode([InboxItem].self, from: data)
         else { return }
-        items = dedupedByPath(migratingDuplicateFileNames(decoded))
+        items = dedupedByPath(migratingDuplicateFileNames(rebasingPaths(decoded)))
+    }
+
+    /// Rows saved under an earlier app container (Xcode reinstall) point at a folder that no
+    /// longer exists. Re-point them at the current container so they open and de-duplicate.
+    private func rebasingPaths(_ items: [InboxItem]) -> [InboxItem] {
+        var changed = false
+        let fixed = items.map { item -> InboxItem in
+            guard let path = item.filePath else { return item }
+            let rebased = Self.rebase(path)
+            guard rebased != path else { return item }
+            var copy = item
+            copy.filePath = rebased
+            changed = true
+            return copy
+        }
+        if changed, let data = try? JSONEncoder().encode(fixed) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+        return fixed
     }
 
     /// Collapses rows that point at the same file (already-saved duplicates).
@@ -1337,9 +1376,14 @@ struct InboxView: View {
         .onAppear {
             store.syncExportedLRCFiles()
         }
-        .task { await rss.refreshIfDue() }
+        .task {
+            if !rss.feeds.isEmpty { await RSSNotifier.requestAuthorizationIfNeeded() }
+            RSSBackgroundRefresh.schedule()
+            await rss.refreshIfDue()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await rss.refreshIfDue() } }
+            if phase == .background { RSSBackgroundRefresh.schedule() }
         }
         // A deleted feed / emptied RSS scope shouldn't leave the view stuck on it.
         .onChange(of: rss.feeds) { _, feeds in

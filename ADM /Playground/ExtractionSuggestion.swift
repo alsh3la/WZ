@@ -499,6 +499,7 @@ enum ExtractionSuggester {
         // 2. Turn the best groups into rules and VERIFY them with the real engine.
         var out: [ExtractionSuggestion] = []
         var seen = Set<String>()
+        let titleTokens = role == .meta ? BlockPicker.tokens(fromTitle: pageTitle(html: html)) : []
         for g in groups.sorted(by: { $0.rough > $1.rough }).prefix(12) {
             guard let sel = SelectorGenerator.listSelector(for: g.elements), sel.coversAll,
                   seen.insert(sel.selector).inserted else { continue }
@@ -525,13 +526,20 @@ enum ExtractionSuggester {
             }
 
             var bonus = -ancestorPenalty(g.parent)
+            var offTitle = false
             if role == .meta {
                 let episodes = result.items.filter { looksLikeEpisode(($0["title"] ?? "") + " " + ($0["url"] ?? "")) }.count
                 guard Double(episodes) >= Double(result.items.count) * 0.5 else { continue }
                 bonus += 0.2
+                // Other titles' cards (related / latest blocks) look just like episodes but never mention this title.
+                if !titleTokens.isEmpty {
+                    let rel = BlockPicker.relevance(g.elements.prefix(40).map { ((try? $0.text()) ?? "") }, tokens: titleTokens)
+                    if rel >= 0.5 { bonus += 0.2 } else if rel < 0.2 { bonus -= 0.25; offTitle = true }
+                }
             }
 
             var warnings = result.warnings
+            if offTitle { warnings.append("These items don't mention this page's title: probably other titles' cards (related / latest).") }
             if role == .meta, !fields.contains(where: { $0.name == "episode" }) {
                 warnings.append("No episode number found: episodes are numbered by their position, so a newest-first list ends up reversed.")
             }
@@ -893,6 +901,30 @@ enum ExtractionSuggester {
 
     // MARK: - Shared helpers
 
+    /// The page's own title (og:title → h1 → title), used to tell this title's block from other titles' blocks.
+    static func pageTitle(of page: Document) -> String {
+        for selector in ["meta[property=\"og:title\"]", "h1", "title"] {
+            guard let el = (try? page.select(selector).array())?.first else { continue }
+            let value: String
+            if selector.hasPrefix("meta") { value = (try? el.attr("content")) ?? "" } else { value = (try? el.text()) ?? "" }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    static func pageTitle(html: HTMLDoc) -> String {
+        for selector in ["meta[property=\"og:title\"]", "h1", "title"] {
+            guard let el = (try? html.select(selector))?.first else { continue }
+            let value: String
+            if selector.hasPrefix("meta") { value = (try? el.attr("content")) ?? "" } else { value = (try? el.text()) ?? "" }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+
     private static func satisfies(_ role: StepRole, _ names: [String]) -> Bool {
         func has(_ n: String) -> Bool { names.contains(n) }
         switch role {
@@ -1062,13 +1094,18 @@ enum ExtractionSuggester {
 
     /// ONE value rule, `server`, that extracts the best-ranked player URL from the encoded list:
     /// b64decode → pick the URL of that host → un-escape `\/` → absolute. Verified with the real engine.
+    /// A "downloads" field lists file-host landing pages (krakenfiles.com/view/…), not players: only a last resort.
+    private static func isDownloadList(_ list: ServerList) -> Bool {
+        list.selector.lowercased().contains("download") || list.attr.lowercased().contains("download")
+    }
+
     private static func encodedServerSuggestion(doc: ResponseDoc, html: HTMLDoc) -> ExtractionSuggestion? {
         var best: (rank: Int, list: ServerList, url: String)?
         var all: [String] = []
         for list in encodedServerLists(html: html) {
             for entry in list.entries where !isJunkURL(entry.url) {
                 all.append(entry.url)
-                let rank = playerRank(entry.url) ?? 50
+                let rank = (playerRank(entry.url) ?? 50) + (isDownloadList(list) ? 100 : 0)
                 if best == nil || rank < best!.rank { best = (rank, list, entry.url) }
             }
         }
@@ -1181,7 +1218,29 @@ extension RecipeEditorModel {
                   ?? cardRule.fields.first(where: { $0.name == "id" && ($0.from.attr ?? "").hasPrefix("abs:") }) else { return nil }
         var urlExtractor = link.from
         urlExtractor.filters = nil
-        let rule = ItemsRule(list: cardRule.list,
+
+        // The catalog's card selector also matches related-title / sidebar cards on a series page: those are NOT
+        // episodes. When the cards sit in several blocks, keep only the biggest one.
+        var list = cardRule.list
+        var scopeNotes: [String] = []
+        if let page = try? SwiftSoup.parse(src.body, src.url.absoluteString),
+           let found = try? page.select(cardRule.list.path).array(), found.count > 1 {
+            var groups: [ObjectIdentifier: [Element]] = [:]
+            for el in found { if let p = el.parent() { groups[ObjectIdentifier(p), default: []].append(el) } }
+            if groups.count > 1 {
+                // Keep the block that mentions THIS page's title (not just the biggest one: "latest episodes" and
+                // "related series" blocks are often bigger than the title's own list).
+                let blocks = groups.values.sorted { $0.count > $1.count }
+                let pick = BlockPicker.best(blocks, pageTitle: ExtractionSuggester.pageTitle(of: page)) ?? 0
+                let chosen = blocks[pick]
+                if let built = SelectorGenerator.scopedListSelector(for: chosen, parent: chosen[0].parent()) {
+                    list = Extractor(kind: .css, path: built.selection.selector, fingerprint: ElementFingerprint(chosen[0]))
+                    scopeNotes.append("The same cards also appear in \(groups.count - 1) other block(s) of the page (related titles, sidebar…): the list is scoped to the block that matches this page's title (\(chosen.count) items). Use “Debug episode list” to check.")
+                    if let note = built.note { scopeNotes.append(note) }
+                }
+            }
+        }
+        let rule = ItemsRule(list: list,
                              fields: [ValueRule(name: "url", from: urlExtractor, required: true),
                                       ValueRule(name: "id", from: urlExtractor, required: true),
                                       ValueRule(name: "title", from: name.from)],
@@ -1192,7 +1251,7 @@ extension RecipeEditorModel {
             title: "Episodes — same cards as “\(card.id)” (\(cardRule.list.path))",
             detail: "\(result.items.count) item(s) · url, id, title\ne.g. " + String((result.items.first?["title"] ?? result.items.first?["url"] ?? "").prefix(48)),
             items: rule, score: 0.55, sample: Array(result.items.prefix(3)),
-            warnings: result.warnings + ["The series page lists its episodes with the catalog's cards, so its selector is reused. Check the sample: episodes are numbered by position."])
+            warnings: result.warnings + scopeNotes + ["The series page lists its episodes with the catalog's cards, so its selector is reused. Check the sample: episodes are numbered by position."])
     }
 
     func advice(for stepID: String) async -> StepAdvice {

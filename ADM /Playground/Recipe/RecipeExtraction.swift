@@ -179,6 +179,17 @@ enum Extraction {
         }
     }
 
+    /// Keep-rules: every listed field must match its regex.
+    static func passes(_ item: [String: String], only: [String: String]) -> Bool {
+        for (field, pattern) in only {
+            let value = item[field] ?? ""
+            guard let re = try? Rx.compile(pattern),
+                  re.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length)) != nil
+            else { return false }
+        }
+        return true
+    }
+
     static func items(_ rule: ItemsRule, response doc: ResponseDoc) throws -> (items: [[String: String]], warnings: [String]) {
         var warnings: [String] = []
         let nodes = try listNodes(rule.list, doc: doc)
@@ -187,6 +198,7 @@ enum Extraction {
 
         var items: [[String: String]] = []
         var dropped = 0
+        var filtered = 0
         for node in nodes {
             var item: [String: String] = [:]
             var valid = true
@@ -198,9 +210,13 @@ enum Extraction {
                     break
                 }
             }
-            if valid { items.append(item) } else { dropped += 1 }
+            if valid {
+                if let only = rule.only, !only.isEmpty, !passes(item, only: only) { filtered += 1 } else { items.append(item) }
+            } else { dropped += 1 }
         }
         if dropped > 0 { warnings.append("\(dropped) item(s) dropped (required field missing)") }
+        if filtered > 0 { warnings.append("\(filtered) item(s) filtered out by the keep-rules") }
+        if rule.reverse == true { items.reverse() }
 
         if let key = rule.unique {
             var seen = Set<String>()

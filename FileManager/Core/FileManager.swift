@@ -20,26 +20,26 @@ enum LibraryKind {
     var icon: String {
         switch self {
         case .folder:   return "folder.fill"
-        case .video:    return "film"
-        case .audio:    return "music.note"
-        case .subtitle: return "captions.bubble"
-        case .image:    return "photo"
-        case .text:     return "doc.text"
-        case .model:    return "cpu"
+        case .video:    return "play.rectangle.fill"
+        case .audio:    return "waveform"
+        case .subtitle: return "captions.bubble.fill"
+        case .image:    return "photo.fill"
+        case .text:     return "doc.text.fill"
+        case .model:    return "cpu.fill"
         case .archive:  return "doc.zipper"
-        case .other:    return "doc"
+        case .other:    return "doc.fill"
         }
     }
 
     var tint: Color {
         switch self {
         case .folder, .other: return LibraryTheme.accentSoft
-        case .video:          return Color(hex: 0xF5B461)
-        case .audio:          return Color(hex: 0xFF7A9C)
-        case .image:          return Color(hex: 0x46D6B4)
-        case .subtitle, .text: return Color(hex: 0xA98BFF)
-        case .archive:        return Color(hex: 0xE6C35C)
-        case .model:          return Color(hex: 0x63D3FF)
+        case .video:          return Color(hex: 0xFFB65C)
+        case .audio:          return Color(hex: 0xFF6F91)
+        case .image:          return Color(hex: 0x3DDBB5)
+        case .subtitle, .text: return Color(hex: 0xA78BFA)
+        case .archive:        return Color(hex: 0xF2C94C)
+        case .model:          return Color(hex: 0x5AD1FF)
         }
     }
 
@@ -88,7 +88,7 @@ struct LibraryEntry: Identifiable, Hashable {
         }
     }
 
-    var icon: String { kind.icon }
+    var icon: String { style.symbol }
 
     /// Largest file the built-in editor will load (it reads the whole file into memory).
     static let maxEditableSize: Int64 = 5 * 1024 * 1024
@@ -107,17 +107,53 @@ struct LibraryEntry: Identifiable, Hashable {
 }
 
 extension LibraryEntry {
-    /// Folders cycle through a small palette (stable per name); index 0 follows the Accent Theme.
-    private static let folderTints: [Color] = [
-        LibraryTheme.accentSoft, Color(hex: 0x46D6B4), Color(hex: 0xF5B461), Color(hex: 0xA98BFF), Color(hex: 0xFF7A9C)
+    /// Well-known folders get a fixed symbol + colour by name (first match wins), so the same kind
+    /// of folder always looks the same. Any other folder follows the Accent Theme.
+    private static let folderStyles: [(keys: [String], symbol: String, color: Color)] = [
+        (["download"],                    "arrow.down.circle.fill",                  Color(hex: 0x3DDBB5)),
+        (["lyric"],                       "quote.bubble.fill",                       Color(hex: 0xFF6F91)),
+        (["music", "audio", "song"],      "music.note.list",                         Color(hex: 0xFF6F91)),
+        (["export"],                      "square.and.arrow.up.fill",                Color(hex: 0xFFB65C)),
+        (["github", "clone", "repo"],     "chevron.left.forwardslash.chevron.right", Color(hex: 0xA78BFA)),
+        (["video", "movie", "watch"],     "play.rectangle.fill",                     Color(hex: 0xFFB65C)),
+        (["photo", "image", "picture"],   "photo.on.rectangle.angled",               Color(hex: 0x3DDBB5)),
+        (["model", "gguf"],               "cpu.fill",                                Color(hex: 0x5AD1FF)),
+        (["backup", "archive"],           "archivebox.fill",                         Color(hex: 0xF2C94C))
     ]
-    private var folderIndex: Int {
-        name.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % Self.folderTints.count }
+
+    private static let codeExtensions: Set<String> = [
+        "swift", "js", "ts", "css", "html", "py", "sh", "c", "h", "m", "cpp", "java", "gpc"
+    ]
+
+    /// Symbol + colour for this entry. `themed` = use the Accent Theme tile instead of a colour wash.
+    fileprivate var style: (symbol: String, color: Color, themed: Bool) {
+        switch kind {
+        case .folder:
+            let n = name.lowercased()
+            if let m = Self.folderStyles.first(where: { f in f.keys.contains { n.contains($0) } }) {
+                return (m.symbol, m.color, false)
+            }
+            return (kind.icon, LibraryTheme.accentSoft, true)
+        case .text, .other:
+            let ext = url.pathExtension.lowercased()
+            if Self.codeExtensions.contains(ext) {
+                return ("chevron.left.forwardslash.chevron.right", Color(hex: 0x5AD1FF), false)
+            }
+            if ext == "json" { return ("curlybraces", Color(hex: 0x5AD1FF), false) }
+            return (kind.icon, kind.tint, kind == .other)
+        default:
+            return (kind.icon, kind.tint, false)
+        }
     }
-    var tint: Color { kind == .folder ? Self.folderTints[folderIndex] : kind.tint }
-    var tileFill: Color {
-        guard kind == .folder else { return kind.tileFill }
-        return folderIndex == 0 ? LibraryTheme.tile : Self.folderTints[folderIndex].opacity(0.16)
+
+    var tint: Color { style.color }
+    var tileFill: Color { style.themed ? LibraryTheme.tile : style.color.opacity(0.16) }
+
+    /// Soft diagonal wash used behind the icon.
+    var tileGradient: LinearGradient {
+        let base = style.themed ? LibraryTheme.accent : style.color
+        return LinearGradient(colors: [base.opacity(0.32), base.opacity(0.10)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 

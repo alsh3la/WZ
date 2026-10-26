@@ -74,7 +74,30 @@ enum EpisodePatterns {
         #"\bE(\d{1,4})\b"#,
         #"(\d{1,4})\s*$"#
     ]
+    /// "الموسم الثالث" (= season 3): Arabic sites spell seasons as ordinal WORDS. The regex takes the digit or the word
+    /// after "الموسم"; `replace:` filters map the word to its number (longer words first: الأولى before الأول).
+    static let arabicSeasonRegex = #"(?:الموسم|موسم)\s*(\d+|[^\s\d]+)"#
+    static let arabicOrdinals: [(word: String, number: String)] = [
+        ("الأولى", "1"), ("الاولى", "1"), ("الأول", "1"), ("الاول", "1"), ("الثاني", "2"), ("الثانى", "2"), ("الثالث", "3"),
+        ("الرابع", "4"), ("الخامس", "5"), ("السادس", "6"), ("السابع", "7"), ("الثامن", "8"), ("التاسع", "9"), ("العاشر", "10")
+    ]
 
+    /// The season filter chain when most of `texts` carry an Arabic season (digit or ordinal word), else nil.
+    static func arabicSeasonFilters(over texts: [String]) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: arabicSeasonRegex) else { return nil }
+        var hits = 0
+        for t in texts {
+            let ns = t as NSString
+            guard let m = re.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound else { continue }
+            let word = ns.substring(with: m.range(at: 1))
+            if Int(word) != nil || arabicOrdinals.contains(where: { $0.word == word }) { hits += 1 }
+        }
+        guard hits > 0, hits * 2 >= texts.count else { return nil }
+        return ["regex:" + arabicSeasonRegex] + arabicOrdinals.map { "replace:\($0.word)=>\($0.number)" }
+    }
+
+    /// For episode links whose text carries no number (".../episode-12/", ".../bolum-3").
     static let seasonNumber: [String] = [
         #"(?i)(?:season|sezon|temporada|saison|staffel|stagione|موسم|الموسم|сезон)\s*[:\-]?\s*(\d+)"#,
         #"(?i)(\d+)\s*\.?\s*(?:sezon|season|temporada|saison|موسم)"#,
@@ -135,8 +158,11 @@ enum SmartScan {
         } else if let doc = try? HTMLDoc(html: body, baseURL: url) {
             for p in htmlProposals(role: role, doc: doc, loose: loose) { consider(p) }
             for embedded in embeddedJSON(doc) {
-                for p in jsonProposals(role: role, root: embedded.root, kind: .scriptJSON, scope: embedded.scope, loose: loose) { consider(p) }
-            }
+                            // JSON-LD is page metadata (WebPage / ImageObject / BreadcrumbList…): its urls are site pages and images,
+                            // never a player list.
+                            if role == .streams, embedded.scope.contains("ld+json") { continue }
+                            for p in jsonProposals(role: role, root: embedded.root, kind: .scriptJSON, scope: embedded.scope, loose: loose) { consider(p) }
+                        }
         }
         if role == .streams, let p = regexStreams(body: body) { consider(p) }
         return best
@@ -646,9 +672,14 @@ enum SmartScan {
         case .meta:
             var p = ScanProposal(role: .meta)
             p.values = htmlMetaValues(doc: doc)
-            var episodeGroups = groups(in: doc, minCount: 3).filter { episodeLike($0.items) }
+            // Related / "latest episodes" blocks look exactly like an episode list but never mention THIS page's title.
+            let titleTokens = BlockPicker.tokens(fromTitle: ExtractionSuggester.pageTitle(html: doc))
+            func mentionsTitle(_ g: RepeatGroup) -> Bool {
+                titleTokens.isEmpty || BlockPicker.relevance(g.items.prefix(40).map { ((try? $0.text()) ?? "") }, tokens: titleTokens) >= 0.2
+            }
+            var episodeGroups = groups(in: doc, minCount: 3).filter { episodeLike($0.items) && mentionsTitle($0) }
             // Numbered buttons ("1 2 3…"), lists in a sidebar / tab, links whose only evidence is the URL.
-            if episodeGroups.isEmpty, loose { episodeGroups = looseEpisodeGroups(in: doc) }
+            if episodeGroups.isEmpty, loose { episodeGroups = looseEpisodeGroups(in: doc).filter(mentionsTitle) }
             if let g = episodeGroups.first {
                 // Seasons are often one container each: merge the groups that look identical, but only when the
                 // items say which season they belong to (else episode numbers would collide).
@@ -979,7 +1010,9 @@ enum SmartScan {
                 rules.append(cssRule("episode", a, in: item, attr: "href", filters: ["regex:\(rx)"]))
             }
         }
-        if let rx = EpisodePatterns.bestRegex(EpisodePatterns.seasonNumber, over: texts, distinct: false) {
+        if let chain = EpisodePatterns.arabicSeasonFilters(over: texts) {
+            rules.append(ValueRule(name: "season", from: Extractor(kind: .css, path: "&", filters: chain)))
+        } else if let rx = EpisodePatterns.bestRegex(EpisodePatterns.seasonNumber, over: texts, distinct: false) {
             rules.append(ValueRule(name: "season", from: Extractor(kind: .css, path: "&", filters: ["regex:\(rx)"])))
         }
         return rules

@@ -57,7 +57,15 @@ extension DriveItem {
 
     var tint: Color { isFolder ? folderProxy.tint : libraryKind.tint }
     var tileFill: Color { isFolder ? folderProxy.tileFill : libraryKind.tileFill }
-    var symbol: String { isGoogleDoc ? "doc.richtext" : libraryKind.icon }
+    var symbol: String { isGoogleDoc ? "doc.richtext" : (isFolder ? folderProxy.icon : libraryKind.icon) }
+
+    /// Same soft diagonal wash as local Library tiles.
+    var tileGradient: LinearGradient {
+        if isFolder { return folderProxy.tileGradient }
+        let base = libraryKind == .other ? LibraryTheme.accent : libraryKind.tint
+        return LinearGradient(colors: [base.opacity(0.32), base.opacity(0.10)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
 
     /// Image / video with a Drive-generated preview -> big square thumbnail in grid mode.
     var hasPreview: Bool { libraryKind == .image || (libraryKind == .video && thumbnailLink != nil) }
@@ -683,7 +691,7 @@ struct DriveTile: View {
         }
         .overlay {
             ZStack {
-                item.tileFill
+                Rectangle().fill(item.tileGradient)
                 if let thumb {
                     Image(uiImage: thumb).resizable().scaledToFill()
                         .transition(.opacity.combined(with: .scale(scale: 1.06)))
@@ -702,6 +710,8 @@ struct DriveTile: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
+            .stroke(item.tint.opacity(0.22), lineWidth: 1))
         .overlay(alignment: .bottomTrailing) {
             // tiny cloud badge so Drive items are recognisable next to local ones
             Image(systemName: "icloud.fill")

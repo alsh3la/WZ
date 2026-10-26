@@ -44,6 +44,8 @@ final class PlaygroundRecorder: ObservableObject {
 
     var activeDraft: RecipeDraft? { drafts.first { $0.id == activeDraftID } }
     var canRecord: Bool { inspector?.webView != nil }
+    /// The browser tab's inspector (used by "Pick in the browser").
+    var liveInspector: WebInspector? { inspector }
     /// Recording is refused in private tabs: it writes cookies and tokens to disk.
     var isPrivateTab: Bool { inspector?.webView?.configuration.websiteDataStore.isPersistent == false }
 
@@ -127,6 +129,21 @@ final class PlaygroundRecorder: ObservableObject {
         saveTask?.cancel()
         commitSession()
         store.flush()
+    }
+
+    // MARK: Import
+
+    /// Adds an imported draft (new id) and makes it the active one.
+    func importDraft(_ d: RecipeDraft) {
+        drafts.insert(d, at: 0)
+        store.save(d)
+        setActiveDraft(d.id)
+    }
+
+    /// Adds an imported recording (new id).
+    func importSession(_ s: RecordingSession) {
+        sessions.insert(s, at: 0)
+        store.save(s)
     }
 
     // MARK: Network events

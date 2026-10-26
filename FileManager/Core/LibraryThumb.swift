@@ -61,7 +61,7 @@ struct LibraryTile: View {
         }
         .overlay {
             ZStack {
-                entry.tileFill
+                Rectangle().fill(entry.tileGradient)
                 if let thumb {
                     Image(uiImage: thumb).resizable().scaledToFill()
                     if entry.kind == .video {
@@ -79,6 +79,10 @@ struct LibraryTile: View {
             }
         }
         .clipShape(shape)
+        .overlay {
+            // outline only on icon tiles; real artwork / thumbnails stay clean
+            if thumb == nil { shape.stroke(entry.tint.opacity(0.22), lineWidth: 1) }
+        }
         .task(id: entry.url) {
             if entry.kind == .image {
                 thumb = await LibraryThumb.load(entry.url, maxPixel: 360)

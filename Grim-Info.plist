@@ -5,6 +5,7 @@
 <key>BGTaskSchedulerPermittedIdentifiers</key>
 <array>
 <string>com.RS.Grrim.refreshLoadouts</string>
+<string>com.RS.Grrim.rssrefresh</string>
 </array>
 <key>CFBundleDevelopmentRegion</key>
 <string>$(DEVELOPMENT_LANGUAGE)</string>
@@ -63,6 +64,10 @@
 <string>_rsdrop._tcp</string>
 <string>_rsdrop._udp</string>
 </array>
+<key>NSCalendarsFullAccessUsageDescription</key>
+<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
+<key>NSCalendarsUsageDescription</key>
+<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
 <key>NSFaceIDUsageDescription</key>
 <string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
 <key>NSLocalNetworkUsageDescription</key>

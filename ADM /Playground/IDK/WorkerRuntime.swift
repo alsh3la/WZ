@@ -388,11 +388,25 @@ function listNodes(list, doc) {
   throw new RecipeError(`Unsupported: a list of kind "${list.kind}"`);
 }
 
+// Keep-rules: every listed field must match its regex (inline (?i) flags allowed).
+function passesOnly(only, item) {
+  if (!only) return true;
+  for (const [field, pattern] of Object.entries(only)) {
+    let source = String(pattern), fl = "";
+    const inline = /^\(\?([ims]+)\)/.exec(source);
+    if (inline) { source = source.slice(inline[0].length); fl = inline[1]; }
+    let re;
+    try { re = new RegExp(source, fl); } catch { return false; }
+    if (!re.test(String(item[field] ?? ""))) return false;
+  }
+  return true;
+}
+
 function extractItems(rule, doc) {
   const warnings = [];
   const nodes = listNodes(rule.list, doc);
   if (!nodes.length) warnings.push(`list "${rule.list.path}" matched nothing`);
-  let items = [], dropped = 0;
+  let items = [], dropped = 0, filtered = 0;
   for (const node of nodes) {
     const item = {};
     let valid = true;
@@ -401,9 +415,11 @@ function extractItems(rule, doc) {
       if (v !== null && v !== "") item[field.name] = v;
       else if (field.required) { valid = false; break; }
     }
-    if (valid) items.push(item); else dropped++;
+    if (valid) { if (passesOnly(rule.only, item)) items.push(item); else filtered++; } else dropped++;
   }
   if (dropped) warnings.push(`${dropped} item(s) dropped (required field missing)`);
+  if (filtered) warnings.push(`${filtered} item(s) filtered out by the keep-rules`);
+  if (rule.reverse === true) items.reverse();
   if (rule.unique) {
     const seen = new Set();
     items = items.filter((it) => { const v = it[rule.unique]; if (!v) return true; if (seen.has(v)) return false; seen.add(v); return true; });
@@ -634,14 +650,14 @@ async function runRole(role, inputs, ctx, env) {
 // as URLs: an empty string ("") makes the WHOLE meta fail -> "No metadata found". Never emit empty URL fields.
 const isHttpUrl = (u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } };
 
-function catalogItems(r) {
+function catalogItems(r, nuvio = false) {
   const seen = new Set();
   const metas = [];
   for (const d of r.items) {
     const raw = d.id || d.url;
     if (!d.name || !raw || seen.has(raw)) continue;
     seen.add(raw);
-    metas.push(clean({ id: toId(raw), type: TYPE, name: d.name, poster: d.poster, releaseInfo: d.year }));
+    metas.push(clean({ id: toId(raw), type: TYPE, name: d.name, poster: d.poster, releaseInfo: d.year, ...(nuvio ? { title: d.name } : {}) }));
   }
   return metas;
 }
@@ -799,7 +815,10 @@ export default {
       // /catalog/<type>/<id>[/skip=20&search=foo].json
       let m = pathname.match(/^\/catalog\/([^/]+)\/([^/]+?)(?:\/([^/]+))?\.json$/);
       if (m && m[1] === TYPE && m[2] === CATALOG_ID) {
-        const extra = Object.fromEntries(new URLSearchParams(decodeURIComponent(m[3] || "")));
+        let rawExtra = m[3] || "";
+        try { rawExtra = decodeURIComponent(rawExtra); } catch {}
+        const extra = Object.fromEntries(new URLSearchParams(rawExtra));
+        for (const k of ["skip", "search", "genre"]) if (extra[k] == null && params.has(k)) extra[k] = params.get(k);
         const skip = parseInt(extra.skip, 10) || 0;
         const inputs = { skip: String(skip), page: String(Math.floor(skip / PAGE_SIZE) + 1) };
         if (extra.genre) inputs.genre = extra.genre;
@@ -807,7 +826,7 @@ export default {
         if (extra.search && HAS.search) { role = "search"; inputs.query = extra.search; }
         else if (!HAS.catalog) return json({ metas: [] });
         const r = await runRole(role, inputs, ctx, env);
-        return json(withDebug({ metas: catalogItems(r) }, r));
+        return json(withDebug({ metas: catalogItems(r, nuvio) }, r));
       }
 
       // /health : one real run of every role with per-step status, latency and errors (503 when anything is empty/failing).

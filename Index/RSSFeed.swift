@@ -75,6 +75,7 @@ final class RSSFeedEngine: ObservableObject {
     private let perRefreshCap = 20
     private let seedCount = 5
 
+    private var refreshTask: Task<Int, Never>?
     private var seenList: [String] = []
     private var seenSet: Set<String> = []
 
@@ -120,6 +121,10 @@ final class RSSFeedEngine: ObservableObject {
         saveSeen()
         let items = parsed.articles.prefix(seedCount).map { makeItem($0, feed: feed) }
         InboxStore.shared.addRSSItems(Array(items))
+
+        // The notification toggle defaults to on, so ask for permission the first time a
+        // feed exists (no-op if already answered) instead of only when the toggle is flipped.
+        if RSSNotifier.isEnabled { await RSSNotifier.requestAuthorizationIfNeeded() }
     }
 
     // MARK: Drive sync support
@@ -208,9 +213,23 @@ final class RSSFeedEngine: ObservableObject {
 
     /// Fetches every feed in parallel and adds unseen articles to the Inbox.
     /// Returns the number of new items.
+    ///
+    /// If a refresh is already running, this waits for it and returns its result instead of
+    /// returning 0 (a background task used to report success without doing any work).
     @discardableResult
     func refreshAll() async -> Int {
-        guard !isRefreshing, !feeds.isEmpty else { return 0 }
+        if let running = refreshTask { return await running.value }
+        guard !feeds.isEmpty else { return 0 }
+        let task = Task { [self] () -> Int in
+            let count = await performRefresh()
+            refreshTask = nil
+            return count
+        }
+        refreshTask = task
+        return await task.value
+    }
+
+    private func performRefresh() async -> Int {
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -235,12 +254,14 @@ final class RSSFeedEngine: ObservableObject {
             let fresh = parsed.articles.filter { !seenSet.contains(key(feed, $0)) }
             for a in fresh { markSeen(key(feed, a)) }
             let current = feeds.first(where: { $0.id == feed.id }) ?? feed   // may have been renamed mid-refresh
-            batch += fresh.prefix(perRefreshCap).map { makeItem($0, feed: current) }
+            let newest = fresh.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+            batch += newest.prefix(perRefreshCap).map { makeItem($0, feed: current) }
         }
 
         saveSeen()
         saveFeeds()
         InboxStore.shared.addRSSItems(batch)
+        await RSSNotifier.notify(batch)
 
         let now = Date()
         lastRefresh = now
@@ -752,6 +773,7 @@ struct RSSFeedsSheet: View {
     @State private var isAdding = false
     @State private var errorText: String?
     @State private var resultText: String?
+    @AppStorage(RSSNotifier.enabledKey) private var notifyEnabled = true
     @State private var showFeedFry = false
     @State private var feedToDelete: RSSFeed?
     @State private var feedToRename: RSSFeed?
@@ -1032,6 +1054,16 @@ struct RSSFeedsSheet: View {
             }
             .disabled(engine.isRefreshing || engine.feeds.isEmpty)
             .opacity(engine.feeds.isEmpty ? 0.5 : 1)
+
+            Toggle(isOn: $notifyEnabled) {
+                Text("Notify about new articles")
+                    .font(.system(size: 13))
+                    .foregroundColor(.gray)
+            }
+            .padding(.top, 4)
+            .onChange(of: notifyEnabled) { _, on in
+                if on { Task { await RSSNotifier.requestAuthorizationIfNeeded() } }
+            }
 
             Text(statusLine)
                 .font(.system(size: 11))
