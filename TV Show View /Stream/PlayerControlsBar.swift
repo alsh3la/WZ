@@ -8,6 +8,8 @@
 
 //  PlayerControlsBar.swift
 //  Bottom player bar: scrubber, elapsed / remaining time, Next Episode.
+//  The scrubber draws the skip segments (recap / intro / credits / preview)
+//  reported by the online databases as coloured stretches of the track.
 //
 
 import SwiftUI
@@ -16,6 +18,8 @@ import UIKit
 struct PlayerControlsBar: View {
     let position: TimeInterval
     let duration: TimeInterval
+    /// Skip segments for this episode, in time order (empty: none known).
+    var marks: [TimelineMark] = []
     let nextTitle: String?
     let onSeek: (TimeInterval) -> Void
     let onNext: () -> Void
@@ -61,6 +65,7 @@ struct PlayerControlsBar: View {
     // MARK: Scrubber (themed progress bar)
 
     /// Played part uses the Accent Theme gradient, the thumb carries the accent ring + glow.
+    /// Segment markers sit on top of the played part as thin coloured stretches.
     private var scrubber: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
@@ -76,6 +81,15 @@ struct PlayerControlsBar: View {
                 Capsule()
                     .fill(LinearGradient(colors: theme.gradient, startPoint: .leading, endPoint: .trailing))
                     .frame(width: width * fraction, height: trackHeight)
+                // Skip segments (recap / intro / credits / preview) from SkipDB / IntroDB / TheIntroDB.
+                ForEach(marks) { mark in
+                    let start = min(max(mark.start / span, 0), 1)
+                    let end = min(max(mark.end / span, 0), 1)
+                    Capsule()
+                        .fill(Self.markColor(mark.kind))
+                        .frame(width: max(width * (end - start), 3), height: trackHeight + 1)
+                        .offset(x: width * start)
+                }
                 Circle()
                     .fill(Color.white)
                     .overlay(Circle().stroke(theme.accent, lineWidth: 3))
@@ -101,6 +115,16 @@ struct PlayerControlsBar: View {
             .animation(.easeOut(duration: 0.12), value: scrubbing)
         }
         .frame(height: 28)
+    }
+
+    /// Segment colours: recap amber, intro teal, credits violet, preview rose.
+    static func markColor(_ kind: SegmentKind) -> Color {
+        switch kind {
+        case .recap:   return Color(hex: 0xFFB74D)
+        case .intro:   return Color(hex: 0x46D6B4)
+        case .credits: return Color(hex: 0x8E7CFF)
+        case .preview: return Color(hex: 0xFF8A80)
+        }
     }
 
     static func format(_ seconds: TimeInterval) -> String {

@@ -9,6 +9,8 @@
 //  StreamPlayerView.swift
 //  Full-screen player: tap to show/hide controls, double-tap sides to skip 10s,
 //  server picker, status and retry. Driven entirely by PlaybackEngine.
+//  Skip Intro button (SkipDB / IntroDB / TheIntroDB), Up Next card over the
+//  credits, and scrubber markers for recap / intro / credits / preview.
 //  Styled with the Accent Theme (AccentTheme.swift) and AppHeaderTheme.
 //
 
@@ -41,12 +43,18 @@ struct StreamPlayerView: View {
     @State private var introDrag: CGFloat = 0     // live horizontal drag of the button
     @State private var introPressed = false
     @State private var introArmed = false         // drag passed the dismiss threshold
+    // Up Next card (shown over the outro; its data comes from TheIntroDB credits).
+    @State private var upNextDismissedFor: String?   // episode id whose card was dismissed
+    @State private var upNextDrag: CGFloat = 0
+    @State private var upNextPressed = false
 
     private enum AdjustKind { case brightness, volume }
     private struct LevelHUD: Equatable { let kind: AdjustKind; let value: Float }
 
     /// Seconds jumped by a double-tap on the left / right half.
     private static let skipStep: TimeInterval = 10
+    /// With no credits data, the Up Next card appears over the last seconds of the episode.
+    private static let upNextFallbackTail: TimeInterval = 30
 
     private var engine: PlaybackEngine { hub.engine }
     private var theme: AccentTheme { themeManager.current }
@@ -74,6 +82,7 @@ struct StreamPlayerView: View {
             subtitleOverlay
             if showControls { controls.transition(.opacity) }
             introSkipOverlay
+            upNextOverlay
             seekFeedback
             boostBadge
             levelOverlay
@@ -85,6 +94,7 @@ struct StreamPlayerView: View {
         .animation(.easeInOut(duration: 0.5), value: showBackdrop)   // fades out when playback starts
         .animation(.easeInOut(duration: 0.22), value: showOptions)
         .animation(.spring(response: 0.42, dampingFraction: 0.82), value: showIntroSkip)
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: showUpNext)
         .animation(.easeInOut(duration: 0.15), value: flashForward)
         .animation(.easeInOut(duration: 0.15), value: boosting)
         .animation(.easeOut(duration: 0.12), value: levelHUD)
@@ -339,8 +349,9 @@ struct StreamPlayerView: View {
         let detail: String
     }
 
-    /// Series episodes only, once per episode. With online timestamps (SkipDB, else IntroDB) the button shows exactly
-    /// during the intro; if neither has one (lookup finished empty, off, or no IMDb id) the manual window + skip length apply.
+    /// Series episodes only, once per episode. With online timestamps (SkipDB, else IntroDB / TheIntroDB)
+    /// the button shows exactly during the intro; if none of them has one (lookup finished empty, off, or
+    /// no IMDb id) the manual window + skip length apply.
     private var introPlan: IntroPlan? {
         guard introEnabled, !showOptions, !hudSuppressed, !boosting, failureMessage == nil, !isBusy,
               engine.state == .playing, let ep = engine.episode, ep.id != ep.mediaID,
@@ -496,6 +507,165 @@ struct StreamPlayerView: View {
         }
     }
 
+    // MARK: Up Next card (credits / outro)
+
+    private struct UpNextPlan {
+        let next: Episode
+        let remaining: CGFloat   // 1 → 0 countdown line across the outro window
+    }
+
+    /// Netflix-style card over the outro. With credits timestamps (TheIntroDB) it shows exactly during
+    /// the credits; with none, it appears over the last `upNextFallbackTail` seconds once the lookup is done.
+    private var upNextPlan: UpNextPlan? {
+        guard !showOptions, !hudSuppressed, !boosting, failureMessage == nil, !isBusy,
+              engine.state == .playing, engine.autoPlayNext,
+              let ep = engine.episode, ep.id != ep.mediaID,
+              let next = engine.nextEpisode, upNextDismissedFor != ep.id else { return nil }
+        let pos = engine.position
+        if let credits = engine.skipMarks.credits, pos >= credits.start - 2, pos < credits.end {
+            let left = CGFloat(min(max((credits.end - pos) / max(credits.end - credits.start, 1), 0), 1))
+            return UpNextPlan(next: next, remaining: left)
+        }
+        guard engine.skipLookupDone, engine.duration > Self.upNextFallbackTail + 15 else { return nil }
+        let tailStart = engine.duration - Self.upNextFallbackTail
+        guard pos >= tailStart, pos < engine.duration - 2 else { return nil }
+        return UpNextPlan(next: next, remaining: CGFloat(min(max((engine.duration - pos) / Self.upNextFallbackTail, 0), 1)))
+    }
+
+    private var showUpNext: Bool { upNextPlan != nil }
+
+    @ViewBuilder private var upNextOverlay: some View {
+        if let plan = upNextPlan, let ep = engine.episode {
+            // Swipe right to dismiss for this episode; the card follows the finger and fades.
+            let pull = upNextDrag > 0 ? upNextDrag : upNextDrag * 0.15
+            let fade = 1 - min(max(upNextDrag, 0) / 180, 1) * 0.85
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    upNextCard(plan)
+                        .scaleEffect(upNextPressed && abs(upNextDrag) < 10 ? 0.96 : 1)
+                        .offset(x: pull)
+                        .opacity(fade)
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .gesture(upNextGesture(for: ep, plan: plan))
+                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: upNextPressed)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Up next: season \(plan.next.season) episode \(plan.next.number)")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { playUpNext(plan) }
+                        .accessibilityAction(named: "Hide") { dismissUpNext(ep) }
+                }
+            }
+            // Above the Skip Intro slot / the controls bar; never overlaps them.
+            .padding(.trailing, 28)
+            .padding(.bottom, showControls ? 190 : 110)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func upNextCard(_ plan: UpNextPlan) -> some View {
+        let next = plan.next
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("UP NEXT")
+                    .font(.system(size: 10, weight: .heavy))
+                    .tracking(1.5)
+                    .foregroundColor(theme.soft)
+                Spacer(minLength: 0)
+                Button { dismissUpNext(engine.episode!) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white.opacity(0.7))
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+            }
+            Text("S\(next.season) · E\(next.number) · \(next.title)")
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+                .lineLimit(2)
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill").font(.system(size: 10, weight: .bold))
+                    Text("Play Now")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                }
+                .foregroundColor(.black)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(theme.accent))
+                Text("swipe to dismiss")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+        }
+        .padding(12)
+        .frame(width: 250)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.45)))
+        )
+        .overlay(alignment: .bottom) {
+            // Thin countdown across the outro window.
+            GeometryReader { geo in
+                Capsule()
+                    .fill(theme.soft.opacity(0.9))
+                    .frame(width: geo.size.width * plan.remaining, height: 2.5)
+                    .animation(.linear(duration: 0.25), value: plan.remaining)
+            }
+            .frame(height: 2.5)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 4)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(LinearGradient(colors: [theme.accent.opacity(0.7), .white.opacity(0.12)],
+                                       startPoint: .leading, endPoint: .trailing), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
+    }
+
+    private func upNextGesture(for ep: Episode, plan: UpNextPlan) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { v in
+                upNextPressed = true
+                guard abs(v.translation.width) > 6 || upNextDrag != 0 else { return }
+                upNextDrag = v.translation.width
+            }
+            .onEnded { v in
+                upNextPressed = false
+                let dx = v.translation.width
+                let isTap = abs(dx) < 10 && abs(v.translation.height) < 10
+                if isTap {
+                    playUpNext(plan)
+                } else if dx > 70 || v.predictedEndTranslation.width > 180 {
+                    dismissUpNext(ep)
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { upNextDrag = 0 }
+                }
+            }
+    }
+
+    private func playUpNext(_ plan: UpNextPlan) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        upNextDismissedFor = plan.next.id   // don't re-show it while the next episode loads
+        engine.playNext()
+    }
+
+    private func dismissUpNext(_ ep: Episode) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.easeOut(duration: 0.22)) { upNextDrag = 300 }
+        upNextDismissedFor = ep.id   // dismissed for the rest of this episode
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            upNextDrag = 0
+            upNextPressed = false
+        }
+    }
+
     // MARK: Subtitles
 
     private var subtitleOverlay: some View {
@@ -531,6 +701,7 @@ struct StreamPlayerView: View {
                 PlayerControlsBar(
                     position: engine.position,
                     duration: engine.duration,
+                    marks: engine.skipMarks.timeline,
                     nextTitle: engine.nextEpisode.map { "E\($0.number)" },
                     onSeek: { engine.seek(to: $0) },
                     onNext: { engine.playNext() },

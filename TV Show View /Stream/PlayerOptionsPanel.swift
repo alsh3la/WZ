@@ -592,7 +592,7 @@ struct PlayerOptionsPanel: View {
             }
             .opacity(introEnabled ? 1 : 0.5)
         }
-        note("With online timestamps, the button appears exactly during the intro and jumps to its end. Without it, the button appears during the window above and jumps forward by the skip length. Series episodes only, once per episode.")
+        note("With online timestamps, the button appears exactly during the intro and jumps to its end. Without it, the button appears during the window above and jumps forward by the skip length. The same lookup also marks recap, credits and preview on the scrubber and raises the Up Next card over the credits. Series episodes only, once per episode.")
         if introSeconds != IntroSkip.defaultSeconds || introWindow != IntroSkip.defaultWindow {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -608,14 +608,18 @@ struct PlayerOptionsPanel: View {
         }
     }
 
-    /// What the online lookup (SkipDB, then IntroDB) found for the episode that is playing.
+    /// What the online lookup (SkipDB, IntroDB, TheIntroDB) found for the episode that is playing.
     private var skipDBStatus: String {
         guard introUseDB else { return "Off. Manual skip only." }
-        if let seg = engine.introSegment {
-            return "\(seg.source): \(PlayerControlsBar.format(seg.start)) – \(PlayerControlsBar.format(seg.end)) (\(seg.match))"
+        let marks = engine.skipMarks
+        if let seg = marks.intro {
+            var text = "\(seg.source): \(PlayerControlsBar.format(seg.start)) – \(PlayerControlsBar.format(seg.end)) (\(seg.match))"
+            let extras = SegmentKind.allCases.filter { $0 != .intro && marks[$0] != nil }.map(\.rawValue)
+            if !extras.isEmpty { text += " · TheIntroDB: " + extras.joined(separator: ", ") }
+            return text
         }
         if engine.skipLookupDone { return "None for this episode. Using manual skip." }
-        return "SkipDB, then IntroDB, looked up by IMDb id."
+        return "SkipDB, IntroDB, then TheIntroDB, looked up by IMDb id."
     }
 
     private func introStepper(title: String, value: String,

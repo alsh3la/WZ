@@ -64,8 +64,13 @@ public final class PlaybackEngine {
     /// PlayerSurface reads this so it doesn't re-attach the drawable behind our back.
     public private(set) var videoSuspended = false
 
-    /// SkipDB intro for the current episode (nil: none / not found yet / lookup off).
-    public private(set) var introSegment: SkipSegment?
+    /// Every timeline segment found for the current episode, merged from the three sources
+    /// (SkipDB wins the intro, IntroDB and TheIntroDB back it up; TheIntroDB also supplies
+    /// recap / credits / preview). Drives the Skip Intro button, the scrubber markers and
+    /// the Up Next card. Empty: none / not found yet / lookup off.
+    public private(set) var skipMarks = SkipMarks.empty
+    /// The intro of the current episode (nil: none / not found yet / lookup off). Backed by `skipMarks`.
+    public var introSegment: SkipSegment? { skipMarks.intro }
     /// True once the SkipDB lookup has finished (or was skipped). The manual Skip Intro waits for this.
     public private(set) var skipLookupDone = false
     /// Show title, used only to find the IMDb id through TVMaze when the add-on's id isn't one.
@@ -313,13 +318,13 @@ public final class PlaybackEngine {
         switchSource(candidate, remember: false)
     }
 
-    // MARK: Online intro lookup (SkipDB, then IntroDB)
+    // MARK: Online segment lookup (SkipDB, IntroDB, TheIntroDB)
 
     private func resetSkipLookup() {
         skipTask?.cancel()
         skipTask = nil
         skipLookupFor = nil
-        introSegment = nil
+        skipMarks = .empty
         skipLookupDone = false
     }
 
@@ -341,13 +346,17 @@ public final class PlaybackEngine {
         }
         let id = ep.id, season = ep.season, number = ep.number, length = duration
         skipTask = Task { [weak self] in
-            // Both are asked at once; SkipDB (matched to this stream's length) wins, IntroDB is the backup.
+            // All three are asked at once. SkipDB (matched to this stream's length) wins the intro,
+            // IntroDB is the second backup, TheIntroDB the third — and TheIntroDB also returns the
+            // recap / credits / preview the scrubber markers and the Up Next card use.
             async let primary = SkipDBClient.shared.intro(imdbID: imdb, season: season, episode: number, duration: length)
             async let backup = IntroDBClient.shared.intro(imdbID: imdb, season: season, episode: number)
-            let found: SkipSegment?
-            if let p = await primary { found = p } else { found = await backup }
+            async let extra = TheIntroDBClient.shared.marks(imdbID: imdb, season: season, episode: number, duration: length)
+            var merged = await extra
+            if let p = await primary { merged.intro = p }
+            else if let b = await backup { merged.intro = b }
             guard let self, !Task.isCancelled, self.episode?.id == id else { return }
-            self.introSegment = found
+            self.skipMarks = merged
             self.skipLookupDone = true
         }
     }
