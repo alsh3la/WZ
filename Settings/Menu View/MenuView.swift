@@ -27,6 +27,8 @@ enum MenuRoute: String, Hashable {
     case videoManager
     case subDLTester
     case github
+    case countdowns
+    case gemini
     case settings
 }
 
@@ -147,6 +149,8 @@ struct MenuView: View {
     @FocusState private var searchFocused: Bool
 
     private let toolRows: [MenuToolRow] = [
+        .init(id: .gemini, icon: "sparkles", title: "Gemini",
+              subtitle: "AI assistant with your documents", accent: \.blue),
         .init(id: .lyricsCorrector, icon: "waveform", title: "Lyrics Timestamp Corrector",
               subtitle: "Upload & correct synced lyrics", accent: \.purple),
         .init(id: .tineyeSearch, icon: "arrow.2.squarepath", title: "Reverse Search",
@@ -163,6 +167,8 @@ struct MenuView: View {
               subtitle: "Search & download via SubDL", accent: \.teal),
         .init(id: .github, icon: "arrow.up.to.line", title: "RS GitHub",
               subtitle: "Releases, clones & update Gist", accent: \.purple),
+        .init(id: .countdowns, icon: "timer", title: "Countdowns",
+              subtitle: "Live timers & calendar import", accent: \.pink),
     ]
 
     private let generalRows: [MenuToolRow] = [
@@ -798,6 +804,20 @@ struct MenuView: View {
                 .safeAreaInset(edge: .bottom) {
                     Color.clear.frame(height: bottomInset)
                 }
+
+        case .countdowns:
+            // CountdownView owns its NavigationView (title, back chevron, menu), so
+            // hide this stack's bar to avoid a double bar. Its chevron calls
+            // dismiss(), which pops this route.
+            CountdownView()
+                .toolbar(.hidden, for: .navigationBar)
+                .enableSwipeBack()
+
+        case .gemini:
+            // GeminiChatLauncher covers the screen with the chat (own keyboard handling,
+            // no floating tab bar over the composer) and pops itself when closed.
+            GeminiChatLauncher()
+                .toolbar(.hidden, for: .navigationBar)
 
         case .settings:
             // Native nav bar so the standard back button/title are visible.

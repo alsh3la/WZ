@@ -18,6 +18,7 @@ struct DiscoverView: View {
     @Binding var showAddons: Bool
     @State private var discover = DiscoverModel()
     @State private var search = SearchModel()
+    @State private var showAPIs = false
 
     var body: some View {
         ZStack {
@@ -41,6 +42,7 @@ struct DiscoverView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: hub.catalogVersion) { await discover.load(force: hub.catalogVersion > 0) }
+        .sheet(isPresented: $showAPIs) { OMDBKeySheet() }
     }
 
     private var header: some View {
@@ -66,6 +68,13 @@ struct DiscoverView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add-ons")
+
+                // Same sheet PosterView.swift uses for its API key setup (OMDB, TMDB, TVMaze).
+                Button { showAPIs = true } label: {
+                    headerIcon("key.fill", tinted: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("API Keys")
             }
         }
         .padding(.horizontal, 16)

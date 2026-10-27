@@ -16,6 +16,8 @@ struct EpisodeRow: View {
     @Environment(StreamingHub.self) private var hub
     /// Episode stills come from TMDB (when a key is saved); the add-on's thumbnail is the fallback.
     @ObservedObject private var tmdb = TMDBStore.shared
+    /// Release date and rating come from TVMaze (when it is switched on and the show matches).
+    @ObservedObject private var tvmaze = TVMazeStore.shared
     let episode: Episode
     /// Select mode: shows a checkbox; the caller's action toggles the selection instead of playing.
     var selectionMode = false
@@ -45,6 +47,7 @@ struct EpisodeRow: View {
                         .foregroundColor(watched ? BS.secondary : .white)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                    tvmazeMeta
                     if let overview = episode.overview, !overview.isEmpty {
                         Text(overview)
                             .font(.system(size: 12))
@@ -69,14 +72,50 @@ struct EpisodeRow: View {
             await tmdb.loadSeason(showKey: episode.mediaID, title: showTitle,
                                   imdbID: imdbID, season: episode.season)
         }
+        .task(id: "\(tvmaze.generation)|\(tvQuery.cacheKey)") {   // cacheKey carries the IMDb ID, so a new pin reloads
+            guard tvmaze.isEnabled, episode.id != episode.mediaID else { return }   // series episodes only
+            await tvmaze.load(tvQuery)
+        }
     }
 
     private var imdbID: String? { OMDBStore.parseIMDbID(episode.mediaID) }
 
-    /// TMDB still when it has loaded, else whatever the add-on gave.
+    private var tvQuery: TVMazeQuery { tvmaze.query(showKey: episode.mediaID, title: showTitle) }
+
+    /// "24 Jun 2013 · ★ 8.7". Unaired episodes show "Airs …" in orange.
+    @ViewBuilder private var tvmazeMeta: some View {
+        if episode.id != episode.mediaID,
+           let info = tvmaze.episode(for: tvQuery, season: episode.season, number: episode.number),
+           info.releaseText != nil || info.ratingValue != nil {
+            HStack(spacing: 8) {
+                if let date = info.releaseText {
+                    Text(info.hasAired ? date : "Airs \(date)")
+                        .foregroundColor(info.hasAired ? BS.tertiary : .orange)
+                }
+                if let rating = info.ratingValue {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill").font(.system(size: 9)).foregroundColor(.yellow)
+                        Text(String(format: "%.1f", rating)).foregroundColor(BS.secondary)
+                    }
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+        }
+    }
+
+    /// TVMaze episode still (nil for movies, specials, no match, or TVMaze switched off).
+    private var tvmazeStill: URL? {
+        guard episode.id != episode.mediaID,
+              let info = tvmaze.episode(for: tvQuery, season: episode.season, number: episode.number) else { return nil }
+        return info.image?.originalURL ?? info.image?.mediumURL
+    }
+
+    /// TMDB still first; if TMDB has none (not loaded yet, no match, no still), the TVMaze still;
+    /// if that is missing too, whatever the add-on gave (usually the backdrop).
     private var thumbURL: URL? {
         tmdb.stillURL(showKey: episode.mediaID, imdbID: imdbID, season: episode.season, episode: episode.number)
-            .flatMap { URL(string: $0) } ?? episode.thumbnail
+            .flatMap { URL(string: $0) } ?? tvmazeStill ?? episode.thumbnail
     }
 
     private func thumbnail(ratio: Double) -> some View {

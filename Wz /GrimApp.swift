@@ -40,6 +40,7 @@ struct Wz: App {
     var body: some Scene {
         WindowGroup {
             MainAppView()
+                .streamSyncApprovalAlert()   // asks before merging another device's stream data
                 .task {
                     ExtensionBridge.shared.activate()   // starts the extension receiver if it's turned on
                     await DriveSyncEngine.shared.autoSyncIfDue()

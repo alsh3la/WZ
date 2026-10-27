@@ -15,6 +15,19 @@
 import SwiftUI
 import UIKit
 
+/// Skip Intro settings, shared by the player overlay and the Intro tab (UserDefaults via @AppStorage).
+enum IntroSkip {
+    static let enabledKey = "qrmzi.player.introSkip.enabled"
+    static let secondsKey = "qrmzi.player.introSkip.seconds"
+    static let windowKey = "qrmzi.player.introSkip.window"
+    static let dbKey = "qrmzi.player.introSkip.skipdb"
+    static let defaultSeconds = 85
+    static let defaultWindow = 300
+    static let secondsRange = 5...300
+    static let windowRange = 30...1800
+    static let presets = [30, 60, 85, 90, 120]
+}
+
 struct PlayerOptionsPanel: View {
     @Environment(StreamingHub.self) private var hub
     let onClose: () -> Void
@@ -29,8 +42,14 @@ struct PlayerOptionsPanel: View {
     @State private var hasPlugins = false
     @State private var subtitleQuery = ""
     @State private var dragOffset: CGFloat = 0
+    @State private var customURL = ""
+    @State private var customURLError: String?
+    @AppStorage(IntroSkip.enabledKey) private var introEnabled = true
+    @AppStorage(IntroSkip.secondsKey) private var introSeconds = IntroSkip.defaultSeconds
+    @AppStorage(IntroSkip.windowKey) private var introWindow = IntroSkip.defaultWindow
+    @AppStorage(IntroSkip.dbKey) private var introUseDB = true
 
-    enum Tab { case sources, audio, subtitles, episodes }
+    enum Tab { case sources, audio, subtitles, episodes, intro }
 
     enum QualityFilter: String, CaseIterable, Identifiable {
         case all = "All", uhd = "4K", fhd = "1080p", hd = "720p", other = "Other"
@@ -62,8 +81,8 @@ struct PlayerOptionsPanel: View {
                     .onTapGesture(perform: onClose)
 
                 card
-                    .frame(maxWidth: 460)
-                    .frame(height: min(geo.size.height * 0.72, 480))
+                    .frame(maxWidth: 680)
+                    .frame(height: min(geo.size.height * 0.92, 760))
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
                     .offset(y: dragOffset)
@@ -124,6 +143,7 @@ struct PlayerOptionsPanel: View {
                     ChipButton(title: chipTitle("Sources", engine.sources.count), isSelected: tab == .sources) { tab = .sources }
                     ChipButton(title: chipTitle("Audio", engine.audioTracks.count), isSelected: tab == .audio) { tab = .audio }
                     ChipButton(title: chipTitle("Subtitles", engine.subtitleTracks.count), isSelected: tab == .subtitles) { tab = .subtitles }
+                    ChipButton(title: "Intro", isSelected: tab == .intro) { tab = .intro }
                 }
             }
 
@@ -134,6 +154,7 @@ struct PlayerOptionsPanel: View {
                     case .audio: audioTab
                     case .subtitles: subtitlesTab
                     case .episodes: episodesTab
+                    case .intro: introTab
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,6 +232,7 @@ struct PlayerOptionsPanel: View {
     }
 
     @ViewBuilder private var sourcesTab: some View {
+        loadURLCard
         reconnectButton
         if engine.sources.isEmpty && !hasPlugins {
             note(engine.state == .resolving ? "Finding streams…" : "No sources for this title.")
@@ -263,6 +285,79 @@ struct PlayerOptionsPanel: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    // MARK: Load from URL
+
+    /// Plays any direct video link (mp4 / mkv / m3u8) in place of the current stream, from the current position.
+    private var loadURLCard: some View {
+        let empty = customURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            caption("Load from URL")
+            HStack(spacing: 8) {
+                Image(systemName: "link").foregroundColor(BS.tertiary)
+                TextField("", text: $customURL, prompt: Text("https://…/video.mp4 or .m3u8").foregroundColor(BS.tertiary))
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundColor(.white)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit(loadCustomURL)
+                    .onChange(of: customURL) { _, _ in customURLError = nil }
+                if empty {
+                    Button {
+                        if let clip = UIPasteboard.general.string { customURL = clip }
+                    } label: {
+                        Image(systemName: "doc.on.clipboard").foregroundColor(BS.link)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Paste from clipboard")
+                } else {
+                    Button { customURL = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(BS.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button(action: loadCustomURL) {
+                    Text("Play")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(empty ? Color.white.opacity(0.35) : Color.white))
+                }
+                .buttonStyle(.plain)
+                .disabled(empty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(BS.cardFill)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+            if let customURLError {
+                Text(customURLError).font(.system(size: 12)).foregroundColor(BS.red).padding(.horizontal, 4)
+            } else {
+                note("Replaces the current stream and keeps your position. Subtitles stay as they are.")
+            }
+        }
+    }
+
+    private func loadCustomURL() {
+        var text = customURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if !text.contains("://") { text = "https://" + text }
+        let url = URL(string: text)
+            ?? text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap { URL(string: $0) }
+        guard let url, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else {
+            customURLError = "That isn't a valid http(s) link."
+            return
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        customURLError = nil
+        customURL = ""
+        engine.playCustomURL(url)
+        onClose()
     }
 
     // MARK: Reconnect
@@ -428,6 +523,118 @@ struct PlayerOptionsPanel: View {
         } else if engine.subtitleTracks.isEmpty {
             note("No subtitles available. Install a subtitle add-on in Add-ons.")
         }
+    }
+
+    // MARK: Intro tab
+
+    @ViewBuilder private var introTab: some View {
+        BSCard {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Skip Intro button")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text("Shows over the video at the start of each episode.")
+                            .font(.system(size: 12))
+                            .foregroundColor(BS.tertiary)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: $introEnabled).labelsHidden().tint(BS.toggleTint)
+                }
+                .padding(12)
+
+                BSDivider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Use online timestamps")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text(skipDBStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(BS.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: $introUseDB).labelsHidden().tint(BS.toggleTint)
+                }
+                .padding(12)
+
+                BSDivider()
+                caption("Manual skip (when there are no timestamps)")
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                introStepper(
+                    title: "Skip length",
+                    value: "\(introSeconds)s",
+                    minus: { introSeconds = max(introSeconds - 5, IntroSkip.secondsRange.lowerBound) },
+                    plus: { introSeconds = min(introSeconds + 5, IntroSkip.secondsRange.upperBound) }
+                )
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(IntroSkip.presets, id: \.self) { sec in
+                            ChipButton(title: "\(sec)s", isSelected: introSeconds == sec) {
+                                pick { introSeconds = sec }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .padding(.bottom, 12)
+
+                BSDivider()
+                introStepper(
+                    title: "Show during the first",
+                    value: PlayerControlsBar.format(Double(introWindow)),
+                    minus: { introWindow = max(introWindow - 30, IntroSkip.windowRange.lowerBound) },
+                    plus: { introWindow = min(introWindow + 30, IntroSkip.windowRange.upperBound) }
+                )
+            }
+            .opacity(introEnabled ? 1 : 0.5)
+        }
+        note("With online timestamps, the button appears exactly during the intro and jumps to its end. Without it, the button appears during the window above and jumps forward by the skip length. Series episodes only, once per episode.")
+        if introSeconds != IntroSkip.defaultSeconds || introWindow != IntroSkip.defaultWindow {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                introSeconds = IntroSkip.defaultSeconds
+                introWindow = IntroSkip.defaultWindow
+            } label: {
+                Text("Reset to defaults")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// What the online lookup (SkipDB, then IntroDB) found for the episode that is playing.
+    private var skipDBStatus: String {
+        guard introUseDB else { return "Off. Manual skip only." }
+        if let seg = engine.introSegment {
+            return "\(seg.source): \(PlayerControlsBar.format(seg.start)) – \(PlayerControlsBar.format(seg.end)) (\(seg.match))"
+        }
+        if engine.skipLookupDone { return "None for this episode. Using manual skip." }
+        return "SkipDB, then IntroDB, looked up by IMDb id."
+    }
+
+    private func introStepper(title: String, value: String,
+                              minus: @escaping () -> Void, plus: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            syncButton("−", action: minus)
+            Text(value)
+                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .foregroundColor(BS.link)
+                .frame(minWidth: 58)
+            syncButton("+", action: plus)
+        }
+        .padding(12)
+        .disabled(!introEnabled)
     }
 
     // MARK: Pieces

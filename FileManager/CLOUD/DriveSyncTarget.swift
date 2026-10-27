@@ -404,7 +404,7 @@ final class DriveSyncEngine: ObservableObject {
     private func run(_ t: DriveSyncTarget, upload: Bool) async {
         status[t] = upload ? "Uploading…" : "Downloading…"
         do {
-            if upload { try await push(t) } else { try await pull(t) }
+            if upload { try await push(t) } else { try await pull(t, force: true) }
             let time = Date().formatted(date: .omitted, time: .shortened)
             status[t] = (upload ? "Uploaded " : "Downloaded ") + time
             if !upload, let note = StreamDriveSync.takeNote(t) { status[t] = note + " · " + time }
@@ -427,7 +427,7 @@ final class DriveSyncEngine: ObservableObject {
         case .streamAddons:
             return try await StreamDriveSync.exportAddons()
         case .streamContinue:
-            return try StreamDriveSync.exportContinue()
+            throw DriveSyncError.notWired(t.title)   // per-device files: handled in push()
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -451,13 +451,23 @@ final class DriveSyncEngine: ObservableObject {
     }
 
     private func push(_ t: DriveSyncTarget) async throws {
-        let data = try await payload(t)
         let folder = try await targetFolder(t)
+        if t == .streamContinue {
+            try await StreamDriveSync.pushContinue(folder: folder)
+            return
+        }
+        let data = try await payload(t)
         try await GoogleDriveAPI.putFile(name: t.fileName, data: data, mime: t.mime, parent: folder)
     }
 
-    private func pull(_ t: DriveSyncTarget) async throws {
+    /// `force`: manual Download, re-asks about files you already skipped.
+    private func pull(_ t: DriveSyncTarget, force: Bool = false) async throws {
         let folder = try await targetFolder(t)
+        if t == .streamContinue {
+            // Other devices' files go to an approval alert (StreamSyncCoordinator).
+            try await StreamDriveSync.pullContinue(folder: folder, force: force)
+            return
+        }
         guard let data = try await GoogleDriveAPI.getFile(name: t.fileName, parent: folder) else {
             throw DriveSyncError.nothingOnDrive(t.title)
         }
@@ -467,7 +477,7 @@ final class DriveSyncEngine: ObservableObject {
         case .streamAddons:
             try await StreamDriveSync.mergeAddons(data)
         case .streamContinue:
-            try StreamDriveSync.mergeContinue(data)
+            break   // handled above
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:
@@ -618,6 +628,12 @@ struct DriveSyncView: View {
             Menu {
                 Button { run(t, upload: true) } label: { Label("Upload to Drive", systemImage: "arrow.up.circle") }
                 Button { run(t, upload: false) } label: { Label("Download from Drive", systemImage: "arrow.down.circle") }
+                if t == .streamContinue {
+                    Button {
+                        StreamDriveSync.resetPushState()
+                        run(t, upload: true)
+                    } label: { Label("Re-upload Everything", systemImage: "arrow.triangle.2.circlepath") }
+                }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 18))

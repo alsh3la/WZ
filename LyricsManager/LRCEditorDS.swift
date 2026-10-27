@@ -303,6 +303,14 @@ final class LRCEditorViewController: UIViewController {
     [1:00:50.00] And this line contains hours
     """
 
+    /// When set, the editor opens this file instead of the sample text, and `saveToSource()` writes back to it.
+    var fileURL: URL?
+
+    convenience init(fileURL: URL?) {
+        self.init(nibName: nil, bundle: nil)
+        self.fileURL = fileURL
+    }
+
     // MARK: UI
 
     private let scrollView = UIScrollView()
@@ -333,7 +341,12 @@ final class LRCEditorViewController: UIViewController {
         buildLayout()
         registerForKeyboardNotifications()
 
-        editorTextView.text = originalData
+        if let url = fileURL {
+            editorTextView.text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            title = url.lastPathComponent
+        } else {
+            editorTextView.text = originalData
+        }
         updateEditor()
     }
 
@@ -982,6 +995,20 @@ final class LRCEditorViewController: UIViewController {
         editorTextView.text = lines.joined(separator: "\n")
         updateEditor()
         showToast("Sorted by timestamp!")
+    }
+
+    /// Writes the editor text back to `fileURL` (no-op without one). Returns true on success.
+    @discardableResult
+    func saveToSource() -> Bool {
+        guard let url = fileURL else { return false }
+        do {
+            try (editorTextView.text ?? "").write(to: url, atomically: true, encoding: .utf8)
+            showToast("Saved \(url.lastPathComponent)")
+            return true
+        } catch {
+            showToast("Failed to save!")
+            return false
+        }
     }
 
     @objc private func copyText() {

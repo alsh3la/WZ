@@ -67,6 +67,17 @@ private struct TMDBBackdropSearch: Decodable {
     let results: [R]
 }
 
+private struct TMDBIDFind: Decodable {
+    struct R: Decodable { let id: Int }
+    let movie_results: [R]
+    let tv_results: [R]
+}
+
+private struct TMDBImagesResponse: Decodable {
+    struct I: Decodable { let file_path: String }
+    let backdrops: [I]
+}
+
 // MARK: - Synced IMDb pin
 
 /// A thumbnail IMDb ID pinned for a show (Thumbnails → From IMDb ID…). Keyed by the show's item id.
@@ -362,6 +373,69 @@ final class TMDBStore: ObservableObject {
         let r = try await get(TMDBBackdropSearch.self, path: isSeries ? "search/tv" : "search/movie",
                               query: [.init(name: "query", value: q)], apiKey: apiKey)
         return r.results.compactMap(\.backdrop_path).first(where: { !$0.isEmpty })
+    }
+
+    // MARK: Backdrop picker
+
+    struct BackdropHit: Identifiable, Hashable {
+        /// TMDB image path ("/abc.jpg").
+        let path: String
+        var id: String { path }
+        var thumbURL: URL? { URL(string: "https://image.tmdb.org/t/p/w300" + path) }
+        var fullURL: URL? { URL(string: "https://image.tmdb.org/t/p/w1280" + path) }
+    }
+
+    /// All TMDB backdrops of the best matching titles (IMDb id first when given, then title search).
+    func searchBackdrops(_ query: String, preferSeries: Bool, imdbID: String?) async -> (hits: [BackdropHit], error: String?) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        guard !q.isEmpty || imdbID != nil else { return ([], nil) }
+        let apiKey = self.apiKey
+        return await Task.detached(priority: .userInitiated) { () async -> (hits: [BackdropHit], error: String?) in
+            do {
+                var targets: [(kind: String, id: Int)] = []
+                func add(_ kind: String, _ id: Int) {
+                    if !targets.contains(where: { $0.kind == kind && $0.id == id }) { targets.append((kind, id)) }
+                }
+                if let imdbID,
+                   let r = try? await Self.get(TMDBIDFind.self, path: "find/\(imdbID)",
+                                               query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey) {
+                    let tv = r.tv_results.map { ("tv", $0.id) }
+                    let mv = r.movie_results.map { ("movie", $0.id) }
+                    for t in (preferSeries ? tv + mv : mv + tv) { add(t.0, t.1) }
+                }
+                if !q.isEmpty {
+                    async let m = Self.get(TMDBSearchResponse.self, path: "search/movie",
+                                           query: [.init(name: "query", value: q)], apiKey: apiKey)
+                    async let s = Self.get(TMDBSearchResponse.self, path: "search/tv",
+                                           query: [.init(name: "query", value: q)], apiKey: apiKey)
+                    let (mr, sr) = try await (m, s)
+                    let mv = mr.results.prefix(2).map { ("movie", $0.id) }
+                    let tv = sr.results.prefix(2).map { ("tv", $0.id) }
+                    for t in (preferSeries ? tv + mv : mv + tv) { add(t.0, t.1) }
+                }
+                let picked = Array(targets.prefix(4))
+                var lists = [[String]](repeating: [], count: picked.count)
+                await withTaskGroup(of: (Int, [String]).self) { group in
+                    for (i, t) in picked.enumerated() {
+                        group.addTask {
+                            let r = try? await Self.get(TMDBImagesResponse.self, path: "\(t.kind)/\(t.id)/images",
+                                                        query: [.init(name: "include_image_language", value: "en,null")],
+                                                        apiKey: apiKey)
+                            return (i, (r?.backdrops ?? []).map(\.file_path))
+                        }
+                    }
+                    for await (i, list) in group { lists[i] = list }
+                }
+                var seen = Set<String>()
+                let hits = lists.flatMap { $0 }.filter { seen.insert($0).inserted }.prefix(60).map { BackdropHit(path: $0) }
+                return (Array(hits), nil)
+            } catch let e as TMDBError {
+                return ([], e.notFound ? nil : e.message)
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }.value
     }
 
     // MARK: Poster search

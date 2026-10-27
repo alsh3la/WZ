@@ -496,8 +496,10 @@ struct OMDBKeySheet: View {
     @ObservedObject private var omdb = OMDBStore.shared
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var tmdb = TMDBStore.shared
+    @ObservedObject private var tvmaze = TVMazeStore.shared
     @State private var text = ""
     @State private var tmdbText = ""
+    @AppStorage(IntroSkip.dbKey) private var useIntroTimestamps = true
 
     var body: some View {
         NavigationStack {
@@ -545,6 +547,44 @@ struct OMDBKeySheet: View {
                         Button("Remove TMDB Key", role: .destructive) { tmdb.setKey(""); tmdbText = "" }
                     }
                 }
+
+                Section {
+                    Toggle("Use TVMaze", isOn: Binding(get: { tvmaze.isEnabled }, set: { tvmaze.setEnabled($0) }))
+                    if tvmaze.isEnabled {
+                        Button("Clear TVMaze Cache") { Task { await tvmaze.clearCache() } }
+                    }
+                } header: {
+                    Text("TVMaze")
+                } footer: {
+                    Text("No key needed. Adds episode release dates, ratings, cast and crew for TV shows. Data from TVMaze.com.")
+                }
+                Section {
+                    Link("About the TVMaze API", destination: URL(string: "https://www.tvmaze.com/api")!)
+                }
+                if let err = tvmaze.lastError {
+                    Section { Text(err).foregroundColor(.orange) }
+                }
+
+                Section {
+                    Toggle("Use online skip timestamps", isOn: $useIntroTimestamps)
+                } header: {
+                    Text("Skip Intro")
+                } footer: {
+                    Text("No key needed. Intro timestamps are crowdsourced and looked up by IMDb id: SkipDB first, then IntroDB. Without a match, the manual Skip Intro button is used.")
+                }
+                Section {
+                    Link(destination: URL(string: "https://skipdb.tv")!) {
+                        creditRow("SkipDB", "skipdb.tv · open, crowdsourced skip timestamps")
+                    }
+                    Link(destination: URL(string: "https://introdb.app")!) {
+                        creditRow("IntroDB", "introdb.app · crowdsourced TV intro timestamps")
+                    }
+                    Link("SkipDB data licence (ODbL 1.0 + reciprocity)", destination: URL(string: "https://skipdb.tv/license")!)
+                } header: {
+                    Text("Credits")
+                } footer: {
+                    Text("Skip timestamps are provided by SkipDB and IntroDB and their contributors. Not endorsed by either service.")
+                }
             }
             .navigationTitle("API Keys")
             .navigationBarTitleDisplayMode(.inline)
@@ -565,5 +605,16 @@ struct OMDBKeySheet: View {
             .onAppear { text = omdb.apiKey; tmdbText = tmdb.apiKey }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func creditRow(_ name: String, _ detail: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).foregroundColor(.primary)
+                Text(detail).font(.caption).foregroundColor(.secondary)
+            }
+            Spacer()
+            Image(systemName: "arrow.up.right.square").foregroundColor(.secondary)
+        }
     }
 }

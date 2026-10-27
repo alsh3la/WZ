@@ -113,11 +113,31 @@ public final class ProgressStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func persistLocked() {
-        if entries.count > 500 { // keep the newest 500
-            let keep = entries.sorted { $0.value.updated > $1.value.updated }.prefix(500)
-            entries = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+    /// Only unfinished entries (resume positions) are capped. A watched mark is a few bytes and is never
+    /// trimmed by that cap; the high total cap only guards against runaway growth.
+    private static let maxResumeEntries = 500
+    private static let maxTotalEntries = 10_000
+
+    /// Oldest first; equal timestamps (a batch mark shares one `Date`) fall back to the id so the order is stable.
+    private func oldestFirst(_ pairs: [(key: String, value: Entry)]) -> [(key: String, value: Entry)] {
+        pairs.sorted { a, b in
+            a.value.updated != b.value.updated ? a.value.updated < b.value.updated : a.key < b.key
         }
+    }
+
+    private func trimLocked() {
+        let partial = entries.filter { !$0.value.watched }.map { (key: $0.key, value: $0.value) }
+        if partial.count > Self.maxResumeEntries {
+            for pair in oldestFirst(partial).prefix(partial.count - Self.maxResumeEntries) { entries[pair.key] = nil }
+        }
+        if entries.count > Self.maxTotalEntries {
+            let all = entries.map { (key: $0.key, value: $0.value) }
+            for pair in oldestFirst(all).prefix(entries.count - Self.maxTotalEntries) { entries[pair.key] = nil }
+        }
+    }
+
+    private func persistLocked() {
+        trimLocked()
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
     }
 }

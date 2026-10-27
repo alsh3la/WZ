@@ -33,6 +33,14 @@ struct StreamPlayerView: View {
     @State private var originalBrightness: CGFloat?
     @State private var levelHUD: LevelHUD?
     @State private var levelTask: Task<Void, Never>?
+    // Skip Intro overlay (length / window are edited in Player Options > Intro).
+    @AppStorage(IntroSkip.enabledKey) private var introEnabled = true
+    @AppStorage(IntroSkip.secondsKey) private var introSeconds = IntroSkip.defaultSeconds
+    @AppStorage(IntroSkip.windowKey) private var introWindow = IntroSkip.defaultWindow
+    @State private var introSkippedFor: String?   // episode id whose button was already used / swiped away
+    @State private var introDrag: CGFloat = 0     // live horizontal drag of the button
+    @State private var introPressed = false
+    @State private var introArmed = false         // drag passed the dismiss threshold
 
     private enum AdjustKind { case brightness, volume }
     private struct LevelHUD: Equatable { let kind: AdjustKind; let value: Float }
@@ -65,6 +73,7 @@ struct StreamPlayerView: View {
             gestureLayer
             subtitleOverlay
             if showControls { controls.transition(.opacity) }
+            introSkipOverlay
             seekFeedback
             boostBadge
             levelOverlay
@@ -75,6 +84,7 @@ struct StreamPlayerView: View {
         .animation(.easeInOut(duration: 0.2), value: showControls)
         .animation(.easeInOut(duration: 0.5), value: showBackdrop)   // fades out when playback starts
         .animation(.easeInOut(duration: 0.22), value: showOptions)
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: showIntroSkip)
         .animation(.easeInOut(duration: 0.15), value: flashForward)
         .animation(.easeInOut(duration: 0.15), value: boosting)
         .animation(.easeOut(duration: 0.12), value: levelHUD)
@@ -320,6 +330,172 @@ struct StreamPlayerView: View {
         }
     }
 
+    // MARK: Skip Intro overlay
+
+    /// What the Skip Intro button does right now. nil = hidden.
+    private struct IntroPlan {
+        let seekTo: TimeInterval?   // online timestamps: end of the intro. nil: jump forward by the manual skip length.
+        let remaining: CGFloat      // 1 → 0 countdown line
+        let detail: String
+    }
+
+    /// Series episodes only, once per episode. With online timestamps (SkipDB, else IntroDB) the button shows exactly
+    /// during the intro; if neither has one (lookup finished empty, off, or no IMDb id) the manual window + skip length apply.
+    private var introPlan: IntroPlan? {
+        guard introEnabled, !showOptions, !hudSuppressed, !boosting, failureMessage == nil, !isBusy,
+              engine.state == .playing, let ep = engine.episode, ep.id != ep.mediaID,
+              introSkippedFor != ep.id else { return nil }
+        let pos = engine.position
+        if let seg = engine.introSegment {
+            guard pos >= seg.start - 3, pos < seg.end - 1 else { return nil }
+            let left = CGFloat(min(max((seg.end - pos) / max(seg.end - seg.start, 1), 0), 1))
+            return IntroPlan(seekTo: seg.end, remaining: left,
+                             detail: "\(seg.source) · +\(max(Int((seg.end - pos).rounded()), 1))s")
+        }
+        guard engine.skipLookupDone, introWindow > 0, pos >= 1, pos < Double(introWindow) else { return nil }
+        let left = CGFloat(min(max(1 - pos / Double(introWindow), 0), 1))
+        return IntroPlan(seekTo: nil, remaining: left, detail: "+\(introSeconds)s")
+    }
+
+    private var showIntroSkip: Bool { introPlan != nil }
+
+    private static let introDismissDistance: CGFloat = 70
+
+    @ViewBuilder private var introSkipOverlay: some View {
+        if let plan = introPlan, let ep = engine.episode {
+            // Swipe right (toward the edge it sits on) to hide it; the button follows the finger and fades.
+            let pull = introDrag > 0 ? introDrag : introDrag * 0.15   // slight rubber band the other way
+            let fade = 1 - min(max(introDrag, 0) / 160, 1) * 0.85
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    introSkipLabel(plan)
+                        .scaleEffect(introPressed && abs(introDrag) < 10 ? 0.95 : 1)
+                        .offset(x: pull)
+                        .opacity(fade)
+                        .contentShape(Capsule())
+                        .gesture(introGesture(for: ep, plan: plan))
+                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: introPressed)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Skip intro")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { skipIntro(ep, plan: plan) }
+                        .accessibilityAction(named: "Hide") { hideIntro(ep) }
+                }
+            }
+            .padding(.trailing, 28)
+            .padding(.bottom, showControls ? 96 : 36)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func introSkipLabel(_ plan: IntroPlan) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill(LinearGradient(colors: [theme.fab, theme.accent],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            .frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Skip Intro")
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Text(plan.detail)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.65))
+                    .monospacedDigit()
+            }
+            Image(systemName: "chevron.compact.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white.opacity(introArmed ? 0.9 : 0.3))
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .padding(.vertical, 8)
+        .background(
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(Color.black.opacity(0.45))
+            }
+        )
+        .overlay(alignment: .bottom) {
+            // Thin countdown: how much of the intro window is left.
+            GeometryReader { geo in
+                Capsule()
+                    .fill(theme.soft.opacity(0.9))
+                    .frame(width: geo.size.width * plan.remaining, height: 2.5)
+                    .animation(.linear(duration: 0.25), value: plan.remaining)
+            }
+            .frame(height: 2.5)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 3)
+        }
+        .overlay(
+            Capsule().stroke(
+                LinearGradient(colors: [theme.accent.opacity(introArmed ? 0.4 : 0.95), .white.opacity(0.15)],
+                               startPoint: .leading, endPoint: .trailing),
+                lineWidth: 1.2)
+        )
+        .shadow(color: theme.accent.opacity(0.25), radius: 10, y: 3)
+        .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+    }
+
+    /// One gesture for tap and swipe: a quick touch skips, a swipe right hides the button for this episode.
+    private func introGesture(for ep: Episode, plan: IntroPlan) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { v in
+                introPressed = true
+                guard abs(v.translation.width) > 6 || introDrag != 0 else { return }
+                introDrag = v.translation.width
+                let armed = v.translation.width > Self.introDismissDistance
+                if armed != introArmed {
+                    introArmed = armed
+                    if armed { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                }
+            }
+            .onEnded { v in
+                introPressed = false
+                let dx = v.translation.width
+                let isTap = abs(dx) < 10 && abs(v.translation.height) < 10
+                if isTap {
+                    skipIntro(ep, plan: plan)
+                } else if dx > Self.introDismissDistance || v.predictedEndTranslation.width > 180 {
+                    hideIntro(ep)
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { introDrag = 0 }
+                }
+                introArmed = false
+            }
+    }
+
+    private func skipIntro(_ ep: Episode, plan: IntroPlan) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if let end = plan.seekTo { engine.seek(to: end) } else { engine.skip(by: Double(introSeconds)) }
+        introSkippedFor = ep.id
+        resetIntroDrag()
+    }
+
+    private func hideIntro(_ ep: Episode) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.easeOut(duration: 0.22)) { introDrag = 260 }
+        introSkippedFor = ep.id   // hidden for the rest of this episode
+        resetIntroDrag()
+    }
+
+    /// Puts the drag back to 0 once the button has left, so the next episode starts clean.
+    private func resetIntroDrag() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            introDrag = 0
+            introPressed = false
+            introArmed = false
+        }
+    }
+
     // MARK: Subtitles
 
     private var subtitleOverlay: some View {
@@ -358,7 +534,6 @@ struct StreamPlayerView: View {
                     nextTitle: engine.nextEpisode.map { "E\($0.number)" },
                     onSeek: { engine.seek(to: $0) },
                     onNext: { engine.playNext() },
-                    onJump: { engine.skip(by: 85) },
                     onInteract: interact
                 )
             }

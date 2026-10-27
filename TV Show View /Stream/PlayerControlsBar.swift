@@ -19,7 +19,6 @@ struct PlayerControlsBar: View {
     let nextTitle: String?
     let onSeek: (TimeInterval) -> Void
     let onNext: () -> Void
-    let onJump: () -> Void   // skip intro: +85s
     let onInteract: () -> Void
 
     /// Re-renders the bar live when the Accent Theme changes.
@@ -37,8 +36,6 @@ struct PlayerControlsBar: View {
             HStack {
                 Text(Self.format(shown))
                 Spacer()
-                HStack(spacing: 8) {
-                jumpButton
                 if let nextTitle {
                     Button { onNext(); onInteract() } label: {
                         HStack(spacing: 6) {
@@ -51,7 +48,6 @@ struct PlayerControlsBar: View {
                     }
                     .buttonStyle(.plain)
                 }
-                }
                 Spacer()
                 Text("-" + Self.format(max(duration - shown, 0)))
             }
@@ -60,23 +56,6 @@ struct PlayerControlsBar: View {
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 16)
-    }
-
-    private var jumpButton: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onJump(); onInteract()
-        } label: {
-            HStack(spacing: 5) {
-                Text("85s")
-                Image(systemName: "forward.fill")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(.ultraThinMaterial, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Skip intro, forward 85 seconds")
     }
 
     // MARK: Scrubber (themed progress bar)

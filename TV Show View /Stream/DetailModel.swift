@@ -36,21 +36,14 @@ struct MediaDetailView: View {
     let item: CatalogItem
     @Environment(\.dismiss) private var dismiss
     @Environment(StreamingHub.self) private var hub
+    @Environment(\.openURL) private var openURL
     @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @State private var model = DetailModel()
     @State private var selectedSeason: Int?
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
-    @ObservedObject private var tmdb = TMDBStore.shared
-    @State private var importing = false
-    @State private var importNote: String?
-    @State private var showKeyAlert = false
-    @State private var keyText = ""
-    @State private var showIMDbAlert = false
-    @State private var imdbText = ""
-    @State private var pendingIMDb: String?
-    @State private var showLayoutAlert = false
-    @State private var layoutText = ""
+    @State private var showCustomizer = false
+    @State private var showCast = false
     @State private var layoutVersion = 0
 
     private var rawDetail: MediaDetail? {
@@ -93,42 +86,14 @@ struct MediaDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .swipeBack()
-        .alert("TMDB API Key", isPresented: $showKeyAlert) {
-            TextField("API key or read token", text: $keyText)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            Button("Save") {
-                tmdb.setKey(keyText)
-                if let d = detail { importThumbnails(d, imdbID: pendingIMDb) }
+        .sheet(isPresented: $showCustomizer) {
+            if let d = detail {
+                CustomizerSheet(item: item, detail: d, onLayoutChanged: { afterLayoutChange() })
+                    .environment(hub)
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Needed to import episode thumbnails.")
         }
-        .alert("IMDb ID", isPresented: $showIMDbAlert) {
-            TextField("tt1234567 or IMDb link", text: $imdbText)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            Button("Import") {
-                guard let d = detail else { return }
-                if let id = OMDBStore.parseIMDbID(imdbText) { importThumbnails(d, imdbID: id) }
-                else { importNote = "That isn't a valid IMDb ID." }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Fetch this show's thumbnails from TMDB using its IMDb ID.")
-        }
-        .alert("Season Layout", isPresented: $showLayoutAlert) {
-            TextField("29, 31", text: $layoutText)
-                .keyboardType(.numbersAndPunctuation)
-                .autocorrectionDisabled()
-            Button("Save") { saveLayout() }
-            if let d = detail, SeasonLayoutStore.shared.has(d.id) {
-                Button("Reset", role: .destructive) { resetLayout(d) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Episodes per season, comma separated. Example: 29, 31")
+        .sheet(isPresented: $showCast) {
+            if let d = detail { CastCrewSheet(detail: d) }
         }
         .task {
             await model.load(item, client: hub.client)
@@ -140,7 +105,7 @@ struct MediaDetailView: View {
     // MARK: Pieces
 
     private var backdrop: some View {
-        PosterImage(url: detail?.background ?? detail?.poster ?? item.poster, title: item.name)
+        PosterImage(url: hub.backdrops.url(for: item.id) ?? detail?.background ?? detail?.poster ?? item.poster, title: item.name)
             .frame(height: 360)
             .opacity(0.85)
             .overlay(LinearGradient(colors: [.clear, AppHeaderTheme.backgroundGradient[1]],
@@ -256,7 +221,11 @@ struct MediaDetailView: View {
                 hub.engine.progress.clear(ep.id)   // forget the saved position, then start from 0
                 hub.play(ep, in: d)
             },
-            onToggleFavorite: toggleFavorite
+            onToggleFavorite: toggleFavorite,
+            showCast: d.episodes.count > 1,
+            onCustomize: { showCustomizer = true },
+            onCast: { showCast = true },
+            onIMDb: imdbShowID(d).map { id in { openIMDb(id) } }
         )
     }
 
@@ -293,10 +262,30 @@ struct MediaDetailView: View {
                             }
                         } label: { Label("Mark Up to Here as Watched", systemImage: "checkmark.circle.fill") }
                         Button { startSelecting(with: ep.id) } label: { Label("Select Episodes", systemImage: "checklist") }
+                        if let imdb = imdbShowID(d) {
+                            Button { openIMDb(imdb) } label: {
+                                Label("Open on IMDb", systemImage: "arrow.up.right.square")
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    // MARK: IMDb
+
+    /// Pinned thumbnail ID, else the add-on's own IMDb id, else TVMaze's.
+    private func imdbShowID(_ d: MediaDetail) -> String? {
+        let tvmaze = TVMazeStore.shared
+        return TMDBStore.shared.imdbOverride(for: d.itemID)
+            ?? OMDBStore.parseIMDbID(d.itemID)
+            ?? tvmaze.show(for: tvmaze.query(showKey: d.itemID, title: d.name))?.imdbID
+    }
+
+    /// The title's general IMDb page (movie or TV show).
+    private func openIMDb(_ imdb: String) {
+        if let url = URL(string: "https://www.imdb.com/title/\(imdb)/") { openURL(url) }
     }
 
     // MARK: Select & mark watched
@@ -316,35 +305,6 @@ struct MediaDetailView: View {
                     }
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(BS.link)
-                } else if let d = detail {
-                    Menu {
-                        Button { importThumbnails(d) } label: {
-                            Label("Auto (from title)", systemImage: "text.magnifyingglass")
-                        }
-                        Button {
-                            imdbText = tmdb.imdbOverride(for: d.itemID) ?? OMDBStore.parseIMDbID(d.itemID) ?? ""
-                            showIMDbAlert = true
-                        } label: {
-                            Label("From IMDb ID…", systemImage: "number")
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if importing { ProgressView().tint(BS.link).scaleEffect(0.7) }
-                            else { Image(systemName: "photo.on.rectangle.angled") }
-                            Text("Thumbnails")
-                        }
-                    }
-                    .disabled(importing)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(BS.link)
-                    Button {
-                        layoutText = currentLayoutText(d)
-                        showLayoutAlert = true
-                    } label: {
-                        Image(systemName: "list.number")
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(BS.link)
                 }
                 Button(selecting ? "Done" : "Select") {
                     UISelectionFeedbackGenerator().selectionChanged()
@@ -354,70 +314,16 @@ struct MediaDetailView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(BS.link)
             }
-            if let importNote {
-                Text(importNote).font(.system(size: 12)).foregroundColor(BS.tertiary)
-            }
         }
     }
 
-    // MARK: Season layout
-
-    private func currentLayoutText(_ d: MediaDetail) -> String {
-        let regular = d.episodes.filter { $0.season != 0 }
-        return Dictionary(grouping: regular, by: \.season)
-            .sorted { $0.key < $1.key }
-            .map { String($0.value.count) }
-            .joined(separator: ", ")
-    }
-
-    private func saveLayout() {
-        guard let d = rawDetail else { return }
-        let sizes = layoutText
-            .split(whereSeparator: { !$0.isNumber })
-            .compactMap { Int($0) }
-            .filter { $0 > 0 }
-        guard !sizes.isEmpty else { return }
-        SeasonLayoutStore.shared.set(sizes, for: d.id)
-        afterLayoutChange()
-    }
-
-    private func resetLayout(_ d: MediaDetail) {
-        SeasonLayoutStore.shared.clear(d.id)
-        afterLayoutChange()
-    }
+    // MARK: Season layout (edited in CustomizerSheet)
 
     private func afterLayoutChange() {
         selectedSeason = 1
         selectedIDs = []
         layoutVersion += 1
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-    }
-
-    // MARK: TMDB thumbnails
-
-    /// `imdbID` nil = automatic (clears any pinned ID); a value pins that IMDb ID for this show.
-    private func importThumbnails(_ d: MediaDetail, imdbID manual: String? = nil) {
-        guard tmdb.hasKey else { pendingIMDb = manual; keyText = ""; showKeyAlert = true; return }
-        guard !importing else { return }
-        importing = true
-        importNote = nil
-        tmdb.setIMDbOverride(manual, for: d.itemID)
-        Task {
-            let imdb = OMDBStore.parseIMDbID(d.itemID)
-            for s in Set(d.episodes.map(\.season)).sorted() {
-                await tmdb.reloadSeason(showKey: d.itemID, title: d.name, imdbID: imdb, season: s)
-            }
-            let got = d.episodes.filter {
-                tmdb.stillURL(showKey: d.itemID, imdbID: imdb, season: $0.season, episode: $0.number) != nil
-            }.count
-            importing = false
-            if got > 0 {
-                importNote = "Imported \(got) of \(d.episodes.count) thumbnails" + (manual.map { " (\($0))." } ?? ".")
-            } else {
-                importNote = tmdb.lastError ?? "No thumbnails found on TMDB for this title."
-            }
-            UINotificationFeedbackGenerator().notificationOccurred(got > 0 ? .success : .warning)
-        }
     }
 
     private func toggleSelection(_ id: String) {

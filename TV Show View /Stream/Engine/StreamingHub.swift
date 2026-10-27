@@ -30,6 +30,8 @@ final class StreamingHub {
     let collections = CollectionsStore()
     /// Custom posters (TMDB pick or image link), keyed by CatalogItem.id.
     let posters = PosterOverrideStore()
+    /// Custom backdrops (TMDB pick or image link), keyed by CatalogItem.id. Used by the title page and the player.
+    let backdrops = BackdropOverrideStore()
     /// Title whose poster picker is open (the sheet lives in StreamingRootView).
     var posterEditing: CatalogItem?
 
@@ -67,6 +69,7 @@ final class StreamingHub {
     func play(_ episode: Episode, in detail: MediaDetail) {
         playingTitle = detail.name
         playingDetail = detail
+        engine.titleHint = detail.name   // lets the engine find the show's IMDb id (SkipDB)
         beginBackdrop(for: detail)
         history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
         engine.play(episode, queue: detail.episodes)
@@ -81,6 +84,10 @@ final class StreamingHub {
     /// Called when a title page finishes loading, so the TMDB lookup and image are ready before Play is tapped.
     func prefetchBackdrop(for detail: MediaDetail) {
         let tmdb = TMDBStore.shared
+        if let custom = backdrops.url(for: Self.itemKey(for: detail)) {
+            Task { _ = await PosterLoader.load(custom.absoluteString) }
+            return
+        }
         guard tmdb.hasKey else { return }
         let imdb = OMDBStore.parseIMDbID(detail.itemID)
         let series = Self.isSeries(detail)
@@ -96,6 +103,10 @@ final class StreamingHub {
     private func beginBackdrop(for detail: MediaDetail) {
         let tmdb = TMDBStore.shared
         let fallback = detail.background ?? detail.poster
+        if let custom = backdrops.url(for: Self.itemKey(for: detail)) {   // the user's own pick wins
+            playingBackdrop = custom
+            return
+        }
         guard tmdb.hasKey else { playingBackdrop = fallback; return }
         let imdb = OMDBStore.parseIMDbID(detail.itemID)
         let series = Self.isSeries(detail)

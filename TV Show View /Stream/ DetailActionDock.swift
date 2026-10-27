@@ -14,7 +14,10 @@
 //                       animated light sweep (resuming) or pulse (fresh play).
 //  • FavoritePill     – heart that pops and bursts particles when you add a title.
 //  • RestartButton    – small round button that spins when tapped (only while resuming).
-//  • DetailActionDock – the three of them laid out together.
+//  • CustomizerButton – opens the Customizer sheet (next to the favorite pill; also holds Backdrop).
+//  • CastCrewButton   – opens the TVMaze cast & crew sheet (under Customizer).
+//  • IMDbButton       – opens the title's IMDb page (next to Cast & Crew).
+//  • DetailActionDock – all of them laid out together.
 //
 
 import SwiftUI
@@ -37,6 +40,11 @@ private enum Noir {
     static var card: LinearGradient {
         LinearGradient(colors: [ink, ink, teal], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
+}
+
+/// Shared width of the compact side buttons (Customizer, IMDb) so they line up and match.
+private enum DockMetrics {
+    static let sideWidth: CGFloat = 148
 }
 
 /// Springy press: shrinks slightly and dims while held.
@@ -251,6 +259,100 @@ struct RestartButton: View {
     }
 }
 
+// MARK: - Customizer
+
+/// Opens the Customizer sheet (thumbnails, season layout). Sits next to the favorite pill.
+struct CustomizerButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Noir.accent)
+                Text("Customizer")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .frame(width: DockMetrics.sideWidth, height: 54)
+            .background(Noir.ink)
+            .overlay(Capsule().stroke(Noir.cyan.opacity(0.28), lineWidth: 1))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(DockPressStyle())
+        .accessibilityLabel("Customizer")
+    }
+}
+
+// MARK: - Cast & Crew
+
+/// Opens the TVMaze cast & crew sheet. Sits under the Customizer row.
+struct CastCrewButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Noir.accent)
+                Text("Cast & Crew")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 54)
+            .background(Noir.ink)
+            .overlay(Capsule().stroke(Noir.cyan.opacity(0.28), lineWidth: 1))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(DockPressStyle())
+        .accessibilityLabel("Cast and crew")
+    }
+}
+
+// MARK: - IMDb
+
+/// Opens the title's general IMDb page (movie or TV show). Sits next to Cast & Crew.
+struct IMDbButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Noir.accent)
+                Text("IMDb")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .frame(width: DockMetrics.sideWidth, height: 54)
+            .background(Noir.ink)
+            .overlay(Capsule().stroke(Noir.cyan.opacity(0.28), lineWidth: 1))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(DockPressStyle())
+        .accessibilityLabel("Open in IMDb")
+    }
+}
+
 // MARK: - Dock
 
 struct DetailActionDock: View {
@@ -262,12 +364,24 @@ struct DetailActionDock: View {
     let onPlay: () -> Void
     let onRestart: () -> Void
     let onToggleFavorite: () -> Void
+    /// Cast & Crew comes from TVMaze (series only).
+    let showCast: Bool
+    let onCustomize: () -> Void
+    let onCast: () -> Void
+    /// nil hides the IMDb button (no IMDb id known).
+    let onIMDb: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 12) {
             ResumeHeroButton(resuming: resuming, headline: headline, subline: subline, ratio: ratio, action: onPlay)
             HStack(spacing: 10) {
                 FavoritePill(isOn: isFavorite, action: onToggleFavorite)
+                CustomizerButton(action: onCustomize)
+            }
+            HStack(spacing: 10) {
+                if showCast { CastCrewButton(action: onCast) }
+                if !showCast { Spacer(minLength: 0) }
+                if let onIMDb { IMDbButton(action: onIMDb) }
                 if resuming { RestartButton(action: onRestart).transition(.scale.combined(with: .opacity)) }
             }
         }

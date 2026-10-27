@@ -64,6 +64,13 @@ public final class PlaybackEngine {
     /// PlayerSurface reads this so it doesn't re-attach the drawable behind our back.
     public private(set) var videoSuspended = false
 
+    /// SkipDB intro for the current episode (nil: none / not found yet / lookup off).
+    public private(set) var introSegment: SkipSegment?
+    /// True once the SkipDB lookup has finished (or was skipped). The manual Skip Intro waits for this.
+    public private(set) var skipLookupDone = false
+    /// Show title, used only to find the IMDb id through TVMaze when the add-on's id isn't one.
+    public var titleHint = ""
+
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
 
@@ -94,6 +101,8 @@ public final class PlaybackEngine {
     @ObservationIgnored private var isBackgrounded = false
     @ObservationIgnored private var resumeAfterInterruption = false
     @ObservationIgnored private var resyncTask: Task<Void, Never>?
+    @ObservationIgnored private var skipTask: Task<Void, Never>?
+    @ObservationIgnored private var skipLookupFor: String?
     private static let subtitleLanguageKey = "qrmzi.subtitle.language"
     private static let preferredSourceDefaultsKey = "qrmzi.source.preferred"
     private static let audioLanguageKey = "qrmzi.audio.language"
@@ -229,6 +238,7 @@ public final class PlaybackEngine {
         source = nil
         sources = []
         resetPlugins()
+        resetSkipLookup()
         position = 0
         duration = 0
         lastSavedPosition = 0
@@ -248,7 +258,7 @@ public final class PlaybackEngine {
     }
 
     /// Manual server switch (keeps the current position).
-    public func switchSource(_ candidate: StreamSource) {
+    public func switchSource(_ candidate: StreamSource, remember: Bool = true) {
         guard episode != nil else { return }
         let resume = position
         let previous = source
@@ -257,7 +267,7 @@ public final class PlaybackEngine {
             guard let self else { return }
             do {
                 try await self.startFirstWorking([candidate], resume: resume)
-                self.rememberSource(candidate)   // only a pick that actually played is remembered
+                if remember { self.rememberSource(candidate) }   // only a pick that actually played is remembered
             }
             catch is CancellationError {}
             catch {
@@ -282,6 +292,63 @@ public final class PlaybackEngine {
             do { try await self.startFirstWorking([current], resume: resume) }
             catch is CancellationError {}
             catch { self.state = .failed(error.localizedDescription) }
+        }
+    }
+
+    /// Plays a direct video link (mp4 / mkv / m3u8...) in place of the current stream, keeping the position.
+    /// The link is added to `sources` so it shows in the Sources list. It is never pinned as the preferred server.
+    public func playCustomURL(_ url: URL, headers: [String: String] = [:]) {
+        guard episode != nil else { return }
+        let isHLS = url.pathExtension.lowercased() == "m3u8" || url.absoluteString.lowercased().contains(".m3u8")
+        let candidate = StreamSource(
+            addonID: "custom", addonName: "Custom URL",
+            server: "Custom · \(url.host ?? "link")",
+            detail: url.absoluteString, kind: isHLS ? .hls : .direct, url: url,
+            headers: headers, subtitles: [],
+            quality: StreamSource.parseQuality(url.absoluteString),
+            avFriendly: true, audio: nil
+        )
+        sources.removeAll { $0.id == candidate.id }
+        sources.insert(candidate, at: 0)
+        switchSource(candidate, remember: false)
+    }
+
+    // MARK: Online intro lookup (SkipDB, then IntroDB)
+
+    private func resetSkipLookup() {
+        skipTask?.cancel()
+        skipTask = nil
+        skipLookupFor = nil
+        introSegment = nil
+        skipLookupDone = false
+    }
+
+    /// The show's IMDb id: pinned id, else the add-on's own, else TVMaze's.
+    private func skipIMDbID(for ep: Episode) -> String? {
+        if let pinned = TMDBStore.shared.imdbOverride(for: ep.mediaID) { return pinned }
+        if let own = OMDBStore.parseIMDbID(ep.mediaID) { return own }
+        let tvmaze = TVMazeStore.shared
+        return tvmaze.show(for: tvmaze.query(showKey: ep.mediaID, title: titleHint))?.imdbID
+    }
+
+    /// Once per episode, as soon as the stream length is known. No result means the manual button takes over.
+    private func beginSkipLookup(for ep: Episode) {
+        skipLookupFor = ep.id
+        let useDB = (UserDefaults.standard.object(forKey: IntroSkip.dbKey) as? Bool) ?? true
+        guard useDB, ep.id != ep.mediaID, ep.season > 0, let imdb = skipIMDbID(for: ep) else {
+            skipLookupDone = true
+            return
+        }
+        let id = ep.id, season = ep.season, number = ep.number, length = duration
+        skipTask = Task { [weak self] in
+            // Both are asked at once; SkipDB (matched to this stream's length) wins, IntroDB is the backup.
+            async let primary = SkipDBClient.shared.intro(imdbID: imdb, season: season, episode: number, duration: length)
+            async let backup = IntroDBClient.shared.intro(imdbID: imdb, season: season, episode: number)
+            let found: SkipSegment?
+            if let p = await primary { found = p } else { found = await backup }
+            guard let self, !Task.isCancelled, self.episode?.id == id else { return }
+            self.introSegment = found
+            self.skipLookupDone = true
         }
     }
 
@@ -374,6 +441,7 @@ public final class PlaybackEngine {
         source = nil
         sources = []
         resetPlugins()
+        resetSkipLookup()
         resetSubtitles()
         clearAudio()
         state = .idle
@@ -773,6 +841,7 @@ public final class PlaybackEngine {
         if Date() >= seekHoldUntil, now.isFinite, abs(now - position) >= 0.5 { position = now }
         let length = mediaLength()
         if length > 0, abs(length - duration) >= 0.5 { duration = length }
+        if duration > 0, let ep = episode, skipLookupFor != ep.id { beginSkipLookup(for: ep) }
 
         if !isBackgrounded {   // nothing is drawn in the background; skip the UI-only work
             updateSubtitle(at: now)
