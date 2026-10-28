@@ -75,6 +75,10 @@ public final class PlaybackEngine {
     public private(set) var skipLookupDone = false
     /// Show title, used only to find the IMDb id through TVMaze when the add-on's id isn't one.
     public var titleHint = ""
+    /// Fraction (0...1) to resume at when there is no local resume point (e.g. progress synced from Trakt).
+    /// Local resume positions always win; this is only consulted when `startAt` is nil and nothing is saved.
+    @ObservationIgnored public var remoteResumeFraction: (@MainActor (Episode) -> Double?)?
+    @ObservationIgnored private var pendingFraction: Double?
 
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
@@ -472,6 +476,7 @@ public final class PlaybackEngine {
         startCollecting(for: episode)
         do {
             let resume = startAt ?? progress.resumePosition(for: episode.id)
+            pendingFraction = (startAt == nil && resume == 0) ? remoteResumeFraction?(episode) : nil
             try await startProgressive(resume: resume, tried: [], grace: true)
         } catch is CancellationError {
             // superseded by a newer play()
@@ -605,13 +610,16 @@ public final class PlaybackEngine {
         player.play()
 
         let deadline = Date().addingTimeInterval(25)
-        var sought = resume <= 5
+        var sought = resume <= 5 && pendingFraction == nil
         while Date() < deadline {
             if Task.isCancelled { return false }
             if player.state == .error { return false }
             if player.isPlaying, currentSeconds() > 0.3 {
                 if !sought, mediaLength() > 0 {
-                    player.time = VLCTime(int: Int32(min(resume * 1000, Double(Int32.max))))
+                    // A saved position wins; otherwise a synced fraction (Trakt) once the length is known.
+                    let target = resume > 5 ? resume : (pendingFraction.map { $0 * mediaLength() } ?? resume)
+                    player.time = VLCTime(int: Int32(min(target * 1000, Double(Int32.max))))
+                    pendingFraction = nil
                     sought = true
                 } else if videoSuspended || (player.videoSize.width > 0 && player.videoSize.height > 0) {
                     return true   // backgrounded: no video surface, audio-only is a success

@@ -52,5 +52,7 @@ struct StreamingRootView: View {
             PosterPickerSheet(item: item).environment(hub)
         }
         .preferredColorScheme(.dark)
+        // Restores the Trakt session, starts sync and scrobbling (idempotent).
+        .task { await TraktBootstrap.start() }
     }
 }

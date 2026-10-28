@@ -76,6 +76,10 @@
 <string>This app needs access to save TinEye reverse image search results to your photo library.</string>
 <key>NSPhotoLibraryUsageDescription</key>
 <string>This app needs access to your photo library so you can choose photos and videos to import, and to save downloaded media.</string>
+<key>TraktClientID</key>
+<string>1yhGDV9rDB8zTYH67HpjzCwjQX6ZqIbFb5djMCNXolE</string>
+<key>TraktRedirectHost</key>
+<string>trakt-auth.alsh3la991.workers.dev</string>
 <key>UIBackgroundModes</key>
 <array>
 <string>fetch</string>

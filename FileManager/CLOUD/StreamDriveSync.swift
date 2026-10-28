@@ -304,7 +304,8 @@ enum StreamDriveSync {
         let plugins = UserDefaults.standard.data(forKey: QrmziClient.pluginKey)
             .flatMap { try? JSONDecoder().decode([PluginLink].self, from: $0) } ?? []
         return StreamBundle(
-            entries: hub.history.entries,
+            // Cards synthesized from Trakt stay local: each device builds them from its own Trakt account.
+            entries: hub.history.entries.filter { $0.addonID != TraktSyncManager.syntheticAddonID },
             progress: hub.engine.progress.snapshot(),
             favorites: hub.favorites.snapshot(),
             collections: hub.collections.snapshot(),
@@ -322,7 +323,9 @@ enum StreamDriveSync {
     static func apply(_ b: StreamBundle) {
         let hub = StreamingHub.shared
         if let p = b.progress { hub.engine.progress.merge(p) }
-        if let e = b.entries { hub.history.merge(e) }
+        if let e = b.entries {
+            hub.history.merge(e.filter { $0.addonID != TraktSyncManager.syntheticAddonID })
+        }
         if let v = b.favorites { hub.favorites.merge(v) }
         if let v = b.collections { hub.collections.merge(v) }
         if let v = b.posters { hub.posters.merge(v) }

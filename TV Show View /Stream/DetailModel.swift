@@ -97,6 +97,7 @@ struct MediaDetailView: View {
         }
         .task {
             await model.load(item, client: hub.client)
+            if let d = detail { TraktSyncManager.shared.applyRemoteWatched(to: d) }   // watched state from Trakt
             if let d = detail, selectedSeason == nil { selectedSeason = hub.target(for: d).episode.season }
             if let d = rawDetail { hub.prefetchBackdrop(for: d) }   // backdrop ready before Play is tapped
         }
@@ -339,6 +340,7 @@ struct MediaDetailView: View {
     private func setWatched(_ ids: [String], _ watched: Bool, in d: MediaDetail) {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         if watched { hub.engine.progress.markWatched(ids) } else { hub.engine.progress.markUnwatched(ids) }
+        TraktSyncManager.shared.setWatched(watched, episodeIDs: ids, in: d)   // push to Trakt (no-op when disconnected)
         hub.progressChanged()
         // Everything watched: nothing left to continue.
         if d.episodes.allSatisfy({ hub.engine.progress.isWatched($0.id) }) { hub.history.remove(item.id) }

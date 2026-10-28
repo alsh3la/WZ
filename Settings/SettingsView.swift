@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage("settings.showBackgroundOnFileManager") private var showBackgroundOnFileManager = true
     @ObservedObject private var accentManager = AccentThemeManager.shared
     private let titleBar = TitleBarSettings.shared  // Title Bar customiser (TitleBarCustomiserView.swift)
+    private let trakt = TraktAuthManager.shared     // Trakt row (TraktSettingsView.swift)
 
     var body: some View {
         scrollContent
@@ -34,7 +35,10 @@ struct SettingsView: View {
             ))
             .onAppear { nameDraft = settingsStore.userName }
             .onChange(of: settingsStore.userName) { _, new in nameDraft = new }
-            .task { await sync.autoSyncIfDue() }
+            .task {
+                await trakt.restoreSession()
+                await sync.autoSyncIfDue()
+            }
             .onDisappear(perform: commitNameDraft)
     }
 
@@ -46,6 +50,7 @@ struct SettingsView: View {
                 backgroundSection
                 interfaceSection
                 accentSection
+                traktSection
                 transferSection
                 driveSyncSection
                 updateSection
@@ -342,6 +347,29 @@ struct SettingsView: View {
                 .buttonStyle(PressableRowStyle())
             }
         }
+    }
+
+    // MARK: Trakt Section
+
+    private var traktSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Trakt").menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                NavigationLink {
+                    TraktSettingsView()
+                } label: {
+                    SettingsRow(icon: "arrow.triangle.2.circlepath", title: "Trakt",
+                                subtitle: traktSubtitle)
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+        }
+    }
+
+    private var traktSubtitle: String {
+        guard trakt.isConnected else { return "Sync, watchlist & scrobbling" }
+        return trakt.user.map { "Connected · @\($0.username)" } ?? "Connected"
     }
 
     // MARK: Import & Export Section

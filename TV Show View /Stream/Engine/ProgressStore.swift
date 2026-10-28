@@ -7,6 +7,9 @@ public final class ProgressStore: @unchecked Sendable {
         public var duration: TimeInterval
         public var watched: Bool
         public var updated: Date
+        /// Set by `markUnwatched`: a "reset" record that beats an older watched copy on another device.
+        /// nil for normal entries (and for files written before this existed).
+        public var reset: Bool? = nil
     }
 
     private let defaults: UserDefaults
@@ -61,9 +64,10 @@ public final class ProgressStore: @unchecked Sendable {
             if let l = entries[id] {
                 if r.updated > l.updated {
                     var n = r
-                    n.watched = r.watched || l.watched
+                    // "watched" is never lost, except when the newer record is an explicit unwatch.
+                    n.watched = r.watched || (l.watched && r.reset != true)
                     entries[id] = n
-                } else if r.watched, !l.watched {
+                } else if r.watched, !l.watched, l.reset != true {
                     entries[id]?.watched = true
                 }
             } else {
@@ -98,10 +102,14 @@ public final class ProgressStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Forgets position and watched flag. (Merge never drops "watched", so another device's older copy can bring it back.)
+    /// Forgets position and watched flag. Leaves a small reset record (not a deletion) so the unwatch
+    /// wins over another device's older "watched" copy when merging.
     public func markUnwatched(_ ids: [String]) {
         lock.lock()
-        for id in ids { entries[id] = nil }
+        let now = Date()
+        for id in ids {
+            entries[id] = Entry(position: 0, duration: 0, watched: false, updated: now, reset: true)
+        }
         persistLocked()
         lock.unlock()
     }
@@ -126,6 +134,9 @@ public final class ProgressStore: @unchecked Sendable {
     }
 
     private func trimLocked() {
+        // Reset records only need to outlive the other devices' stale copies.
+        let cutoff = Date().addingTimeInterval(-180 * 24 * 60 * 60)
+        for (id, e) in entries where e.reset == true && e.updated < cutoff { entries[id] = nil }
         let partial = entries.filter { !$0.value.watched }.map { (key: $0.key, value: $0.value) }
         if partial.count > Self.maxResumeEntries {
             for pair in oldestFirst(partial).prefix(partial.count - Self.maxResumeEntries) { entries[pair.key] = nil }
