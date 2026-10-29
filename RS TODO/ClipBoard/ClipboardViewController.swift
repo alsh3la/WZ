@@ -499,13 +499,13 @@ final class ClipboardViewController: UIViewController,
             self?.store.signOut()
             self?.showToast("Signed out")
         })
-        present(alert, animated: true)
+        presenter.present(alert, animated: true)
     }
 
     // MARK: Login sheet
 
     private func presentLogin(_ prompt: ClipboardStore.LoginPrompt) {
-        guard viewIfLoaded?.window != nil, presentedViewController == nil else {
+        guard isFreeToPresent else {
             store.resolveLogin(success: false)
             return
         }
@@ -527,16 +527,31 @@ final class ClipboardViewController: UIViewController,
         presentOverlay(sheet)
     }
 
+    /// While the search bar is active, UIKit presents the UISearchController from this screen,
+    /// so `presentedViewController` is the search controller, not nil. Treat that as "free",
+    /// and present from the top of the chain so sheets work mid-search.
+    private var isFreeToPresent: Bool {
+        guard viewIfLoaded?.window != nil else { return false }
+        guard let p = presentedViewController else { return true }
+        return p === searchController
+    }
+
+    private var presenter: UIViewController {
+        var top: UIViewController = self
+        while let next = top.presentedViewController { top = next }
+        return top
+    }
+
     private func presentOverlay(_ sheet: RSCodSheetViewController) {
         sheet.modalPresentationStyle = .overFullScreen
         sheet.modalTransitionStyle   = .crossDissolve
-        present(sheet, animated: false) { sheet.animateIn() }
+        presenter.present(sheet, animated: false) { sheet.animateIn() }
     }
 
     // MARK: Editor / note actions
 
     private func presentEditor(editing entry: ClipEntry?) {
-        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+        guard isFreeToPresent else { return }
         let store = self.store
         // New notes start in the folder you're currently filtering by.
         let defaultFolder = entry?.folderId ?? store.selectedFolderID ?? ""
@@ -598,7 +613,7 @@ final class ClipboardViewController: UIViewController,
                 catch { self.showToast(ClipboardStore.userMessage(for: error), isError: true) }
             }
         })
-        present(alert, animated: true)
+        presenter.present(alert, animated: true)
     }
 
     // MARK: Toast
@@ -715,7 +730,7 @@ final class ClipboardViewController: UIViewController,
     }
 
     private func presentDetail(_ entry: ClipEntry) {
-        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+        guard isFreeToPresent else { return }
         let sheet = ClipboardDetailSheetViewController(
             entry: entry,
             onCopy: { [weak self] in self?.copy(entry) },

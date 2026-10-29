@@ -10,7 +10,7 @@ import Combine
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns
     var id: String { rawValue }
 
     var folder: String {
@@ -18,6 +18,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .watchHistory: return "Watch History"
         case .streamAddons: return "Stream Add-ons"
         case .streamContinue: return "Stream Continue Watching"
+        case .countdowns: return "Other"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -31,6 +32,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .watchHistory: return "watch-history.json"
         case .streamAddons: return "stream-addons.json"
         case .streamContinue: return "stream-continue.json"
+        case .countdowns: return "countdowns.json"
         case .rssFeeds: return "rss-feeds.json"
         case .bookmarks: return "bookmarks.json"
         case .history: return "history.json"
@@ -41,7 +43,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var mime: String {
         switch self {
-        case .watchHistory, .streamAddons, .streamContinue: return "application/json"
+        case .watchHistory, .streamAddons, .streamContinue, .countdowns: return "application/json"
         case .bookmarks, .history, .rssFeeds: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
@@ -52,6 +54,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .watchHistory: return "Watch History"
         case .streamAddons: return "Stream Add-ons"
         case .streamContinue: return "Stream Continue Watching"
+        case .countdowns: return "Other"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -65,6 +68,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .watchHistory: return "play.rectangle.on.rectangle"
         case .streamAddons: return "puzzlepiece.extension"
         case .streamContinue: return "play.circle"
+        case .countdowns: return "timer"
         case .rssFeeds: return "dot.radiowaves.left.and.right"
         case .bookmarks: return "bookmark"
         case .history: return "clock.arrow.circlepath"
@@ -210,6 +214,25 @@ extension Array where Element == BookmarkNode {
     }
 }
 
+extension Array where Element == CountdownEvent {
+    /// Union with `remote`, matching by id, or by title + target second (calendar imports get
+    /// a fresh UUID on every device). Local wins on conflict.
+    func merged(with remote: [CountdownEvent]) -> [CountdownEvent] {
+        func key(_ e: CountdownEvent) -> String {
+            "\(e.title.lowercased())|\(Int(e.targetDate.timeIntervalSince1970))"
+        }
+        var ids = Set(map(\.id))
+        var keys = Set(map(key))
+        var result = self
+        for r in remote where !ids.contains(r.id) && !keys.contains(key(r)) {
+            result.append(r)
+            ids.insert(r.id)
+            keys.insert(key(r))
+        }
+        return result
+    }
+}
+
 extension BrowserSettingsStore {
     /// Union by id and by (url, visit second), newest first, capped at 500.
     func mergeHistory(_ remote: [BrowserHistoryEntry]) {
@@ -269,6 +292,12 @@ final class DriveSyncEngine: ObservableObject {
             UserDefaults.standard.set(true, forKey: "DriveSync.streamTargetsAdded")
             enabled.insert(.streamAddons)
             enabled.insert(.streamContinue)
+            UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+        }
+        // Existing installs: switch Countdowns ("Other") on once.
+        if !UserDefaults.standard.bool(forKey: "DriveSync.countdownsAdded") {
+            UserDefaults.standard.set(true, forKey: "DriveSync.countdownsAdded")
+            enabled.insert(.countdowns)
             UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
         }
         // Stream player closed / add-ons changed: back up ~1 min later.
@@ -371,7 +400,7 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue:
+        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue, .countdowns:
             try await tolerantPull()
             try await push(t)
         case .userName:
@@ -428,6 +457,10 @@ final class DriveSyncEngine: ObservableObject {
             return try await StreamDriveSync.exportAddons()
         case .streamContinue:
             throw DriveSyncError.notWired(t.title)   // per-device files: handled in push()
+        case .countdowns:
+            let events = CountdownView.loadEvents()
+            guard !events.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
+            return try JSONEncoder().encode(events)
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -478,6 +511,11 @@ final class DriveSyncEngine: ObservableObject {
             try await StreamDriveSync.mergeAddons(data)
         case .streamContinue:
             break   // handled above
+        case .countdowns:
+            let remote = try JSONDecoder().decode([CountdownEvent].self, from: data)
+            let merged = CountdownView.loadEvents().merged(with: remote)
+            CountdownView.saveEvents(merged)
+            NotificationManager.rescheduleAll(merged)
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:
