@@ -14,7 +14,7 @@
 //  Setup (once):
 //    1. Target → Signing & Capabilities → + Capability → Background Modes → "Background fetch".
 //    2. Info.plist:
-//         BGTaskSchedulerPermittedIdentifiers = [ "com.RS.Grrim.rssrefresh" ]   (must equal `taskID`)
+//         BGTaskSchedulerPermittedIdentifiers = [ "com.RS.Grim.rssrefresh" ]   (must equal `taskID`)
 //    3. Call `RSSBackgroundRefresh.register()` once at launch — in the App's init() or
 //       application(_:didFinishLaunchingWithOptions:). It must run before launch finishes.
 //
@@ -79,7 +79,7 @@ enum RSSNotifier {
 
 enum RSSBackgroundRefresh {
     /// Must match an entry in Info.plist → BGTaskSchedulerPermittedIdentifiers.
-    static let taskID = "com.RS.Grrim.rssrefresh"
+    static let taskID = "com.RS.Grim.rssrefresh"
 
     /// Call once at launch, before the app finishes launching.
     static func register() {

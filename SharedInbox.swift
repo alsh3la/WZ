@@ -24,7 +24,7 @@ import Foundation
 enum SharedInbox {
 
     /// Must match the App Group enabled on the app AND the share extension.
-    static let appGroupID = "group.com.RS.Grrim"
+    static let appGroupID = "group.RS.Grim"
 
     /// Imported files land here, inside the app's Documents folder
     /// (nil = Documents root, where the Library / Music / Watch tabs look).

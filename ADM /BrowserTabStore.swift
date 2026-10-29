@@ -13,7 +13,7 @@
 import UIKit
 
 enum BrowserTabStore {
-    private static let queue = DispatchQueue(label: "\(Bundle.main.bundleIdentifier ?? "Com.RS.Grrim").browser.tabstore", qos: .utility)
+    private static let queue = DispatchQueue(label: "\(Bundle.main.bundleIdentifier ?? "Com.RS.Grim").browser.tabstore", qos: .utility)
 
     private static func folder(_ name: String, in base: FileManager.SearchPathDirectory) -> URL {
         let url = FileManager.default.urls(for: base, in: .userDomainMask)[0]

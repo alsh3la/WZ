@@ -27,7 +27,7 @@ final class BackgroundRefreshScheduler {
 
     /// Must exactly match the string in Info.plist's
     /// BGTaskSchedulerPermittedIdentifiers array.
-    private let taskIdentifier = "com.RS.Grrim.refreshLoadouts"
+    private let taskIdentifier = "com.RS.Grim.refreshLoadouts"
 
     /// Don't scan more often than this even if iOS is willing to grant
     /// the background task more frequently — wzstats.gg doesn't need

@@ -2,96 +2,96 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-<key>BGTaskSchedulerPermittedIdentifiers</key>
-<array>
-<string>com.RS.Grrim.refreshLoadouts</string>
-<string>com.RS.Grrim.rssrefresh</string>
-</array>
-<key>CFBundleDevelopmentRegion</key>
-<string>$(DEVELOPMENT_LANGUAGE)</string>
-<key>CFBundleDisplayName</key>
-<string>Grim</string>
-<key>CFBundleExecutable</key>
-<string>$(EXECUTABLE_NAME)</string>
-<key>CFBundleIdentifier</key>
-<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-<key>CFBundleInfoDictionaryVersion</key>
-<string>6.0</string>
-<key>CFBundleName</key>
-<string>$(PRODUCT_NAME)</string>
-<key>CFBundlePackageType</key>
-<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
-<key>CFBundleShortVersionString</key>
-<string>$(MARKETING_VERSION)</string>
-<key>CFBundleURLTypes</key>
-<array>
-<dict>
-<key>CFBundleTypeRole</key>
-<string>Editor</string>
-<key>CFBundleURLName</key>
-<string>google-oauth</string>
-<key>CFBundleURLSchemes</key>
-<array>
-<string>com.googleusercontent.apps.686259148484-lpnphol2mulu1at5t06uf6rn8thrro5f</string>
-</array>
-</dict>
-<dict>
-<key>CFBundleTypeRole</key>
-<string>Editor</string>
-<key>CFBundleURLName</key>
-<string>grim-share</string>
-<key>CFBundleURLSchemes</key>
-<array>
-<string>grim</string>
-</array>
-</dict>
-</array>
-<key>CFBundleVersion</key>
-<string>$(CURRENT_PROJECT_VERSION)</string>
-<key>LSRequiresIPhoneOS</key>
-<true/>
-<key>LSSupportsOpeningDocumentsInPlace</key>
-<true/>
-<key>NSAppTransportSecurity</key>
-<dict>
-<key>NSAllowsArbitraryLoads</key>
-<true/>
-<key>NSAllowsArbitraryLoadsInWebContent</key>
-<true/>
-</dict>
-<key>NSBonjourServices</key>
-<array>
-<string>_rsdrop._tcp</string>
-<string>_rsdrop._udp</string>
-</array>
-<key>NSCalendarsFullAccessUsageDescription</key>
-<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
-<key>NSCalendarsUsageDescription</key>
-<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
-<key>NSFaceIDUsageDescription</key>
-<string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
-<key>NSLocalNetworkUsageDescription</key>
-<string>Send files between your devices, and receive pages sent from your computer's browser extension, over your local network.</string>
-<key>NSPhotoLibraryAddUsageDescription</key>
-<string>This app needs access to save TinEye reverse image search results to your photo library.</string>
-<key>NSPhotoLibraryUsageDescription</key>
-<string>This app needs access to your photo library so you can choose photos and videos to import, and to save downloaded media.</string>
-<key>TraktClientID</key>
-<string>1yhGDV9rDB8zTYH67HpjzCwjQX6ZqIbFb5djMCNXolE</string>
-<key>TraktRedirectHost</key>
-<string>trakt-auth.alsh3la991.workers.dev</string>
-<key>UIBackgroundModes</key>
-<array>
-<string>fetch</string>
-<string>audio</string>
-<string>bluetooth-peripheral</string>
-<string>processing</string>
-</array>
-<key>UIDesignRequiresCompatibility</key>
-<true/>
-<key>UIFileSharingEnabled</key>
-<true/>
-<key>UILaunchScreen</key>
-<dict/>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.RS.Grim.refreshLoadouts</string>
+		<string>com.RS.Grim.rssrefresh</string>
+	</array>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Grim</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>google-oauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.686259148484-lpnphol2mulu1at5t06uf6rn8thrro5f</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>grim-share</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>grim</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_rsdrop._tcp</string>
+		<string>_rsdrop._udp</string>
+	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Send files between your devices, and receive pages sent from your computer's browser extension, over your local network.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>This app needs access to save TinEye reverse image search results to your photo library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>This app needs access to your photo library so you can choose photos and videos to import, and to save downloaded media.</string>
+	<key>TraktClientID</key>
+	<string>1yhGDV9rDB8zTYH67HpjzCwjQX6ZqIbFb5djMCNXolE</string>
+	<key>TraktRedirectHost</key>
+	<string>trakt-auth.alsh3la991.workers.dev</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>audio</string>
+		<string>bluetooth-peripheral</string>
+		<string>processing</string>
+	</array>
+	<key>UIDesignRequiresCompatibility</key>
+	<true/>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict/>
 </dict>
 </plist>
