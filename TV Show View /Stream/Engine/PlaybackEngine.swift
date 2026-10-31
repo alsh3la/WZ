@@ -10,6 +10,27 @@ public struct StreamAudioTrack: Identifiable, Hashable, Sendable {
     public let title: String
 }
 
+/// One subtitle track inside the stream itself (VLC draws it; there is no external file).
+public struct StreamEmbeddedSubtitle: Identifiable, Hashable, Sendable {
+    /// VLC's subtitle track index (what `currentVideoSubTitleIndex` takes).
+    public let id: Int
+    public let title: String
+}
+
+/// How the picture is fitted to the screen.
+public enum VideoAspect: String, CaseIterable, Identifiable, Sendable {
+    case fit, fill, wide, standard
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .fit: return "Fit"
+        case .fill: return "Fill"
+        case .wide: return "16:9"
+        case .standard: return "4:3"
+        }
+    }
+}
+
 /// Owns the one `VLCMediaPlayer` used for streams. Hand `engine.player` to `PlayerSurface`;
 /// drive everything else from here. (Local files use the separate `VLCPlayerViewController`.)
 ///
@@ -50,6 +71,11 @@ public final class PlaybackEngine {
     /// Audio tracks of the playing stream (empty until it is ready, or when it has a single track).
     public private(set) var audioTracks: [StreamAudioTrack] = []
     public private(set) var selectedAudioID: Int?
+    /// Subtitle tracks inside the stream itself (empty until it is ready, or when it has none).
+    public private(set) var embeddedSubtitles: [StreamEmbeddedSubtitle] = []
+    public private(set) var selectedEmbeddedID: Int?
+    /// Fit / Fill / 16:9 / 4:3. Remembered across launches.
+    public private(set) var aspect: VideoAspect = .fit
     /// `StreamSource.healthKey` of the server the user last picked by hand; tried first on later plays.
     public private(set) var preferredSourceKey: String?
     /// Playback speed (1 normally, 2 while the player is long-pressed).
@@ -79,6 +105,9 @@ public final class PlaybackEngine {
     /// Local resume positions always win; this is only consulted when `startAt` is nil and nothing is saved.
     @ObservationIgnored public var remoteResumeFraction: (@MainActor (Episode) -> Double?)?
     @ObservationIgnored private var pendingFraction: Double?
+    /// Linked Source (beta): maps the current episode to the same episode of a linked title in another add-on,
+    /// so that title's streams are listed too. Set by the hub per title; nil when the title has no link.
+    @ObservationIgnored public var linkedEpisode: (@MainActor (Episode) async -> Episode?)?
 
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
@@ -86,9 +115,12 @@ public final class PlaybackEngine {
     /// Every episode of the title being played (empty for a single movie).
     public var episodes: [Episode] { queue }
 
+    /// The episode after the current one. Specials (season 0, sorted last) are never reached by auto-advance
+    /// from a regular episode; they only chain among themselves once you are already in one.
     public var nextEpisode: Episode? {
-        guard let episode, let i = queue.firstIndex(where: { $0.id == episode.id }), i + 1 < queue.count else { return nil }
-        return queue[i + 1]
+        guard let episode, let i = queue.firstIndex(where: { $0.id == episode.id }) else { return nil }
+        let rest = queue[(i + 1)...]
+        return episode.season == 0 ? rest.first : rest.first { $0.season != 0 }
     }
 
     private let client: QrmziClient
@@ -107,6 +139,7 @@ public final class PlaybackEngine {
     @ObservationIgnored private var subtitleFetchTask: Task<Void, Never>?
     @ObservationIgnored private var subtitleLoadTask: Task<Void, Never>?
     @ObservationIgnored private var audioPrefApplied = false
+    @ObservationIgnored private var embeddedPrefApplied = false
     @ObservationIgnored private var isBackgrounded = false
     @ObservationIgnored private var resumeAfterInterruption = false
     @ObservationIgnored private var resyncTask: Task<Void, Never>?
@@ -115,11 +148,15 @@ public final class PlaybackEngine {
     private static let subtitleLanguageKey = "qrmzi.subtitle.language"
     private static let preferredSourceDefaultsKey = "qrmzi.source.preferred"
     private static let audioLanguageKey = "qrmzi.audio.language"
+    private static let aspectKey = "qrmzi.player.aspect"
+    /// Subtitle language used until the user picks a track themselves (Arabic if never set).
+    static let defaultSubtitleLanguageKey = "qrmzi.subtitle.defaultLanguage"
 
     public init(client: QrmziClient = .shared, progress: ProgressStore = ProgressStore()) {
         self.client = client
         self.progress = progress
         preferredSourceKey = UserDefaults.standard.string(forKey: Self.preferredSourceDefaultsKey)
+        aspect = UserDefaults.standard.string(forKey: Self.aspectKey).flatMap(VideoAspect.init(rawValue:)) ?? .fit
         startTicker()
         observeLifecycle()
     }
@@ -427,6 +464,43 @@ public final class PlaybackEngine {
         player.rate = value
     }
 
+    // MARK: Aspect ratio
+
+    public func setAspect(_ mode: VideoAspect) {
+        aspect = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.aspectKey)
+        applyAspect()
+    }
+
+    public func cycleAspect() {
+        let all = VideoAspect.allCases
+        setAspect(all[((all.firstIndex(of: aspect) ?? 0) + 1) % all.count])
+    }
+
+    /// Fit: the video as is. Fill: cropped to the screen's own shape. 16:9 / 4:3: stretched to that shape.
+    /// Re-applied whenever a stream starts playing (VLC forgets it with the old video output).
+    private func applyAspect() {
+        let size = UIScreen.main.bounds.size
+        let screen = "\(Int(size.width.rounded())):\(Int(size.height.rounded()))"
+        switch aspect {
+        case .fit:      setVLCAspect(nil);    setVLCCrop(nil)
+        case .fill:     setVLCAspect(nil);    setVLCCrop(screen)
+        case .wide:     setVLCCrop(nil);      setVLCAspect("16:9")
+        case .standard: setVLCCrop(nil);      setVLCAspect("4:3")
+        }
+    }
+
+    // If MobileVLCKit types these differently, these two helpers are the only place to adjust.
+    private func setVLCAspect(_ value: String?) {
+        if let value { value.withCString { player.videoAspectRatio = UnsafeMutablePointer(mutating: $0) } }
+        else { player.videoAspectRatio = nil }
+    }
+
+    private func setVLCCrop(_ value: String?) {
+        if let value { value.withCString { player.videoCropGeometry = UnsafeMutablePointer(mutating: $0) } }
+        else { player.videoCropGeometry = nil }
+    }
+
     public func togglePlayPause() {
         if player.isPlaying { player.pause() } else { player.play() }
     }
@@ -500,14 +574,28 @@ public final class PlaybackEngine {
         let gen = collectGeneration
         sourcesLoading = true
         let client = self.client
+        let linked = linkedEpisode
         collectTask = Task { [weak self] in
-            let batches = await client.streamBatches(for: episode)
-            for await batch in batches {
-                guard let self, !Task.isCancelled, gen == self.collectGeneration else { return }
-                await self.merge(batch, generation: gen)
+            guard let self else { return }
+            // The episode's own add-ons, and (Linked Source) the linked title's, in parallel.
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self.drain(await client.streamBatches(for: episode), generation: gen) }
+                if let linked {
+                    group.addTask {
+                        guard let mapped = await linked(episode), mapped.id != episode.id else { return }
+                        await self.drain(await client.streamBatches(for: mapped), generation: gen)
+                    }
+                }
             }
-            guard let self, gen == self.collectGeneration else { return }
+            guard gen == self.collectGeneration else { return }
             self.sourcesLoading = false
+        }
+    }
+
+    private func drain(_ batches: AsyncStream<[StreamSource]>, generation gen: Int) async {
+        for await batch in batches {
+            guard !Task.isCancelled, gen == collectGeneration else { return }
+            await merge(batch, generation: gen)
         }
     }
 
@@ -557,6 +645,7 @@ public final class PlaybackEngine {
                     await health.success(next.server)
                     source = next
                     state = .playing
+                    applyAspect()
                     return
                 }
                 await health.failure(next.server)
@@ -582,6 +671,7 @@ public final class PlaybackEngine {
                 await health.success(candidate.server)
                 source = candidate
                 state = .playing
+                applyAspect()
                 return
             }
             await health.failure(candidate.server)
@@ -638,12 +728,17 @@ public final class PlaybackEngine {
         player.currentAudioTrackIndex = Int32(track.id)
         selectedAudioID = track.id
         UserDefaults.standard.set(track.title.lowercased(), forKey: Self.audioLanguageKey)
+        if let id = episode?.mediaID { TrackPreferenceStore.shared.setAudio(track.title.lowercased(), for: id) }
     }
 
+    /// Also resets the embedded subtitle tracks: both belong to the stream that is going away.
     private func clearAudio() {
         audioTracks = []
         selectedAudioID = nil
         audioPrefApplied = false
+        embeddedSubtitles = []
+        selectedEmbeddedID = nil
+        embeddedPrefApplied = false
     }
 
     /// "Track 1 - [English]" -> "English".
@@ -653,6 +748,12 @@ public final class PlaybackEngine {
             if !inner.isEmpty { return inner }
         }
         return raw
+    }
+
+    /// This title's own audio pick, else the last pick on any title.
+    private var preferredAudioLanguage: String? {
+        if let id = episode?.mediaID, let own = TrackPreferenceStore.shared.audio(for: id) { return own }
+        return UserDefaults.standard.string(forKey: Self.audioLanguageKey)
     }
 
     private func refreshAudioTracks() {
@@ -676,7 +777,7 @@ public final class PlaybackEngine {
 
         if !audioPrefApplied, !tracks.isEmpty {
             audioPrefApplied = true
-            if let pref = UserDefaults.standard.string(forKey: Self.audioLanguageKey), !pref.isEmpty,
+            if let pref = preferredAudioLanguage, !pref.isEmpty,
                let match = tracks.first(where: { $0.title.lowercased() == pref })
                     ?? tracks.first(where: { $0.title.lowercased().contains(pref) }) {
                 player.currentAudioTrackIndex = Int32(match.id)
@@ -691,8 +792,71 @@ public final class PlaybackEngine {
 
     /// `nil` turns subtitles off. The language is remembered and auto-selected on later episodes.
     public func selectSubtitle(_ sub: Subtitle?) {
-        UserDefaults.standard.set(sub?.language.lowercased() ?? "", forKey: Self.subtitleLanguageKey)
+        rememberSubtitleLanguage(sub?.language.lowercased() ?? "")
         activateSubtitle(sub, auto: false)
+        if selectedEmbeddedID != nil || sub == nil { setEmbeddedIndex(-1); selectedEmbeddedID = nil }
+    }
+
+    /// Picks a subtitle track that is inside the stream. Turns the external one off (never two at once).
+    public func selectEmbeddedSubtitle(_ track: StreamEmbeddedSubtitle) {
+        rememberSubtitleLanguage(Self.languageCode(Self.baseName(track.title)))
+        activateSubtitle(nil, auto: false)
+        setEmbeddedIndex(track.id)
+        selectedEmbeddedID = track.id
+    }
+
+    /// Global last pick (used by titles without their own) plus this title's own.
+    private func rememberSubtitleLanguage(_ lang: String) {
+        UserDefaults.standard.set(lang, forKey: Self.subtitleLanguageKey)
+        if let id = episode?.mediaID { TrackPreferenceStore.shared.setSubtitle(lang, for: id) }
+    }
+
+    private func setEmbeddedIndex(_ index: Int) { player.currentVideoSubTitleIndex = .init(index) }
+
+    /// "English 2" -> "English".
+    private static func baseName(_ title: String) -> String {
+        title.replacingOccurrences(of: #"\s+\d+$"#, with: "", options: .regularExpression)
+    }
+
+    /// Mirrors `refreshAudioTracks`: lists VLC's own subtitle tracks, applies the language preference once,
+    /// and makes sure an embedded and an external subtitle are never drawn together.
+    private func refreshEmbeddedSubtitles() {
+        let names = (player.videoSubTitlesNames as? [String]) ?? []
+        let indexes = (player.videoSubTitlesIndexes as? [NSNumber]) ?? []
+        guard names.count == indexes.count else { return }
+
+        var pairs: [(index: Int, name: String)] = []
+        for (n, i) in zip(names, indexes) where i.intValue >= 0 {   // -1 is VLC's "Disable"
+            pairs.append((i.intValue, Self.cleanTrackName(n)))
+        }
+        var totals: [String: Int] = [:]
+        for p in pairs { totals[p.name, default: 0] += 1 }
+        var seen: [String: Int] = [:]
+        let tracks: [StreamEmbeddedSubtitle] = pairs.map { p in
+            seen[p.name, default: 0] += 1
+            let title = (totals[p.name] ?? 0) > 1 ? "\(p.name) \(seen[p.name] ?? 1)" : p.name
+            return StreamEmbeddedSubtitle(id: p.index, title: title)
+        }
+        if tracks != embeddedSubtitles { embeddedSubtitles = tracks }
+        guard !tracks.isEmpty else { return }
+
+        var current = Int(player.currentVideoSubTitleIndex)
+        if !embeddedPrefApplied {
+            embeddedPrefApplied = true
+            let pref = preferredSubtitleLanguage
+            if selectedSubtitle != nil || pref.isEmpty {
+                // An external one is showing, or subtitles are off for this title: silence VLC's default track.
+                if current >= 0 { setEmbeddedIndex(-1); current = -1 }
+            } else if let match = tracks.first(where: { Self.sameLanguage(Self.baseName($0.title), pref) }) {
+                setEmbeddedIndex(match.id)
+                current = match.id
+            }
+        } else if selectedSubtitle != nil, current >= 0 {
+            setEmbeddedIndex(-1)
+            current = -1
+        }
+        let selected = tracks.contains { $0.id == current } ? current : nil
+        if selected != selectedEmbeddedID { selectedEmbeddedID = selected }
     }
 
     public func adjustSubtitleDelay(by seconds: TimeInterval) {
@@ -740,20 +904,43 @@ public final class PlaybackEngine {
         return l == "ar" || l == "ara" || l == "arabic" || l.hasPrefix("ar-") || l.hasPrefix("ar_")
     }
 
-    static func sameLanguage(_ a: String, _ b: String) -> Bool {
-        a.lowercased() == b.lowercased() || (isArabic(a) && isArabic(b))
+    private static let iso3to2: [String: String] = [
+        "ara": "ar", "arabic": "ar", "eng": "en", "english": "en", "fra": "fr", "fre": "fr", "french": "fr",
+        "spa": "es", "spanish": "es", "deu": "de", "ger": "de", "german": "de", "ita": "it", "italian": "it",
+        "tur": "tr", "turkish": "tr", "hin": "hi", "hindi": "hi", "fas": "fa", "per": "fa", "persian": "fa",
+        "urd": "ur", "urdu": "ur", "por": "pt", "portuguese": "pt", "rus": "ru", "russian": "ru",
+        "jpn": "ja", "japanese": "ja", "kor": "ko", "korean": "ko", "zho": "zh", "chi": "zh", "chinese": "zh",
+        "nld": "nl", "dut": "nl", "dutch": "nl", "pol": "pl", "polish": "pl",
+    ]
+
+    /// "eng" / "en-US" / "english" -> "en".
+    static func languageCode(_ raw: String) -> String {
+        let l = raw.lowercased().trimmingCharacters(in: .whitespaces)
+        let base = l.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? l
+        return iso3to2[base] ?? base
+    }
+
+    static func sameLanguage(_ a: String, _ b: String) -> Bool { languageCode(a) == languageCode(b) }
+
+    /// Changes the default subtitle language and drops the remembered pick so it takes effect right away.
+    public func setDefaultSubtitleLanguage(_ code: String) {
+        UserDefaults.standard.set(code, forKey: Self.defaultSubtitleLanguageKey)
+        UserDefaults.standard.removeObject(forKey: Self.subtitleLanguageKey)
     }
 
     /// Saved choice; Arabic until the user picks something else. "" means they turned subtitles off.
     private var preferredSubtitleLanguage: String {
-        UserDefaults.standard.string(forKey: Self.subtitleLanguageKey) ?? "ar"
+        if let id = episode?.mediaID, let own = TrackPreferenceStore.shared.subtitle(for: id) { return own }
+        return UserDefaults.standard.string(forKey: Self.subtitleLanguageKey)
+            ?? UserDefaults.standard.string(forKey: Self.defaultSubtitleLanguageKey)
+            ?? "ar"
     }
 
     /// Preferred language first, then Arabic, then the rest (original order kept inside each group).
     private static func prioritized(_ list: [Subtitle], preferred pref: String) -> [Subtitle] {
         func rank(_ s: Subtitle) -> Int {
             if !pref.isEmpty, sameLanguage(s.language, pref) { return 0 }
-            return isArabic(s.language) ? 1 : 2
+            return sameLanguage(s.language, UserDefaults.standard.string(forKey: defaultSubtitleLanguageKey) ?? "ar") ? 1 : 2
         }
         return list.enumerated()
             .sorted { a, b in
@@ -769,13 +956,14 @@ public final class PlaybackEngine {
         guard !fresh.isEmpty else { return }
         let pref = preferredSubtitleLanguage
         subtitleTracks = Self.prioritized(subtitleTracks + fresh, preferred: pref)
-        guard selectedSubtitle == nil, !pref.isEmpty,
+        guard selectedSubtitle == nil, selectedEmbeddedID == nil, !pref.isEmpty,
               let match = subtitleTracks.first(where: { Self.sameLanguage($0.language, pref) }) else { return }
         activateSubtitle(match, auto: true)
     }
 
     private func activateSubtitle(_ sub: Subtitle?, auto: Bool) {
         subtitleLoadTask?.cancel()
+        if sub != nil, selectedEmbeddedID != nil { setEmbeddedIndex(-1); selectedEmbeddedID = nil }
         selectedSubtitle = sub
         subtitleDelay = 0
         cues = []
@@ -863,6 +1051,7 @@ public final class PlaybackEngine {
         if !isBackgrounded {   // nothing is drawn in the background; skip the UI-only work
             updateSubtitle(at: now)
             refreshAudioTracks()
+            refreshEmbeddedSubtitles()
         }
         saveProgress(force: false)
 
@@ -880,5 +1069,63 @@ public final class PlaybackEngine {
             progress.save(id: episode.id, position: position, duration: duration)
             lastSavedPosition = position
         }
+    }
+}
+
+
+/// Audio / subtitle language picks per title, keyed by the show's meta id. Local to this device.
+/// A title's own pick wins; titles without one fall back to the global last pick.
+final class TrackPreferenceStore: @unchecked Sendable {
+    static let shared = TrackPreferenceStore()
+
+    struct Entry: Codable {
+        var audio: String?
+        var subtitle: String?   // "" means subtitles off
+        var updated: Date
+    }
+
+    private static let maxEntries = 300
+    private let defaults = UserDefaults.standard
+    private let key = "qrmzi.trackPrefs.v1"
+    private let lock = NSLock()
+    private var entries: [String: Entry]
+
+    private init() {
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
+            entries = decoded
+        } else {
+            entries = [:]
+        }
+    }
+
+    func audio(for id: String) -> String? { lock.lock(); defer { lock.unlock() }; return entries[id]?.audio }
+    func subtitle(for id: String) -> String? { lock.lock(); defer { lock.unlock() }; return entries[id]?.subtitle }
+    func has(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return entries[id] != nil }
+
+    func setAudio(_ value: String, for id: String) { update(id) { $0.audio = value } }
+    func setSubtitle(_ value: String, for id: String) { update(id) { $0.subtitle = value } }
+
+    func clear(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        entries[id] = nil
+        persistLocked()
+    }
+
+    private func update(_ id: String, _ change: (inout Entry) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        var e = entries[id] ?? Entry(audio: nil, subtitle: nil, updated: Date())
+        change(&e)
+        e.updated = Date()
+        entries[id] = e
+        persistLocked()
+    }
+
+    private func persistLocked() {
+        if entries.count > Self.maxEntries {
+            let oldest = entries.sorted { $0.value.updated < $1.value.updated }.prefix(entries.count - Self.maxEntries)
+            for (k, _) in oldest { entries[k] = nil }
+        }
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
     }
 }

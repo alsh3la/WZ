@@ -57,10 +57,12 @@ public actor AddonClient {
         if let hit = catalogCache.get(path) { return hit }
 
         let dto: CatalogDTO = try await fetch(url(path), timeout: requestTimeout, retries: 1)
+        let catalogName = m.catalogs?.first { $0.type == type && $0.id == id }?.name
         let items = (dto.metas ?? []).compactMap { m2 -> CatalogItem? in
             guard let name = m2.name, !name.isEmpty else { return nil }
             return CatalogItem(itemID: m2.id, type: m2.type ?? type, name: name,
-                               poster: .lenient(m2.poster), addonID: manifestURL.absoluteString, addonName: m.name)
+                               poster: .lenient(m2.poster), addonID: manifestURL.absoluteString, addonName: m.name,
+                               catalogName: catalogName)
         }
         catalogCache.set(path, items)
         return items
@@ -77,7 +79,7 @@ public actor AddonClient {
         guard let meta = dto.meta else { throw AddonError.notFound }
         let mediaType = meta.type ?? type
 
-        var episodes = (meta.videos ?? []).enumerated().map { index, v in
+        let listed = (meta.videos ?? []).enumerated().map { index, v in
             Episode(
                 id: v.id, mediaID: meta.id, type: mediaType,
                 title: v.title ?? v.name ?? "Episode \(v.episode ?? index + 1)",
@@ -85,10 +87,29 @@ public actor AddonClient {
                 thumbnail: .lenient(v.thumbnail), overview: v.overview
             )
         }
-        .sorted { a, b in
-            let sa = a.season == 0 ? Int.max : a.season   // specials last
-            let sb = b.season == 0 ? Int.max : b.season
-            return (sa, a.number) < (sb, b.number)
+        // Some add-ons merge several seasons / sub-series into ONE season and restart `episode` for each
+        // (e.g. 132 videos, numbers 1...39 repeated). Sorting by number would interleave them (E1, E1, E1, E1, E2, ...),
+        // so when numbers collide the add-on's own order is kept and the episodes are numbered 1...N in that order.
+        // Season Layout can then split them correctly.
+        var seenKeys = Set<String>()
+        let collides = listed.contains { $0.season != 0 && !seenKeys.insert("\($0.season)|\($0.number)").inserted }
+        var episodes: [Episode]
+        if collides {
+            var counters: [Int: Int] = [:]
+            let regular = listed.filter { $0.season != 0 }.map { e -> Episode in
+                counters[e.season, default: 0] += 1
+                return Episode(id: e.id, mediaID: e.mediaID, type: e.type, title: e.title, season: e.season,
+                               number: counters[e.season] ?? 1, thumbnail: e.thumbnail, overview: e.overview)
+            }
+            let specials = listed.filter { $0.season == 0 }
+            episodes = regular.enumerated().sorted { ($0.element.season, $0.offset) < ($1.element.season, $1.offset) }.map(\.element)
+                + specials
+        } else {
+            episodes = listed.sorted { a, b in
+                let sa = a.season == 0 ? Int.max : a.season   // specials last
+                let sb = b.season == 0 ? Int.max : b.season
+                return (sa, a.number) < (sb, b.number)
+            }
         }
         if episodes.isEmpty { // movies, or addons without a video list
             episodes = [Episode(id: meta.id, mediaID: meta.id, type: mediaType, title: meta.name ?? "Play",

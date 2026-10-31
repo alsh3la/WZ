@@ -82,10 +82,18 @@ public final class ProgressStore: @unchecked Sendable {
         lock.lock()
         var e = entries[id] ?? Entry(position: 0, duration: 0, watched: true, updated: Date())
         e.watched = true
+        e.reset = nil   // a new watch replaces the "unwatched" tombstone
         e.updated = Date()
         entries[id] = e
         persistLocked()
         lock.unlock()
+    }
+
+    /// Ids (among `ids`) the user explicitly marked unwatched. Used to stop remote sources (Trakt)
+    /// from bringing them back as watched.
+    public func unwatchedTombstones(among ids: [String]) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return ids.filter { entries[$0]?.reset == true && entries[$0]?.watched == false }
     }
 
     /// Batch version: one write for the whole selection.
@@ -95,6 +103,7 @@ public final class ProgressStore: @unchecked Sendable {
         for id in ids {
             var e = entries[id] ?? Entry(position: 0, duration: 0, watched: true, updated: now)
             e.watched = true
+            e.reset = nil
             e.updated = now
             entries[id] = e
         }

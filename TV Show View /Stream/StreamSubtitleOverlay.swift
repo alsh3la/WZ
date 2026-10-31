@@ -22,6 +22,13 @@ struct StreamSubtitleOverlay: View {
 
     private let regionHeight: CGFloat = 130
 
+    // Re-render when the style keys change, so the Display tab's preview and the player update live.
+    @AppStorage("vlcSubFontSize") private var watchSize = 0
+    @AppStorage("vlcSubFontColor") private var watchColor = 0
+    @AppStorage("vlcSubBgOpacity") private var watchBg = 0
+    @AppStorage("vlcSubPositionX") private var watchX = 0.5
+    @AppStorage("vlcSubPositionY") private var watchY = 1.0
+
     var body: some View {
         let style = Style.load()
         GeometryReader { geo in

@@ -92,10 +92,11 @@ struct StreamBundle: Codable {
     var infoSources: [OMDBOverrideEntry]?
     var plugins: [PluginLink]?
     var tvmazeMatches: [TVMazeOverrideEntry]?
+    var linkedSources: [LinkedSourceEntry]?
 
     enum CodingKeys: String, CodingKey {
         case entries, progress, favorites, collections, posters, backdrops
-        case seasonLayouts, thumbnailSources, infoSources, plugins, tvmazeMatches
+        case seasonLayouts, thumbnailSources, infoSources, plugins, tvmazeMatches, linkedSources
     }
 }
 
@@ -114,6 +115,7 @@ extension StreamBundle {
         infoSources = c.lossyArray(.infoSources)
         plugins = c.lossyArray(.plugins)
         tvmazeMatches = c.lossyArray(.tvmazeMatches)
+        linkedSources = c.lossyArray(.linkedSources)
     }
 
     var isEmpty: Bool {
@@ -121,6 +123,7 @@ extension StreamBundle {
             && (collections ?? []).isEmpty && (posters ?? []).isEmpty && (backdrops ?? []).isEmpty
             && (seasonLayouts ?? []).isEmpty && (thumbnailSources ?? []).isEmpty
             && (infoSources ?? []).isEmpty && (plugins ?? []).isEmpty && (tvmazeMatches ?? []).isEmpty
+            && (linkedSources ?? []).isEmpty
     }
 
     /// Only the fields that belong to one section.
@@ -136,7 +139,7 @@ extension StreamBundle {
         case .customizations:
             b.posters = posters; b.backdrops = backdrops; b.seasonLayouts = seasonLayouts
             b.thumbnailSources = thumbnailSources; b.infoSources = infoSources
-            b.plugins = plugins; b.tvmazeMatches = tvmazeMatches
+            b.plugins = plugins; b.tvmazeMatches = tvmazeMatches; b.linkedSources = linkedSources
         }
         return b
     }
@@ -315,7 +318,8 @@ enum StreamDriveSync {
             thumbnailSources: TMDBStore.shared.snapshotOverrides(),
             infoSources: OMDBStore.shared.snapshotOverrides(),
             plugins: plugins,
-            tvmazeMatches: TVMazeStore.shared.snapshotPins()
+            tvmazeMatches: TVMazeStore.shared.snapshotPins(),
+            linkedSources: hub.links.snapshot()
         )
     }
 
@@ -334,6 +338,7 @@ enum StreamDriveSync {
         if let v = b.thumbnailSources { TMDBStore.shared.mergeOverrides(v) }
         if let v = b.infoSources { OMDBStore.shared.mergeOverrides(v) }
         if let v = b.tvmazeMatches { TVMazeStore.shared.mergePins(v) }
+        if let v = b.linkedSources { hub.links.merge(v) }
         if let plugins = b.plugins, !plugins.isEmpty {
             Task {
                 if await QrmziClient.shared.mergePlugins(plugins) > 0 {

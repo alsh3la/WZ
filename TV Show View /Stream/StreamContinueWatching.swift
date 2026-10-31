@@ -111,7 +111,7 @@ struct ContinueRail: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(entries) { entry in
                         NavigationLink(value: entry.catalogItem) { ContinueCard(entry: entry) }
-                            .buttonStyle(.plain)
+                            .buttonStyle(CardPressStyle())
                             .contextMenu {
                                 PosterMenuButtons(item: entry.catalogItem)
                                 Button(role: .destructive) { hub.history.remove(entry.id) } label: {

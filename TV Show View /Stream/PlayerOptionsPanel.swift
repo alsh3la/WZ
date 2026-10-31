@@ -48,8 +48,22 @@ struct PlayerOptionsPanel: View {
     @AppStorage(IntroSkip.secondsKey) private var introSeconds = IntroSkip.defaultSeconds
     @AppStorage(IntroSkip.windowKey) private var introWindow = IntroSkip.defaultWindow
     @AppStorage(IntroSkip.dbKey) private var introUseDB = true
+    @AppStorage(PlaybackEngine.defaultSubtitleLanguageKey) private var defaultSubLang = "ar"
 
-    enum Tab { case sources, audio, subtitles, episodes, intro }
+    private static let subtitleLanguages: [(code: String, name: String)] = [
+        ("ar", "Arabic"), ("en", "English"), ("fr", "French"), ("es", "Spanish"), ("de", "German"),
+        ("tr", "Turkish"), ("hi", "Hindi"), ("fa", "Persian"), ("ur", "Urdu"), ("pt", "Portuguese"), ("ru", "Russian"),
+    ]
+
+    @State private var prefTick = 0   // re-reads the per-title choices after "Forget"
+    // Same UserDefaults keys StreamSubtitleOverlay.Style and the local VLC player use.
+    @AppStorage("vlcSubFontSize") private var subSize = 0
+    @AppStorage("vlcSubFontColor") private var subColor = 0
+    @AppStorage("vlcSubBgOpacity") private var subBg = 0
+    @AppStorage("vlcSubPositionX") private var subX = 0.5
+    @AppStorage("vlcSubPositionY") private var subY = 1.0
+
+    enum Tab { case sources, audio, subtitles, episodes, intro, display }
 
     enum QualityFilter: String, CaseIterable, Identifiable {
         case all = "All", uhd = "4K", fhd = "1080p", hd = "720p", other = "Other"
@@ -142,7 +156,8 @@ struct PlayerOptionsPanel: View {
                     }
                     ChipButton(title: chipTitle("Sources", engine.sources.count), isSelected: tab == .sources) { tab = .sources }
                     ChipButton(title: chipTitle("Audio", engine.audioTracks.count), isSelected: tab == .audio) { tab = .audio }
-                    ChipButton(title: chipTitle("Subtitles", engine.subtitleTracks.count), isSelected: tab == .subtitles) { tab = .subtitles }
+                    ChipButton(title: chipTitle("Subtitles", engine.subtitleTracks.count + engine.embeddedSubtitles.count), isSelected: tab == .subtitles) { tab = .subtitles }
+                    ChipButton(title: "Display", isSelected: tab == .display) { tab = .display }
                     ChipButton(title: "Intro", isSelected: tab == .intro) { tab = .intro }
                 }
             }
@@ -155,6 +170,7 @@ struct PlayerOptionsPanel: View {
                     case .subtitles: subtitlesTab
                     case .episodes: episodesTab
                     case .intro: introTab
+                    case .display: displayTab
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,7 +211,7 @@ struct PlayerOptionsPanel: View {
     // MARK: Tabs
 
     @ViewBuilder private var episodesTab: some View {
-        let all = engine.episodes
+        let all = engine.episodes.filter { !$0.isFiller }   // added (filler) episodes aren't listed in the player
         let seasons = Array(Set(all.map(\.season))).sorted { ($0 == 0 ? Int.max : $0) < ($1 == 0 ? Int.max : $1) }
         let current = season ?? engine.episode?.season ?? seasons.first ?? 1
         if seasons.count > 1 {
@@ -493,12 +509,19 @@ struct PlayerOptionsPanel: View {
             if engine.audioTracks.count < 2 { note("No other audio tracks in this stream.") }
         }
         if let listed = engine.source?.audio { note("Source lists: \(listed)") }
+        forgetPrefsButton
     }
 
     @ViewBuilder private var subtitlesTab: some View {
         if engine.subtitleTracks.count > 5 { subtitleSearch }
         BSCard {
-            row(title: "Off", detail: nil, selected: engine.selectedSubtitle == nil) { engine.selectSubtitle(nil) }
+            row(title: "Off", detail: nil, selected: engine.selectedSubtitle == nil && engine.selectedEmbeddedID == nil) { engine.selectSubtitle(nil) }
+            ForEach(engine.embeddedSubtitles) { track in
+                BSDivider()
+                row(title: track.title, detail: "Embedded in the stream", selected: track.id == engine.selectedEmbeddedID) {
+                    engine.selectEmbeddedSubtitle(track)
+                }
+            }
             ForEach(filteredSubtitleIndices, id: \.self) { index in
                 let track = engine.subtitleTracks[index]
                 BSDivider()
@@ -513,6 +536,8 @@ struct PlayerOptionsPanel: View {
         if engine.selectedSubtitle != nil {
             BSCard { syncControls }
         }
+        BSCard { defaultLanguageRow }
+        forgetPrefsButton
         if engine.subtitlesLoading {
             HStack(spacing: 8) {
                 ProgressView().tint(.white)
@@ -520,8 +545,174 @@ struct PlayerOptionsPanel: View {
                     .font(.system(size: 13)).foregroundColor(BS.tertiary)
             }
             .padding(.horizontal, 4)
-        } else if engine.subtitleTracks.isEmpty {
+        } else if engine.subtitleTracks.isEmpty && engine.embeddedSubtitles.isEmpty {
             note("No subtitles available. Install a subtitle add-on in Add-ons.")
+        }
+    }
+
+    /// Language auto-selected when a title has subtitles in it (until a track is picked by hand).
+    private var defaultLanguageRow: some View {
+        let name = Self.subtitleLanguages.first { $0.code == defaultSubLang }?.name ?? defaultSubLang.uppercased()
+        return Menu {
+            ForEach(Self.subtitleLanguages, id: \.code) { lang in
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    engine.setDefaultSubtitleLanguage(lang.code)
+                } label: {
+                    if lang.code == defaultSubLang { Label(lang.name, systemImage: "checkmark") } else { Text(lang.name) }
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Default language")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text("Picked automatically when available.")
+                        .font(.system(size: 12))
+                        .foregroundColor(BS.tertiary)
+                }
+                Spacer(minLength: 8)
+                Text(name).font(.system(size: 14, weight: .semibold)).foregroundColor(BS.link)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 12, weight: .semibold)).foregroundColor(BS.tertiary)
+            }
+            .padding(12)
+            .contentShape(Rectangle())
+        }
+    }
+
+    // MARK: Display tab (aspect ratio + subtitle style)
+
+    private static let sizeSteps: [(label: String, pct: Int)] = [("Small", 75), ("Normal", 100), ("Large", 150), ("Huge", 200)]
+    // Same options and values as the local file player's subtitle settings (VLCPlayerViewController).
+    /// `bgOpacity` is 0...255 (SubtitleOverlayView).
+    private static let backgroundSteps: [(label: String, value: Int)] = [("None", 0), ("Semi", 128), ("Black", 230)]
+    private static let colorSteps: [Int] = [0xFFFFFF, 0xFFFF00, 0x00FF80, 0x00FFFF]
+    private static let styleKeys = ["vlcSubFontSize", "vlcSubFontColor", "vlcSubBgOpacity", "vlcSubPositionX", "vlcSubPositionY"]
+
+    @ViewBuilder private var displayTab: some View {
+        caption("Aspect ratio")
+        HStack(spacing: 8) {
+            ForEach(VideoAspect.allCases) { mode in
+                ChipButton(title: mode.title, isSelected: engine.aspect == mode) { pick { engine.setAspect(mode) } }
+            }
+            Spacer(minLength: 0)
+        }
+        note("Fill crops the picture to the screen. 16:9 and 4:3 stretch it. Also on the button in the top bar.")
+
+        caption("Subtitle style")
+        subtitlePreview
+        BSCard {
+            VStack(alignment: .leading, spacing: 0) {
+                styleBlock("Size") {
+                    HStack(spacing: 8) {
+                        ForEach(Self.sizeSteps, id: \.pct) { step in
+                            ChipButton(title: step.label, isSelected: (subSize == 0 ? 100 : subSize) == step.pct) { pick { subSize = step.pct } }
+                        }
+                    }
+                }
+                BSDivider()
+                styleBlock("Colour") {
+                    HStack(spacing: 14) {
+                        ForEach(Self.colorSteps, id: \.self) { hex in
+                            let on = (subColor == 0 ? 0xFFFFFF : subColor) == hex
+                            Button { pick { subColor = hex } } label: {
+                                Circle().fill(Color(hex: UInt32(hex)))
+                                    .frame(width: 28, height: 28)
+                                    .overlay(Circle().stroke(on ? BS.link : Color.white.opacity(0.25), lineWidth: on ? 3 : 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                BSDivider()
+                styleBlock("Background") {
+                    HStack(spacing: 8) {
+                        ForEach(Self.backgroundSteps, id: \.value) { step in
+                            ChipButton(title: step.label, isSelected: subBg == step.value) { pick { subBg = step.value } }
+                        }
+                    }
+                }
+                BSDivider()
+                styleBlock("Vertical position") {
+                    HStack(spacing: 10) {
+                        Text("Top").font(.system(size: 11)).foregroundColor(BS.tertiary)
+                        Slider(value: $subY, in: 0...1).tint(BS.link)
+                        Text("Bottom").font(.system(size: 11)).foregroundColor(BS.tertiary)
+                    }
+                }
+                BSDivider()
+                styleBlock("Horizontal position") {
+                    HStack(spacing: 10) {
+                        Text("Left").font(.system(size: 11)).foregroundColor(BS.tertiary)
+                        Slider(value: $subX, in: 0...1).tint(BS.link)
+                        Text("Right").font(.system(size: 11)).foregroundColor(BS.tertiary)
+                    }
+                }
+            }
+        }
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            for k in Self.styleKeys { UserDefaults.standard.removeObject(forKey: k) }
+        } label: {
+            Text("Reset subtitle style")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(BS.link)
+                .padding(.horizontal, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func styleBlock<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+            ScrollView(.horizontal, showsIndicators: false) { content().padding(.vertical, 2) }
+        }
+        .padding(12)
+    }
+
+    /// The real subtitle overlay laid out at full screen size, then scaled down, so size and position match the player.
+    private var subtitlePreview: some View {
+        let b = UIScreen.main.bounds.size
+        let ref = CGSize(width: max(b.width, b.height), height: min(b.width, b.height))
+        return GeometryReader { geo in
+            let scale = geo.size.width / ref.width
+            ZStack {
+                previewBackdrop
+                StreamSubtitleOverlay(text: "This is a subtitle preview\nهذه معاينة للترجمة", bottomInset: 28)
+            }
+            .frame(width: ref.width, height: ref.height)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: geo.size.width, height: ref.height * scale, alignment: .topLeading)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .aspectRatio(ref.width / ref.height, contentMode: .fit)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+    }
+
+    @ViewBuilder private var previewBackdrop: some View {
+        if let url = hub.playingBackdrop {
+            PosterImage(url: url, title: "")
+        } else {
+            LinearGradient(colors: [Color(white: 0.2), Color(white: 0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+
+    /// Clears this title's own audio / subtitle choices so it follows the global last pick again.
+    @ViewBuilder private var forgetPrefsButton: some View {
+        let _ = prefTick
+        if let id = engine.episode?.mediaID, TrackPreferenceStore.shared.has(id) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                TrackPreferenceStore.shared.clear(id)
+                prefTick += 1
+            } label: {
+                Text("Forget audio & subtitle choices for this title")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(.plain)
         }
     }
 

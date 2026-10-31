@@ -28,6 +28,8 @@ struct StreamPlayerView: View {
     @State private var dragTarget: TimeInterval?
     @State private var hudSuppressed = false   // hides the HUD while a skip / scrub gesture is in progress
     @State private var showOptions = false   // Episodes / Sources / Audio / Subtitles overlay
+    @State private var aspectFlash: String?   // brief "Fill" / "16:9" label after the top-bar button
+    @State private var aspectTask: Task<Void, Never>?
     @State private var optionsTab: PlayerOptionsPanel.Tab = .sources
     @State private var boosting = false                 // long-press 2x speed
     @State private var adjustKind: AdjustKind?          // vertical swipe: brightness (left) / volume (right)
@@ -86,6 +88,7 @@ struct StreamPlayerView: View {
             seekFeedback
             boostBadge
             levelOverlay
+            aspectBadge
             SystemVolumeBridge().frame(width: 1, height: 1).allowsHitTesting(false)
             statusOverlay
             if showOptions { PlayerOptionsPanel(initialTab: optionsTab) { showOptions = false; interact() } }
@@ -98,6 +101,7 @@ struct StreamPlayerView: View {
         .animation(.easeInOut(duration: 0.15), value: flashForward)
         .animation(.easeInOut(duration: 0.15), value: boosting)
         .animation(.easeOut(duration: 0.12), value: levelHUD)
+        .animation(.easeOut(duration: 0.15), value: aspectFlash)
         .tint(theme.accent)
         .onChange(of: engine.state) { _, new in
             // Initial boot is over once video plays (or the attempt failed): release the boot-time lock.
@@ -212,6 +216,36 @@ struct StreamPlayerView: View {
                         }
                 )
                 .simultaneousGesture(boostGesture)
+        }
+    }
+
+    // MARK: Aspect ratio
+
+    private func cycleAspect() {
+        engine.cycleAspect()
+        aspectFlash = engine.aspect.title
+        aspectTask?.cancel()
+        aspectTask = Task {
+            try? await Task.sleep(for: .milliseconds(1100))
+            if !Task.isCancelled { aspectFlash = nil }
+        }
+        interact()
+    }
+
+    @ViewBuilder private var aspectBadge: some View {
+        if let text = aspectFlash {
+            VStack {
+                Text(text)
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(.ultraThinMaterial))
+                    .padding(.top, 70)
+                Spacer()
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
         }
     }
 
@@ -729,8 +763,11 @@ struct StreamPlayerView: View {
                 }
             }
             Spacer()
-            // One icon opens PlayerOptionsPanel; Episodes is a tab inside it.
-            roundButton("slider.horizontal.3") { optionsTab = .sources; showOptions = true }
+            // Aspect ratio cycles Fit / Fill / 16:9 / 4:3; the other icon opens PlayerOptionsPanel (Episodes is a tab inside it).
+            HStack(spacing: 4) {
+                roundButton("aspectratio") { cycleAspect() }
+                roundButton("slider.horizontal.3") { optionsTab = .sources; showOptions = true }
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)

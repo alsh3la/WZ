@@ -449,7 +449,12 @@ final class TraktSyncManager {
             candidates = detail.episodes.filter { keys.contains(Self.episodeKey($0.season, $0.number)) }.map(\.id)
         }
         let store = hub.engine.progress
-        let fresh = candidates.filter { !store.isWatched($0) }
+        // Episodes the user explicitly marked unwatched stay unwatched. Trakt still listing them means the
+        // earlier removal never reached it (or another add-on with the same IMDb ids re-added them), so
+        // send the removal again instead of bringing them back.
+        let tombstoned = Set(store.unwatchedTombstones(among: candidates))
+        if !tombstoned.isEmpty { setWatched(false, episodeIDs: Array(tombstoned), in: detail) }
+        let fresh = candidates.filter { !store.isWatched($0) && !tombstoned.contains($0) }
         guard !fresh.isEmpty else { return false }
         store.markWatched(fresh)
         hub.didSync(addons: false)
@@ -476,13 +481,14 @@ final class TraktSyncManager {
         var episodes: [EpisodePush] = []
 
         if isMovie {
-            guard cache.watchedMovies.contains(imdb) != watched else { return }
+            // Unwatching always sends the removal: the cache may be stale (watched on another device).
+            guard !watched || !cache.watchedMovies.contains(imdb) else { return }
             movies = [(imdb, now)]
         } else {
             let wanted = Set(episodeIDs)
             let known = cache.watchedEpisodes[imdb] ?? []
             episodes = detail.episodes
-                .filter { wanted.contains($0.id) && known.contains(Self.episodeKey($0.season, $0.number)) != watched }
+                .filter { wanted.contains($0.id) && (!watched || !known.contains(Self.episodeKey($0.season, $0.number))) }
                 .map { EpisodePush(imdb: imdb, season: $0.season, number: $0.number, date: now) }
             guard !episodes.isEmpty else { return }
         }

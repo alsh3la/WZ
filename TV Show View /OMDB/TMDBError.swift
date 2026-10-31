@@ -10,6 +10,7 @@
 //
 //  • TMDBStore         – API key, show-ID resolution, per-season episode stills (memory + disk cache)
 //  • EpisodeThumbnail  – 16:9 thumbnail with the old "Exx" badge as fallback
+//  • related(...)      – recommended / similar titles for the title page's "More Like This" rail
 //
 //  Show lookup: by IMDb ID when OMDB knows it (so "Edit Source" fixes thumbnails too),
 //  otherwise by title search.
@@ -76,6 +77,27 @@ private struct TMDBIDFind: Decodable {
 private struct TMDBImagesResponse: Decodable {
     struct I: Decodable { let file_path: String }
     let backdrops: [I]
+}
+
+private struct TMDBRelatedList: Decodable {
+    struct R: Decodable {
+        let id: Int
+        let title: String?
+        let name: String?
+        let poster_path: String?
+        let release_date: String?
+        let first_air_date: String?
+    }
+    let results: [R]
+}
+
+private struct TMDBExternalIDs: Decodable {
+    let imdb_id: String?
+}
+
+private struct TMDBShowSeasons: Decodable {
+    struct S: Decodable { let season_number: Int; let episode_count: Int? }
+    let seasons: [S]?
 }
 
 // MARK: - Synced IMDb pin
@@ -488,6 +510,106 @@ final class TMDBStore: ObservableObject {
         }
     }
 
+    // MARK: Related titles (recommendations / similar)
+
+    /// A suggested title. `imdbID` is what the add-ons understand (Stremio ids), so a tap can open it like any catalog item.
+    struct RelatedHit: Identifiable, Hashable {
+        let tmdbID: Int
+        let imdbID: String
+        let title: String
+        let year: String?
+        /// TMDB poster path ("/abc.jpg").
+        let posterPath: String
+        var id: String { imdbID }
+        var posterURL: URL? { URL(string: "https://image.tmdb.org/t/p/w342" + posterPath) }
+    }
+
+    /// "movie|<resolveKey>" / "tv|<resolveKey>" -> suggestions. Memory only; a title page revisit is instant.
+    private var relatedCache: [String: [RelatedHit]] = [:]
+
+    /// Titles TMDB recommends for this movie (or show), topped up with "similar" ones. Looks the title up by IMDb ID
+    /// (the user's pin wins), then by title (+ year). Only titles with a poster and an IMDb id are returned.
+    /// Failures are not cached, so they are retried the next time the page opens.
+    func related(showKey: String, title: String, imdbID: String?, year: String?,
+                 isSeries: Bool, limit: Int = 14) async -> (hits: [RelatedHit], error: String?) {
+        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        let ck = (isSeries ? "tv|" : "movie|") + resolveKey(showKey, imdbID)
+        if let hit = relatedCache[ck] { return (hit, nil) }
+
+        let apiKey = self.apiKey
+        let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
+        let kind = isSeries ? "tv" : "movie"
+
+        let result = await Task.detached(priority: .userInitiated) { () async -> (hits: [RelatedHit], error: String?) in
+            do {
+                // 1. This title's TMDB id.
+                var tmdbID: Int?
+                if let lookupIMDb,
+                   let r = try? await Self.get(TMDBIDFind.self, path: "find/\(lookupIMDb)",
+                                               query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey) {
+                    tmdbID = (isSeries ? r.tv_results : r.movie_results).first?.id
+                }
+                if tmdbID == nil {
+                    let q = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !q.isEmpty else { return ([], nil) }
+                    var query: [URLQueryItem] = [.init(name: "query", value: q)]
+                    if let year, year.count == 4 {
+                        query.append(.init(name: isSeries ? "first_air_date_year" : "year", value: year))
+                    }
+                    let r = try await Self.get(TMDBRelatedList.self, path: "search/\(kind)", query: query, apiKey: apiKey)
+                    tmdbID = r.results.first?.id
+                }
+                guard let tmdbID else { return ([], nil) }
+
+                // 2. Recommendations first (better), then "similar" to fill up. Either may fail on its own.
+                let lang: [URLQueryItem] = [.init(name: "language", value: "en-US")]
+                async let rec = try? Self.get(TMDBRelatedList.self, path: "\(kind)/\(tmdbID)/recommendations",
+                                              query: lang, apiKey: apiKey)
+                async let sim = try? Self.get(TMDBRelatedList.self, path: "\(kind)/\(tmdbID)/similar",
+                                              query: lang, apiKey: apiKey)
+                let (recList, simList) = await (rec, sim)
+                var seen: Set<Int> = [tmdbID]
+                var candidates: [TMDBRelatedList.R] = []
+                for r in (recList?.results ?? []) + (simList?.results ?? []) {
+                    guard r.poster_path?.isEmpty == false, seen.insert(r.id).inserted else { continue }
+                    candidates.append(r)
+                }
+                candidates = Array(candidates.prefix(limit + 6))   // a few spares: some have no IMDb id
+
+                // 3. IMDb ids, all at once (keeps TMDB's order).
+                var imdb = [String?](repeating: nil, count: candidates.count)
+                await withTaskGroup(of: (Int, String?).self) { group in
+                    for (i, c) in candidates.enumerated() {
+                        group.addTask {
+                            let e = try? await Self.get(TMDBExternalIDs.self, path: "\(kind)/\(c.id)/external_ids",
+                                                        query: [], apiKey: apiKey)
+                            return (i, e?.imdb_id)
+                        }
+                    }
+                    for await (i, id) in group { imdb[i] = id }
+                }
+
+                var out: [RelatedHit] = []
+                var used = Set<String>()
+                for (i, c) in candidates.enumerated() {
+                    guard let id = imdb[i], !id.isEmpty, let poster = c.poster_path, used.insert(id).inserted else { continue }
+                    let date = c.release_date ?? c.first_air_date ?? ""
+                    out.append(RelatedHit(tmdbID: c.id, imdbID: id, title: c.title ?? c.name ?? "Untitled",
+                                          year: date.count >= 4 ? String(date.prefix(4)) : nil, posterPath: poster))
+                    if out.count >= limit { break }
+                }
+                return (out, nil)
+            } catch let e as TMDBError {
+                return ([], e.notFound ? nil : e.message)
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }.value
+
+        if result.error == nil { relatedCache[ck] = result.hits }
+        return result
+    }
+
     // MARK: Network
 
     private nonisolated static func get<T: Decodable>(_ type: T.Type, path: String,
@@ -530,6 +652,30 @@ final class TMDBStore: ObservableObject {
         let r = try await get(TMDBSeasonResponse.self, path: "tv/\(tvID)/season/\(season)",
                               query: [.init(name: "language", value: "en-US")], apiKey: apiKey)
         return r.episodes.map { EpisodeInfo(number: $0.episode_number, still: $0.still_path, name: $0.name) }
+    }
+
+    // MARK: Season sizes (Season Layout › Auto)
+
+    /// Episodes per season (season 1, 2, 3 …; specials left out) as TMDB lists them. Used by Season Layout › Auto.
+    func seasonSizes(showKey: String, title: String, imdbID: String?) async -> (sizes: [Int], error: String?) {
+        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        let apiKey = self.apiKey
+        let lookup = imdbOverride(for: showKey) ?? imdbID
+        return await Task.detached(priority: .userInitiated) { () async -> (sizes: [Int], error: String?) in
+            do {
+                let id = try await Self.resolveShow(apiKey: apiKey, imdbID: lookup, title: title)
+                let r = try await Self.get(TMDBShowSeasons.self, path: "tv/\(id)", query: [], apiKey: apiKey)
+                let sizes = (r.seasons ?? [])
+                    .filter { $0.season_number > 0 && ($0.episode_count ?? 0) > 0 }
+                    .sorted { $0.season_number < $1.season_number }
+                    .map { $0.episode_count ?? 0 }
+                return (sizes, sizes.isEmpty ? "TMDB has no season list for this show." : nil)
+            } catch let e as TMDBError {
+                return ([], e.notFound ? "No TMDB match for this show." : e.message)
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }.value
     }
 
     // MARK: Disk cache (seasons expire after 3 days so new stills show up)

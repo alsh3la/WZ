@@ -41,14 +41,20 @@ struct CatalogRail: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     if row.isLoading && row.items.isEmpty {
                         ForEach(0..<6, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(BS.cardFill)
-                                .frame(width: 118, height: 177)
+                            VStack(alignment: .leading, spacing: 8) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(BS.cardFill)
+                                    .frame(width: 118, height: 177)
+                                    .shimmering()
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                Capsule().fill(BS.cardFill).frame(width: 84, height: 10)
+                            }
+                            .accessibilityHidden(true)
                         }
                     }
                     ForEach(row.items) { item in
                         NavigationLink(value: item) { PosterCard(item: item, width: 118) }
-                            .buttonStyle(.plain)
+                            .buttonStyle(CardPressStyle())
                     }
                 }
                 .padding(.horizontal, 16)

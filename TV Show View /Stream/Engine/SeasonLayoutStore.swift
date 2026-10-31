@@ -21,6 +21,12 @@ struct SeasonLayoutEntry: Codable, Identifiable, Hashable {
     var sizes: [Int]?
     var updated: Date
     var removed: Bool
+    /// Beta. true: the add-on's episodes are the TAIL of the layout (earlier seasons are missing), so they are
+    /// matched to the end of the layout and the missing seasons are skipped. nil / false: the old behaviour.
+    /// Optional so records written before this existed (and by other devices) still decode.
+    var ignoreMissing: Bool? = nil
+    /// Beta, only with `ignoreMissing`: also generate the missing episodes (info from TVMaze / TMDB, no add-on source).
+    var fillMissing: Bool? = nil
 }
 
 @MainActor
@@ -56,8 +62,34 @@ final class SeasonLayoutStore {
 
     func has(_ id: String) -> Bool { sizes(for: id) != nil }
 
+    /// The saved layout as typed (e.g. [14, 34, 31, 32, 37, 36, 7]), before it is fitted to the add-on's episodes.
+    func savedSizes(for id: String) -> [Int]? { sizes(for: id) }
+
+    func ignoresMissing(_ id: String) -> Bool { has(id) && records[id]?.ignoreMissing == true }
+    func fillsMissing(_ id: String) -> Bool { ignoresMissing(id) && records[id]?.fillMissing == true }
+
+    /// Saving a new layout keeps both beta switches as they were.
     func set(_ sizes: [Int], for id: String) {
-        records[id] = SeasonLayoutEntry(id: id, sizes: sizes, updated: Date(), removed: false)
+        let ignore = ignoresMissing(id), fill = fillsMissing(id)
+        records[id] = SeasonLayoutEntry(id: id, sizes: sizes, updated: Date(), removed: false,
+                                        ignoreMissing: ignore ? true : nil, fillMissing: fill ? true : nil)
+        changed()
+    }
+
+    /// Beta switch; only meaningful while a layout is saved. Turning it off also turns Fill off.
+    func setIgnoreMissing(_ on: Bool, for id: String) {
+        guard let r = records[id], !r.removed, r.sizes != nil, ignoresMissing(id) != on else { return }
+        records[id] = SeasonLayoutEntry(id: id, sizes: r.sizes, updated: Date(), removed: false,
+                                        ignoreMissing: on ? true : nil,
+                                        fillMissing: (on && fillsMissing(id)) ? true : nil)
+        changed()
+    }
+
+    /// Beta switch under Ignore Missing: generate the missing episodes instead of leaving them out.
+    func setFillMissing(_ on: Bool, for id: String) {
+        guard let r = records[id], ignoresMissing(id), fillsMissing(id) != on else { return }
+        records[id] = SeasonLayoutEntry(id: id, sizes: r.sizes, updated: Date(), removed: false,
+                                        ignoreMissing: true, fillMissing: on ? true : nil)
         changed()
     }
 
@@ -117,22 +149,67 @@ final class SeasonLayoutStore {
         return out
     }
 
+    /// One season to build: `fill` generated episodes (numbers 1...fill) come first, then `count` real ones
+    /// starting at number `first`.
+    typealias Slot = (season: Int, fill: Int, first: Int, count: Int)
+
+    /// Normal mode: the add-on's episodes fill the layout from the start (see `normalized`).
+    /// Ignore Missing: when the add-on has FEWER episodes than the layout, they are the tail of the layout.
+    /// Wholly missing seasons are skipped (or, with `fill`, generated), and a season that is only partly there
+    /// starts at its real episode number. Layout 14,34,31,32,37,36,7 with 43 episodes gives S6 (36) and S7 (7);
+    /// with `fill` S1-S5 are generated as well.
+    static func plan(_ sizes: [Int], total: Int, ignoreMissing: Bool, fill: Bool = false) -> [Slot] {
+        let positive = sizes.filter { $0 > 0 }
+        let sum = positive.reduce(0, +)
+        guard ignoreMissing, total < sum else {
+            return normalized(sizes, total: total).enumerated()
+                .map { (season: $0.offset + 1, fill: 0, first: 1, count: $0.element) }
+        }
+        var skip = sum - total
+        var out: [Slot] = []
+        for (i, size) in positive.enumerated() {
+            if skip >= size {
+                skip -= size
+                if fill { out.append((season: i + 1, fill: size, first: size + 1, count: 0)) }
+                continue
+            }
+            out.append((season: i + 1, fill: fill ? skip : 0, first: skip + 1, count: size - skip))
+            skip = 0
+        }
+        return out
+    }
+
+    /// An episode the add-on doesn't list. With an IMDb show id it gets the Stremio video id `tt…:season:episode`
+    /// (the add-on may still answer it); otherwise a private id that never reaches an add-on.
+    private static func filler(season: Int, number: Int, of d: MediaDetail) -> Episode {
+        let id: String
+        if let imdb = OMDBStore.parseIMDbID(d.itemID) { id = "\(imdb):\(season):\(number)" }
+        else { id = "filler|\(d.itemID)|\(season)|\(number)" }
+        return Episode(id: id, mediaID: d.itemID, type: d.type, title: "Episode \(number)",
+                       season: season, number: number, thumbnail: nil, overview: nil, isFiller: true)
+    }
+
     /// Returns the detail with its regular episodes renumbered by the saved layout. Specials (season 0) stay as they are.
     func apply(to d: MediaDetail) -> MediaDetail {
         guard let saved = sizes(for: d.id) else { return d }
         let regular = d.episodes.filter { $0.season != 0 }   // already in (season, number) order
         let specials = d.episodes.filter { $0.season == 0 }
-        let sizes = Self.normalized(saved, total: regular.count)
+        let ignore = records[d.id]?.ignoreMissing == true
+        let slots = Self.plan(saved, total: regular.count, ignoreMissing: ignore,
+                              fill: ignore && records[d.id]?.fillMissing == true)
 
         var out: [Episode] = []
         var index = 0
-        for (s, size) in sizes.enumerated() {
-            for n in 0..<size {
+        for slot in slots {
+            if slot.fill > 0 {
+                for n in 1...slot.fill { out.append(Self.filler(season: slot.season, number: n, of: d)) }
+            }
+            for n in 0..<slot.count {
                 let e = regular[index + n]
                 out.append(Episode(id: e.id, mediaID: e.mediaID, type: e.type, title: e.title,
-                                   season: s + 1, number: n + 1, thumbnail: e.thumbnail, overview: e.overview))
+                                   season: slot.season, number: slot.first + n, thumbnail: e.thumbnail, overview: e.overview))
             }
-            index += size
+            index += slot.count
         }
         return MediaDetail(itemID: d.itemID, type: d.type, name: d.name, overview: d.overview,
                            poster: d.poster, background: d.background, genres: d.genres,

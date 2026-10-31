@@ -106,7 +106,7 @@ struct CatalogGridView: View {
         LazyVGrid(columns: columns, spacing: 16) {
             ForEach(pager.items) { item in
                 NavigationLink(value: item) { PosterCard(item: item) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(CardPressStyle())
                     .onAppear {
                         if item.id == pager.items.last?.id { Task { await pager.loadMore() } }
                     }

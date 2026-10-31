@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 public struct SSubtitleCue: Sendable {
@@ -23,7 +24,8 @@ public actor SubtitleLoader {
         if let hit = cache[sub.url] { return hit }
         guard let (data, resp) = try? await session.data(from: sub.url) else { return [] }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return [] }
-        guard let text = SubtitleParser.decode(data, language: sub.language) else { return [] }
+        let payload = data.starts(with: [0x50, 0x4B]) ? (SubtitleZip.firstSubtitle(in: data) ?? data) : data
+        guard let text = SubtitleParser.decode(payload, language: sub.language) else { return [] }
         let cues = SubtitleParser.parse(text)
         if !cues.isEmpty { cache[sub.url] = cues }
         return cues
@@ -51,6 +53,7 @@ public enum SubtitleParser {
 
     static func parse(_ raw: String) -> [SSubtitleCue] {
         let text = raw.replacingOccurrences(of: "\u{FEFF}", with: "")
+        if text.contains("[Events]") { return parseASS(text) }
         var cues: [SSubtitleCue] = []
         var current: (start: TimeInterval, end: TimeInterval, lines: [String])?
 
@@ -80,6 +83,42 @@ public enum SubtitleParser {
         return cues.sorted { $0.start < $1.start }
     }
 
+    /// ASS / SSA: reads the [Events] Format line, keeps Start / End / Text, drops override tags and vector drawings.
+    static func parseASS(_ text: String) -> [SSubtitleCue] {
+        var startIdx = 1, endIdx = 2, textIdx = 9
+        var inEvents = false
+        var cues: [SSubtitleCue] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") { inEvents = line.lowercased() == "[events]"; continue }
+            guard inEvents else { continue }
+            let lower = line.lowercased()
+            if lower.hasPrefix("format:") {
+                let names = line.dropFirst(7).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                if let i = names.firstIndex(of: "start") { startIdx = i }
+                if let i = names.firstIndex(of: "end") { endIdx = i }
+                if let i = names.firstIndex(of: "text") { textIdx = i }
+                continue
+            }
+            guard lower.hasPrefix("dialogue:") else { continue }
+            let fields = line.dropFirst(9).split(separator: ",", maxSplits: textIdx, omittingEmptySubsequences: false)
+            guard fields.count > textIdx,
+                  let s = seconds(String(fields[startIdx])), let e = seconds(String(fields[endIdx])) else { continue }
+            let raw = String(fields[textIdx])
+            if raw.contains("\\p1") { continue }   // vector drawing, not text
+            let body = clean(raw)                  // strips {\...} first, so \N below can't clash with a tag
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\h", with: " ")
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            if !body.isEmpty { cues.append(SSubtitleCue(start: s, end: e, text: body)) }
+        }
+        return cues.sorted { $0.start < $1.start }
+    }
+
     private static func seconds(_ s: String) -> TimeInterval? {
         guard let re = timeRegex else { return nil }
         let range = NSRange(s.startIndex..., in: s)
@@ -102,5 +141,54 @@ public enum SubtitleParser {
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&amp;", with: "&")
             .trimmingCharacters(in: .whitespaces)
+    }
+}
+
+
+/// Pulls the first .srt / .vtt / .ass / .ssa out of a ZIP (stored or deflate). Many subtitle add-ons serve zips.
+enum SubtitleZip {
+    private static let wanted: Set<String> = ["srt", "vtt", "ass", "ssa"]
+
+    static func firstSubtitle(in zip: Data) -> Data? {
+        let d = [UInt8](zip)
+        func u16(_ o: Int) -> Int { o + 1 < d.count ? Int(d[o]) | Int(d[o + 1]) << 8 : 0 }
+        func u32(_ o: Int) -> Int { o + 3 < d.count ? u16(o) | u16(o + 2) << 16 : 0 }
+        guard d.count > 22 else { return nil }
+
+        var eocd = -1
+        var i = d.count - 22
+        let lowest = max(0, d.count - 22 - 65_535)
+        while i >= lowest {
+            if u32(i) == 0x06054b50 { eocd = i; break }
+            i -= 1
+        }
+        guard eocd >= 0 else { return nil }
+
+        let count = u16(eocd + 10)
+        var p = u32(eocd + 16)   // central directory offset
+        for _ in 0..<count {
+            guard p + 46 <= d.count, u32(p) == 0x02014b50 else { return nil }
+            let method = u16(p + 10), csize = u32(p + 20)
+            let nameLen = u16(p + 28), extraLen = u16(p + 30), commentLen = u16(p + 32)
+            let local = u32(p + 42)
+            guard p + 46 + nameLen <= d.count else { return nil }
+            let name = String(decoding: d[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self).lowercased()
+            p += 46 + nameLen + extraLen + commentLen
+
+            guard let ext = name.split(separator: ".").last, wanted.contains(String(ext)),
+                  !name.contains("__macosx"), !name.hasSuffix("/"),
+                  local + 30 <= d.count, u32(local) == 0x04034b50 else { continue }
+            let start = local + 30 + u16(local + 26) + u16(local + 28)
+            guard start + csize <= d.count else { continue }
+            let chunk = Data(d[start..<(start + csize)])
+            if method == 0 { return chunk }
+            if method == 8 { return inflate(chunk) }   // raw deflate
+        }
+        return nil
+    }
+
+    private static func inflate(_ data: Data) -> Data? {
+        guard let out = try? (data as NSData).decompressed(using: .zlib) else { return nil }
+        return Data(referencing: out)
     }
 }

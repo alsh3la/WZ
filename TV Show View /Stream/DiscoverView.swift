@@ -20,6 +20,7 @@ struct DiscoverView: View {
     @State private var search = SearchModel()
     @State private var showAPIs = false
     @State private var showTrakt = false   // Trakt settings sheet
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         ZStack {
@@ -40,6 +41,10 @@ struct DiscoverView: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            .refreshable {   // pull down: re-check add-on manifests, then reload every rail
+                _ = await hub.client.refreshAddons()
+                await discover.load(force: true)
+            }
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: hub.catalogVersion) { await discover.load(force: hub.catalogVersion > 0) }
@@ -109,6 +114,7 @@ struct DiscoverView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
+                .focused($searchFocused)
             if !search.query.isEmpty {
                 Button { search.query = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundColor(BS.tertiary)
@@ -119,7 +125,9 @@ struct DiscoverView: View {
         .padding(.vertical, 12)
         .background(BS.cardFill)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(searchFocused ? Color.white.opacity(0.4) : BS.cardStroke, lineWidth: 1))
+        .animation(.easeOut(duration: 0.18), value: searchFocused)
         .padding(.horizontal, 16)
     }
 

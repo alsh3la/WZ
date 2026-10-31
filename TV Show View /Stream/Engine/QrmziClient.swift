@@ -360,12 +360,14 @@ public actor QrmziClient {
     }
 
     /// Searches up to 12 search-capable catalogs in parallel; results keep addon order, deduplicated.
-    public func search(_ query: String) async -> [CatalogItem] {
+    /// `mergeAcrossAddons: false` (Linked Source picker) keeps the same id when two add-ons list it, and searches up
+    /// to 24 catalogs, so add-ons with many catalogs are all asked.
+    public func search(_ query: String, mergeAcrossAddons: Bool = true) async -> [CatalogItem] {
         var jobs: [(AddonClient, String, String)] = []
         for l in await loadAll() where l.enabled {
             for cat in l.manifest?.catalogs ?? [] where cat.supportsSearch { jobs.append((l.client, cat.type, cat.id)) }
         }
-        jobs = Array(jobs.prefix(12))
+        jobs = Array(jobs.prefix(mergeAcrossAddons ? 12 : 24))
         var results = [[CatalogItem]](repeating: [], count: jobs.count)
         await withTaskGroup(of: (Int, [CatalogItem]).self) { group in
             for (i, job) in jobs.enumerated() {
@@ -374,7 +376,10 @@ public actor QrmziClient {
             for await (i, items) in group { results[i] = items }
         }
         var seen = Set<String>()
-        return results.flatMap { $0 }.filter { seen.insert("\($0.type)|\($0.itemID)").inserted }
+        let unique = results.flatMap { $0 }.filter {
+            seen.insert(mergeAcrossAddons ? "\($0.type)|\($0.itemID)" : "\($0.addonID)|\($0.type)|\($0.itemID)").inserted
+        }
+        return Self.ranked(unique, for: query)
     }
 
     // MARK: Detail and streams
@@ -397,6 +402,16 @@ public actor QrmziClient {
             do { return try await l.client.detail(type: item.type, id: item.itemID) } catch { lastError = error }
         }
         throw lastError
+    }
+
+    /// How many streams ONE title's own add-on lists for its first regular episode (or the movie). nil: couldn't be loaded.
+    /// Lets the Linked Source picker tell look-alike entries apart ("this one has 14 sources, that one 3").
+    public func sourceCount(for item: CatalogItem) async -> Int? {
+        guard let c = await client(forAddonID: item.addonID),
+              let d = try? await c.detail(type: item.type, id: item.itemID) else { return nil }
+        guard let ep = d.episodes.first(where: { $0.season != 0 }) ?? d.episodes.first,
+              let r = try? await c.streams(type: ep.type, id: ep.id) else { return nil }
+        return r.sources.count
     }
 
     /// Streams from every enabled addon that serves this id. Played by VLC, so every container is kept.
@@ -530,6 +545,38 @@ public actor QrmziClient {
 
     private func persist() {
         if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: storageKey) }
+    }
+
+    // MARK: Search ranking
+
+    /// Lowercase, accent / width folded, punctuation turned into spaces ("Spider-Man: Homecoming" -> "spider man homecoming").
+    private static func fold(_ s: String) -> String {
+        let f = s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        return String(f.map { $0.isLetter || $0.isNumber ? $0 : " " }).split(separator: " ").joined(separator: " ")
+    }
+
+    /// Exact title, then title starts with the query, then whole-word match, then every query word present,
+    /// then plain substring, then the rest. Ties go to the closer length, then to the original add-on order.
+    static func ranked(_ items: [CatalogItem], for query: String) -> [CatalogItem] {
+        let q = fold(query)
+        guard !q.isEmpty, items.count > 1 else { return items }
+        let qTokens = Set(q.split(separator: " ").map(String.init))
+        let scored = items.enumerated().map { i, item -> (score: Int, gap: Int, index: Int, item: CatalogItem) in
+            let n = fold(item.name)
+            let score: Int
+            if n == q { score = 0 }
+            else if n.hasPrefix(q) { score = 1 }
+            else if " \(n) ".contains(" \(q) ") { score = 2 }
+            else if qTokens.isSubset(of: Set(n.split(separator: " ").map(String.init))) { score = 3 }
+            else if n.contains(q) { score = 4 }
+            else { score = 5 }
+            return (score, abs(n.count - q.count), i, item)
+        }
+        return scored.sorted { a, b in
+            if a.score != b.score { return a.score < b.score }
+            if a.gap != b.gap { return a.gap < b.gap }
+            return a.index < b.index
+        }.map(\.item)
     }
 
     static func normalize(_ text: String) throws -> URL {

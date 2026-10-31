@@ -11,10 +11,31 @@
 //
 
 import SwiftUI
+import UIKit
+
+/// Decoded posters kept in memory so a lazy rail that recreates a cell shows the image on its first frame.
+enum PosterMemory {
+    private static let cache: NSCache<NSURL, UIImage> = {
+        let c = NSCache<NSURL, UIImage>()
+        c.countLimit = 300
+        return c
+    }()
+    static func image(for url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
+    static func store(_ image: UIImage, for url: URL) { cache.setObject(image, forKey: url as NSURL) }
+}
 
 struct PosterImage: View {
     let url: URL?
     let title: String
+
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    init(url: URL?, title: String) {
+        self.url = url
+        self.title = title
+        _image = State(initialValue: url.flatMap { PosterMemory.image(for: $0) })
+    }
 
     var body: some View {
         Rectangle()
@@ -22,19 +43,33 @@ struct PosterImage: View {
             .overlay { content.allowsHitTesting(false) }   // a scaledToFill image overflows its frame; it must not catch taps
             .clipped()
             .contentShape(Rectangle())
+            .accessibilityHidden(true)   // decorative; the title text next to it is what VoiceOver reads
+            .task(id: url) { await load() }
     }
 
     @ViewBuilder private var content: some View {
-        if let url {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.25))) { phase in
-                switch phase {
-                case .success(let image): image.resizable().scaledToFill()
-                case .failure: placeholder
-                default: Color.white.opacity(0.04)
-                }
-            }
-        } else {
+        if let image {
+            Image(uiImage: image).resizable().scaledToFill()
+        } else if url == nil || failed {
             placeholder
+        } else {
+            Color.white.opacity(0.04).shimmering()
+        }
+    }
+
+    /// Memory first (instant), then PosterLoader (disk, then network).
+    private func load() async {
+        guard let url else { image = nil; failed = false; return }
+        if let hit = PosterMemory.image(for: url) { image = hit; failed = false; return }
+        image = nil
+        failed = false
+        let loaded = await PosterLoader.load(url.absoluteString)
+        guard !Task.isCancelled else { return }
+        if let loaded {
+            PosterMemory.store(loaded, for: url)
+            withAnimation(.easeOut(duration: 0.25)) { image = loaded }
+        } else {
+            failed = true
         }
     }
 

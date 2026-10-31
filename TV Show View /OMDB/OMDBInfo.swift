@@ -88,6 +88,21 @@ struct OMDBOverrideEntry: Codable, Identifiable, Hashable {
     var removed: Bool
 }
 
+/// `?i=tt…&Season=N` answer: the episode list of one season (+ totalSeasons).
+private struct OMDBSeasonResponse: Decodable {
+    struct Ep: Decodable {
+        let episode: String?
+        enum CodingKeys: String, CodingKey { case episode = "Episode" }
+    }
+    let episodes: [Ep]?
+    let totalSeasons: String?
+    let response: String?
+    let error: String?
+    enum CodingKeys: String, CodingKey {
+        case episodes = "Episodes", totalSeasons, response = "Response", error = "Error"
+    }
+}
+
 // MARK: - Store
 
 @MainActor
@@ -148,7 +163,7 @@ final class OMDBStore: ObservableObject {
     func hasOverride(_ key: String) -> Bool { overrides[key] != nil }
 
     /// Extracts "tt1234567" from a bare ID or any IMDb URL.
-    static func parseIMDbID(_ text: String) -> String? {
+    nonisolated static func parseIMDbID(_ text: String) -> String? {
         guard let r = text.range(of: #"tt\d{6,10}"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
         return text[r].lowercased()
     }
@@ -339,6 +354,47 @@ final class OMDBStore: ObservableObject {
         } catch {
             return .failure(error.localizedDescription)
         }
+    }
+
+    // MARK: Season sizes (Season Layout › Auto)
+
+    /// Episodes per season as IMDb lists them (through OMDB): season 1, 2, 3 … Season 1 also tells how many seasons there are.
+    func seasonSizes(imdbID: String) async -> (sizes: [Int], error: String?) {
+        guard hasKey else { return ([], "Add an OMDB API key first.") }
+        let apiKey = self.apiKey
+        return await Task.detached(priority: .userInitiated) { () async -> (sizes: [Int], error: String?) in
+            do {
+                let first = try await Self.fetchSeason(apiKey: apiKey, imdbID: imdbID, season: 1)
+                guard first.response == "True" else { return ([], first.error ?? "IMDb has no seasons for this id.") }
+                let total = min(max(Int(first.totalSeasons ?? "") ?? 1, 1), 40)
+                var sizes = [Int](repeating: 0, count: total)
+                sizes[0] = first.episodes?.count ?? 0
+                if total > 1 {
+                    try await withThrowingTaskGroup(of: (Int, Int).self) { group in
+                        for s in 2...total {
+                            group.addTask {
+                                let r = try await Self.fetchSeason(apiKey: apiKey, imdbID: imdbID, season: s)
+                                return (s - 1, r.response == "True" ? (r.episodes?.count ?? 0) : 0)
+                            }
+                        }
+                        for try await (i, n) in group { sizes[i] = n }
+                    }
+                }
+                let clean = sizes.filter { $0 > 0 }
+                return (clean, clean.isEmpty ? "IMDb lists no episodes for this show." : nil)
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }.value
+    }
+
+    private nonisolated static func fetchSeason(apiKey: String, imdbID: String, season: Int) async throws -> OMDBSeasonResponse {
+        var c = URLComponents(string: "https://www.omdbapi.com/")!
+        c.queryItems = [.init(name: "apikey", value: apiKey), .init(name: "i", value: imdbID),
+                        .init(name: "Season", value: String(season))]
+        guard let url = c.url else { throw URLError(.badURL) }
+        let (data, _) = try await URLSession.shared.data(from: url)
+        return try JSONDecoder().decode(OMDBSeasonResponse.self, from: data)
     }
 
     // MARK: Disk cache

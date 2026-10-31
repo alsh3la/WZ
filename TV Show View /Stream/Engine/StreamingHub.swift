@@ -32,6 +32,8 @@ final class StreamingHub {
     let posters = PosterOverrideStore()
     /// Custom backdrops (TMDB pick or image link), keyed by CatalogItem.id. Used by the title page and the player.
     let backdrops = BackdropOverrideStore()
+    /// Beta "Linked Source": a title that borrows streams from the same show in another add-on.
+    let links = LinkedSourceStore()
     /// Title whose poster picker is open (the sheet lives in StreamingRootView).
     var posterEditing: CatalogItem?
 
@@ -45,6 +47,8 @@ final class StreamingHub {
     var catalogVersion = 0
 
     @ObservationIgnored private var playingDetail: MediaDetail?
+    /// Detail of linked titles, so each episode doesn't reload it (the client caches too).
+    @ObservationIgnored private var linkedDetails: [String: MediaDetail] = [:]
 
     private init() {
         PlaybackEngine.configureAudioSession()
@@ -70,9 +74,17 @@ final class StreamingHub {
         playingTitle = detail.name
         playingDetail = detail
         engine.titleHint = detail.name   // lets the engine find the show's IMDb id (SkipDB)
+        // Linked Source: the engine also asks the linked title's add-on for this episode's streams.
+        if links.has(Self.itemKey(for: detail)) {
+            engine.linkedEpisode = { [weak self] (ep: Episode) async -> Episode? in
+                await self?.linkedEpisode(for: ep, in: detail)
+            }
+        } else {
+            engine.linkedEpisode = nil
+        }
         beginBackdrop(for: detail)
         history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
-        engine.play(episode, queue: detail.episodes)
+        engine.play(episode, queue: detail.episodes.filter { !$0.isFiller })   // added rows never auto-play
         OrientationController.lockLandscape()   // landscape from the first frame of the boot screen
         showPlayer = true
     }
@@ -120,6 +132,126 @@ final class StreamingHub {
         }
     }
 
+    // MARK: Linked Source
+
+    /// Removes the link and drops everything cached from the linked title, so nothing of it lingers.
+    func unlinkSource(_ id: String) {
+        links.clear(id)
+        linkedDetails.removeAll()
+        engine.linkedEpisode = nil
+    }
+
+    /// The same episode of the linked title, or nil (no link, not loadable, or no match).
+    func linkedEpisode(for ep: Episode, in detail: MediaDetail) async -> Episode? {
+        guard let link = links.link(for: Self.itemKey(for: detail)) else { return nil }
+        let target = link.catalogItem
+        let other: MediaDetail
+        if let cached = linkedDetails[target.id] {
+            other = cached
+        } else {
+            guard let loaded = try? await client.detail(for: target) else { return nil }
+            linkedDetails[target.id] = loaded
+            other = loaded
+        }
+        // The linked title may have its own Season Layout (saved when it was opened): use its numbers too.
+        return Self.matchLinked(ep, in: detail, with: SeasonLayoutStore.shared.apply(to: other))
+    }
+
+    /// Finds the episode of the linked title that is the same as `ep`. Tried in this order, first answer wins:
+    ///
+    /// 1. **Same season layout** (both titles have the same episodes per season, e.g. after Season Layout / Auto Layout):
+    ///    match by season + episode number. Exact, and independent of how either add-on orders its list.
+    /// 2. **Numbers or names in the titles**: "الحفرة 4 – الحلقة 1" carries two numbers, so it is found even when the
+    ///    other add-on lists the seasons in another order. Only a single, unambiguous hit counts. A title with only
+    ///    one number ("Episode 5") is not used: it may be per-season in one add-on and absolute in the other.
+    /// 3. **Position** among regular episodes (specials / added rows don't count), the linked list assumed to END where
+    ///    the show ends. With Ignore Missing Episodes the show is the whole saved layout, and the episode's place in
+    ///    it comes from its layout season + number (this title's list is only the tail).
+    static func matchLinked(_ ep: Episode, in detail: MediaDetail, with other: MediaDetail) -> Episode? {
+        guard ep.season != 0, !ep.isFiller else { return nil }
+        let mine = detail.episodes.filter { !$0.isFiller && $0.season != 0 }
+        let theirs = other.episodes.filter { !$0.isFiller && $0.season != 0 }
+        guard !theirs.isEmpty else { return nil }
+        if mine.count <= 1 { return theirs.count == 1 ? theirs[0] : nil }   // movie <-> movie
+        guard let i = mine.firstIndex(where: { $0.id == ep.id }) else { return nil }
+
+        // 1. Same shape: season + number.
+        if seasonShape(mine) == seasonShape(theirs),
+           let hit = theirs.first(where: { $0.season == ep.season && $0.number == ep.number }) {
+            return hit
+        }
+
+        // 2. Titles.
+        if let hit = matchByTitle(ep, among: theirs) { return hit }
+
+        // 3. Position.
+        // Upcoming rows (TVMaze, not aired yet) are not in `mine`, but the other add-on may already list them.
+        // The end of the show is therefore the aired episodes PLUS the scheduled ones.
+        let upcoming = detail.episodes.filter { $0.isUpcoming }.count
+        var position = i                  // 0-based place of this episode in the whole show
+        var total = mine.count + upcoming // length of the whole show as known
+        let layout = SeasonLayoutStore.shared
+        if layout.ignoresMissing(detail.id), let sizes = layout.savedSizes(for: detail.id) {
+            let full = sizes.filter { $0 > 0 }
+            let before = full.prefix(max(ep.season - 1, 0)).reduce(0, +)
+            position = before + ep.number - 1
+            total = max(full.reduce(0, +), mine.count + upcoming)
+        }
+        let j = position - max(total - theirs.count, 0)
+        return theirs.indices.contains(j) ? theirs[j] : nil
+    }
+
+    /// Episodes per season, e.g. [1: 39, 2: 34].
+    private static func seasonShape(_ list: [Episode]) -> [Int: Int] {
+        list.reduce(into: [:]) { $0[$1.season, default: 0] += 1 }
+    }
+
+    /// Every number written in a title, Arabic-Indic digits included: "الحفرة ٤ – الحلقة 1" -> [4, 1].
+    private static func numberTokens(_ title: String) -> [Int] {
+        var out: [Int] = []
+        var run = ""
+        for ch in title {
+            if ch.isNumber, let d = ch.wholeNumberValue, (0...9).contains(d) {
+                run += String(d)
+            } else if !run.isEmpty {
+                out.append(Int(run.prefix(9)) ?? 0)
+                run = ""
+            }
+        }
+        if !run.isEmpty { out.append(Int(run.prefix(9)) ?? 0) }
+        return out
+    }
+
+    private static func foldedName(_ s: String) -> String {
+        let f = s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        return String(f.filter { $0.isLetter }).lowercased()
+    }
+
+    /// Unambiguous title match: the same two-or-more numbers, or the same digit-free name (4+ letters).
+    private static func matchByTitle(_ ep: Episode, among theirs: [Episode]) -> Episode? {
+        let tokens = numberTokens(ep.title)
+        if tokens.count >= 2 {
+            let hits = theirs.filter { numberTokens($0.title) == tokens }
+            if hits.count == 1 { return hits[0] }
+            return nil   // none, or several: don't guess by name
+        }
+        if tokens.count == 1 {
+            // One number that differs from the layout number = an absolute episode number ("الحلقة 70" at S3 · E7).
+            // Per-season titles ("Episode 5" at E5) stay ambiguous and fall through to position.
+            let n = tokens[0]
+            guard n > 0, n != ep.number else { return nil }
+            let hits = theirs.filter { numberTokens($0.title) == tokens }
+            return hits.count == 1 ? hits[0] : nil
+        }
+        if tokens.isEmpty {
+            let name = foldedName(ep.title)
+            guard name.count >= 4 else { return nil }
+            let hits = theirs.filter { numberTokens($0.title).isEmpty && foldedName($0.title) == name }
+            if hits.count == 1 { return hits[0] }
+        }
+        return nil
+    }
+
     func closePlayer() {
         OrientationController.restore()
         recordHistory()   // must run before stop(), which clears engine.episode
@@ -144,13 +276,16 @@ final class StreamingHub {
     /// Latest partly-watched episode (resume), else the first unwatched one, else the first.
     func target(for detail: MediaDetail) -> (episode: Episode, resuming: Bool) {
         let store = engine.progress
-        let started = detail.episodes.compactMap { ep -> (Episode, Date)? in
+        // Episodes added by Season Layout > Fill Missing are never picked automatically.
+        let real = detail.episodes.filter { !$0.isFiller }
+        let list = real.isEmpty ? detail.episodes : real
+        let started = list.compactMap { ep -> (Episode, Date)? in
             guard let e = store.entry(for: ep.id), !e.watched, e.position >= 10 else { return nil }
             return (ep, e.updated)
         }
         if let latest = started.max(by: { $0.1 < $1.1 }) { return (latest.0, true) }
-        if let next = detail.episodes.first(where: { !store.isWatched($0.id) }) { return (next, false) }
-        return (detail.episodes[0], false)
+        if let next = list.first(where: { !store.isWatched($0.id) }) { return (next, false) }
+        return (list[0], false)
     }
 
     // MARK: Continue Watching

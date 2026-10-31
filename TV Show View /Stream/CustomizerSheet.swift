@@ -44,6 +44,10 @@ struct CustomizerSheet: View {
     @State private var tvmazeBusy = false
     @State private var tvmazeNote: String?
     @State private var showBackdropPicker = false
+    @State private var showLinkPicker = false
+    @State private var autoBusy = false
+    @State private var autoNote: String?
+    @State private var layoutTick = 0   // bumped when the layout switch changes, so the rows re-read the store
 
     var body: some View {
         ZStack {
@@ -54,12 +58,17 @@ struct CustomizerSheet: View {
                     VStack(spacing: 10) {
                         if isSeries {
                             thumbnailsRow
+                            autoLayoutRow
                             layoutRow
+                            ignoreMissingRow
+                            fillMissingRow
+                            upcomingRow
                             tvmazeRow
                         }
                         backdropRow
+                        linkRow
                     }
-                    Text("Thumbnails come from TMDB. Season Layout renumbers add-ons that list a show as one long season. TVMaze supplies episode release dates and ratings. Backdrop is the title page and player background.")
+                    Text("Thumbnails come from TMDB. Auto Layout reads the episodes per season from IMDb, TVMaze or TMDB and saves them as the Season Layout (Best match asks all three and takes the one that fits the add-on). Season Layout renumbers add-ons that list a show as one long season. Ignore Missing (beta) is for add-ons that only list the last episodes: they are matched to the end of the layout; Fill Missing Episodes also adds the earlier ones from TVMaze / TMDB (info only unless the show has an IMDb id). TVMaze supplies episode release dates and ratings. Backdrop is the title page and player background. Linked Source (beta) adds the streams of the same show from another add-on.")
                         .font(.system(size: 12))
                         .foregroundColor(BS.tertiary)
                         .padding(.horizontal, 4)
@@ -70,6 +79,9 @@ struct CustomizerSheet: View {
         }
         .preferredColorScheme(.dark)
         .task(id: tvmaze.generation) { if isSeries { await tvmaze.load(tvQuery) } }
+        .sheet(isPresented: $showLinkPicker) {
+            LinkedSourcePickerSheet(item: item, title: detail.name).environment(hub)
+        }
         .sheet(isPresented: $showBackdropPicker) {
             BackdropPickerSheet(item: item, title: detail.name).environment(hub)
         }
@@ -166,15 +178,165 @@ struct CustomizerSheet: View {
         .disabled(importing)
     }
 
+    // MARK: Auto layout
+
+    /// Regular episodes the add-on really lists (no specials, no generated / upcoming rows).
+    private var addonEpisodeCount: Int {
+        detail.episodes.filter { $0.season != 0 && !$0.isFiller }.count
+    }
+
+    /// IMDb id for IMDb lookups: pinned under Thumbnails, else the add-on's own, else TVMaze's.
+    private var autoIMDbID: String? {
+        knownIMDbID ?? tvmaze.show(for: tvQuery)?.imdbID
+    }
+
+    private var autoLayoutRow: some View {
+        Menu {
+            Button { runAutoLayout(nil) } label: {
+                Label("Best Match (all sources)", systemImage: "wand.and.stars")
+            }
+            ForEach(SeasonLayoutAuto.Source.allCases) { source in
+                Button { runAutoLayout(source) } label: {
+                    Label("From \(source.rawValue)", systemImage: "arrow.down.circle")
+                }
+            }
+        } label: {
+            rowLabel("wand.and.stars", "Auto Layout",
+                     autoNote ?? "Fetch episodes per season from IMDb, TVMaze or TMDB") {
+                if autoBusy { ProgressView().tint(BS.link) }
+                else { Image(systemName: "chevron.up.chevron.down").font(.system(size: 12, weight: .semibold)).foregroundColor(BS.tertiary) }
+            }
+        }
+        .disabled(autoBusy)
+    }
+
+    private func flashAutoNote(_ text: String) {
+        autoNote = text
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            if autoNote == text { autoNote = nil }
+        }
+    }
+
+    private func runAutoLayout(_ source: SeasonLayoutAuto.Source?) {
+        guard !autoBusy else { return }
+        autoBusy = true
+        autoNote = nil
+        let total = addonEpisodeCount
+        Task {
+            let outcome = await SeasonLayoutAuto.resolve(source, detail: detail, imdbID: autoIMDbID, total: total)
+            autoBusy = false
+            switch outcome {
+            case .failure(let message):
+                flashAutoNote(message)
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            case .success(let found):
+                SeasonLayoutStore.shared.set(found.sizes, for: detail.id)
+                afterLayoutChange()
+                let list = found.sizes.map(String.init).joined(separator: ", ")
+                if found.total == total {
+                    flashAutoNote("\(found.source.rawValue): \(list) · fits all \(total) episodes.")
+                } else if found.total > total {
+                    flashAutoNote("\(found.source.rawValue): \(list). It lists \(found.total), the add-on \(total). If the add-on only has the last seasons, turn on Ignore Missing Episodes.")
+                } else {
+                    flashAutoNote("\(found.source.rawValue): \(list). It lists \(found.total), the add-on \(total); the last season takes the rest.")
+                }
+            }
+        }
+    }
+
     private var layoutRow: some View {
         Button {
-            layoutText = currentLayoutText()
+            layoutText = savedLayoutText() ?? currentLayoutText()
             showLayoutAlert = true
         } label: {
-            let current = currentLayoutText()
+            let _ = layoutTick
+            let saved = savedLayoutText()
             rowLabel("list.number", "Season Layout",
-                     SeasonLayoutStore.shared.has(detail.id) ? "Custom: \(current)" : "Automatic: \(current)") {
+                     saved.map { "Custom: \($0)" } ?? "Automatic: \(currentLayoutText())") {
                 Image(systemName: "pencil").font(.system(size: 13, weight: .semibold)).foregroundColor(BS.tertiary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Beta: the add-on lists only the last episodes of the layout; skip the seasons that are missing.
+    private var ignoreMissingRow: some View {
+        let _ = layoutTick
+        let hasLayout = SeasonLayoutStore.shared.has(detail.id)
+        let on = SeasonLayoutStore.shared.ignoresMissing(detail.id)
+        return rowLabel("rectangle.badge.minus", "Ignore Missing Episodes",
+                        !hasLayout ? "Beta. Save a Season Layout first."
+                        : on ? "Beta · On: the add-on's episodes are matched to the end of the layout."
+                             : "Beta · Off. Turn on if the add-on only has the last seasons.") {
+            Toggle("", isOn: Binding(
+                get: { on },
+                set: { setIgnoreMissing($0) }
+            ))
+            .labelsHidden()
+            .tint(BS.toggleTint)
+            .disabled(!hasLayout)
+        }
+        .opacity(hasLayout ? 1 : 0.55)
+    }
+
+    /// Beta, under Ignore Missing: add the episodes the add-on doesn't list (info from TVMaze / TMDB).
+    private var fillMissingRow: some View {
+        let _ = layoutTick
+        let ignoring = SeasonLayoutStore.shared.ignoresMissing(detail.id)
+        let on = SeasonLayoutStore.shared.fillsMissing(detail.id)
+        return rowLabel("rectangle.badge.plus", "Fill Missing Episodes",
+                        !ignoring ? "Beta. Turn on Ignore Missing Episodes first."
+                        : on ? "Beta · On: missing episodes are added with TVMaze / TMDB info. They play only if the add-on answers the IMDb id."
+                             : "Beta · Off. Missing seasons are left out.") {
+            Toggle("", isOn: Binding(
+                get: { on },
+                set: { setFillMissing($0) }
+            ))
+            .labelsHidden()
+            .tint(BS.toggleTint)
+            .disabled(!ignoring)
+        }
+        .opacity(ignoring ? 1 : 0.55)
+    }
+
+    /// Adds the episodes after the add-on's last one (from TVMaze), e.g. Ep7 while the add-on has 6.
+    private var upcomingRow: some View {
+        let _ = layoutTick
+        let on = UpcomingStore.shared.isOn(detail.id)
+        return rowLabel("calendar.badge.clock", "Show Upcoming Episodes",
+                        !tvmaze.isEnabled ? "Needs TVMaze. Turn it on in Discover › API Keys."
+                        : on ? "On: episodes after the add-on's last one are listed from TVMaze, with their air date."
+                             : "Off.") {
+            Toggle("", isOn: Binding(
+                get: { on },
+                set: { UpcomingStore.shared.set($0, for: detail.id); afterLayoutChange() }
+            ))
+            .labelsHidden()
+            .tint(BS.toggleTint)
+            .disabled(!tvmaze.isEnabled)
+        }
+        .opacity(tvmaze.isEnabled ? 1 : 0.55)
+    }
+
+    private func setFillMissing(_ on: Bool) {
+        SeasonLayoutStore.shared.setFillMissing(on, for: detail.id)
+        afterLayoutChange()
+    }
+
+    private func setIgnoreMissing(_ on: Bool) {
+        SeasonLayoutStore.shared.setIgnoreMissing(on, for: detail.id)
+        afterLayoutChange()
+    }
+
+    /// Beta: borrow streams from the same show in another add-on (found by its own title, e.g. in Arabic).
+    private var linkRow: some View {
+        let link = hub.links.link(for: item.id)
+        return Button { showLinkPicker = true } label: {
+            rowLabel("link", "Linked Source",
+                     link.map { "Beta · \($0.name) · " + [$0.addonName, $0.catalogName].compactMap { $0 }.joined(separator: " · ") }
+                        ?? "Beta · Not linked. Add the same show's streams from another add-on.") {
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundColor(BS.tertiary)
             }
         }
         .buttonStyle(.plain)
@@ -290,7 +452,7 @@ struct CustomizerSheet: View {
                 Text(subtitle)
                     .font(.system(size: 12))
                     .foregroundColor(BS.tertiary)
-                    .lineLimit(2)
+                    .lineLimit(4)
                     .multilineTextAlignment(.leading)
             }
             Spacer(minLength: 0)
@@ -306,11 +468,16 @@ struct CustomizerSheet: View {
     // MARK: Season layout
 
     private func currentLayoutText() -> String {
-        let regular = detail.episodes.filter { $0.season != 0 }
+        let regular = detail.episodes.filter { $0.season != 0 && !$0.isUpcoming }
         return Dictionary(grouping: regular, by: \.season)
             .sorted { $0.key < $1.key }
             .map { String($0.value.count) }
             .joined(separator: ", ")
+    }
+
+    /// The layout as the user typed it (before it was fitted to the add-on's episodes), e.g. "14, 34, 31".
+    private func savedLayoutText() -> String? {
+        SeasonLayoutStore.shared.savedSizes(for: detail.id).map { $0.map(String.init).joined(separator: ", ") }
     }
 
     private func saveLayout() {
@@ -329,6 +496,7 @@ struct CustomizerSheet: View {
     }
 
     private func afterLayoutChange() {
+        layoutTick += 1
         onLayoutChanged()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
@@ -350,12 +518,13 @@ struct CustomizerSheet: View {
             for s in Set(d.episodes.map(\.season)).sorted() {
                 await tmdb.reloadSeason(showKey: d.itemID, title: d.name, imdbID: imdb, season: s)
             }
-            let got = d.episodes.filter {
+            let counted = d.episodes.filter { !$0.isUpcoming }   // unaired rows have no still yet
+            let got = counted.filter {
                 tmdb.stillURL(showKey: d.itemID, imdbID: imdb, season: $0.season, episode: $0.number) != nil
             }.count
             importing = false
             if got > 0 {
-                importNote = "Imported \(got) of \(d.episodes.count) thumbnails" + (manual.map { " (\($0))." } ?? ".")
+                importNote = "Imported \(got) of \(counted.count) thumbnails" + (manual.map { " (\($0))." } ?? ".")
             } else {
                 importNote = tmdb.lastError ?? "No thumbnails found on TMDB for this title."
             }
