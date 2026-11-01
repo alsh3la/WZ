@@ -8,7 +8,7 @@
 
 //
 //  RSSFeedEngine.swift
-//  Wz
+//  Grim
 //
 //  RSS / Atom feed engine. Fetches + parses feeds, remembers which articles
 //  it has already seen, and pushes new ones into the Inbox as `.rss` items.

@@ -8,7 +8,7 @@
 
 //
 //  LyricsEmbedder.swift
-//  Wz
+//  Grim
 //
 //  Writes corrected LRC lyrics into a song.
 //   - MP3: ID3v2 USLT frame (other frames and the audio are kept as-is).

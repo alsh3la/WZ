@@ -1,6 +1,6 @@
 //
 //  WebBrowserLoadoutScanner.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  WebBrowserLoadoutScanner.swift
-//  Wz
+//  Grim
 //
 //  Opens the live Resurgence meta page in an off-screen WKWebView, reads
 //  the first 10 "/best-loadouts/{slug}" links in DOM order (== current

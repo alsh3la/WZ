@@ -44,6 +44,13 @@ enum LRCEditorDS {
     }
 }
 
+// MARK: - Loaded lyrics model (fed from LyricsCorrectorHostView)
+
+struct LRCLoadedLine {
+    var time: Double?  // seconds; nil = untimed line
+    var text: String
+}
+
 // MARK: - Regex helper (mirrors JS String.match / String.replace(pattern, callback))
 
 private extension String {
@@ -303,6 +310,9 @@ final class LRCEditorViewController: UIViewController {
     [1:00:50.00] And this line contains hours
     """
 
+    /// Lyrics currently loaded in the Corrector (pushed in by LyricsCorrectorHostView).
+    var loadedLyrics: [LRCLoadedLine] = []
+
     /// When set, the editor opens this file instead of the sample text, and `saveToSource()` writes back to it.
     var fileURL: URL?
 
@@ -482,6 +492,12 @@ final class LRCEditorViewController: UIViewController {
         let mergeButton = makeToolButton(title: "Merge", systemImage: "arrow.left.arrow.right", style: .secondary)
         mergeButton.addTarget(self, action: #selector(openMergeModal), for: .touchUpInside)
 
+        let fetchButton = makeToolButton(title: "Fetch", systemImage: "arrow.down.doc", style: .secondary)
+        fetchButton.addTarget(self, action: #selector(fetchLoadedLyrics), for: .touchUpInside)
+
+        let srtButton = makeToolButton(title: "SRT", systemImage: "captions.bubble", style: .secondary)
+        srtButton.addTarget(self, action: #selector(convertSRTToLRC), for: .touchUpInside)
+
         let shiftBackButton = makeToolButton(systemImage: "chevron.left.2", style: .icon)
         shiftBackButton.addTarget(self, action: #selector(shiftBackward), for: .touchUpInside)
 
@@ -513,7 +529,7 @@ final class LRCEditorViewController: UIViewController {
         let divider2 = makeVerticalDivider()
 
         let toolbarStack = UIStackView(arrangedSubviews: [
-            normalizeButton, sortButton, mergeButton,
+            normalizeButton, sortButton, mergeButton, srtButton, fetchButton,
             divider1,
             shiftBackButton, shiftSecondsField, shiftForwardButton,
             divider2,
@@ -975,6 +991,89 @@ final class LRCEditorViewController: UIViewController {
         updateEditor()
         let trimmedVal = val.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(val)) : String(val)
         showToast("Timestamps \(direction > 0 ? "delayed" : "advanced") by \(trimmedVal)s")
+    }
+
+    // MARK: SRT -> LRC
+
+    /// Converts SRT cues to LRC lines. Returns nil if no SRT timing lines are found.
+    private func srtToLRC(_ input: String) -> String? {
+        let normalized = input
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+
+        let timingPattern = "(\\d{1,3}):(\\d{1,2}):(\\d{1,2})[,.](\\d{1,3})\\s*-->"
+        guard let timingRegex = try? NSRegularExpression(pattern: timingPattern) else { return nil }
+
+        var result: [String] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let ns = line as NSString
+            guard let m = timingRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else {
+                i += 1
+                continue
+            }
+
+            let h = Int(ns.substring(with: m.range(at: 1))) ?? 0
+            let mi = Int(ns.substring(with: m.range(at: 2))) ?? 0
+            let sec = Int(ns.substring(with: m.range(at: 3))) ?? 0
+            var msStr = ns.substring(with: m.range(at: 4))
+            while msStr.count < 3 { msStr += "0" }
+            let ms = Int(msStr) ?? 0
+
+            let totalCs = Int((Double((h * 3600 + mi * 60 + sec) * 1000 + ms) / 10.0).rounded())
+            let outMin = totalCs / 6000
+            let outSec = (totalCs % 6000) / 100
+            let outCs = totalCs % 100
+            let tag = String(format: "[%02d:%02d.%02d]", outMin, outSec, outCs)
+
+            var textParts: [String] = []
+            i += 1
+            while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+                var t = lines[i]
+                t = t.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                t = t.replacingOccurrences(of: "\\{\\\\[^}]*\\}", with: "", options: .regularExpression)
+                t = t.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { textParts.append(t) }
+                i += 1
+            }
+
+            result.append("\(tag) \(textParts.joined(separator: " "))".trimmingCharacters(in: .whitespaces))
+        }
+
+        return result.isEmpty ? nil : result.joined(separator: "\n")
+    }
+
+    @objc private func convertSRTToLRC() {
+        view.endEditing(true)
+        let source = (editorTextView.text ?? "").isEmpty ? (UIPasteboard.general.string ?? "") : (editorTextView.text ?? "")
+        guard let lrc = srtToLRC(source) else {
+            showToast("No SRT cues found")
+            return
+        }
+        editorTextView.text = lrc
+        updateEditor()
+        showToast("Converted SRT to LRC!")
+    }
+
+    @objc private func fetchLoadedLyrics() {
+        view.endEditing(true)
+        guard !loadedLyrics.isEmpty else {
+            showToast("No loaded lyrics")
+            return
+        }
+        let lines = loadedLyrics.map { line -> String in
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let time = line.time, time.isFinite else { return text }
+            let totalCs = Int((max(time, 0) * 100).rounded())
+            let tag = String(format: "[%02d:%02d.%02d]", totalCs / 6000, (totalCs % 6000) / 100, totalCs % 100)
+            return text.isEmpty ? tag : "\(tag) \(text)"
+        }
+        editorTextView.text = lines.joined(separator: "\n")
+        updateEditor()
+        showToast("Fetched \(lines.count) lines")
     }
 
     @objc private func clearText() {

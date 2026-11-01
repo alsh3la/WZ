@@ -1,6 +1,6 @@
 //
 //  BackgroundRefreshScheduler.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  BackgroundRefreshScheduler.swift
-//  Wz
+//  Grim
 //
 //  Wires WeaponLoadoutService.refreshInBackground() to iOS's background
 //  task scheduler, plus a foreground top-up on every launch/foreground

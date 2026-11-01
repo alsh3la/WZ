@@ -29,6 +29,9 @@ final class ShareModel: ObservableObject {
 
     var onSaveText: () -> Void = {}
     var onSendToTerminal: () -> Void = {}
+    var onSaveBookmarks: () -> Void = {}
+    /// True when the share is just one link: shows a compact Save Bookmark / Open chooser.
+    @Published var linkOnly = false
     var onOpenLink: () -> Void = {}
     var onCancel: () -> Void = {}
 }
@@ -55,7 +58,7 @@ struct ShareView: View {
         case .loading:
             ProgressView().frame(maxWidth: .infinity)
         case .choose:
-            chooser
+            if model.linkOnly { linkChooser } else { chooser }
         case .working:
             VStack(alignment: .leading, spacing: 10) {
                 ProgressView(value: model.progress)
@@ -72,6 +75,29 @@ struct ShareView: View {
             Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
         }
     }
+
+    private var linkChooser: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.link?.absoluteString ?? model.text)
+                .font(.footnote.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .truncationMode(.middle)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            Button { model.onSaveBookmarks() } label: {
+                Label("Save Bookmark", systemImage: "bookmark").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            Button { model.onOpenLink() } label: {
+                Label("Open in Grim", systemImage: "safari").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private var linkCount: Int { SharedInbox.extractURLs(from: model.text).count }
 
     private var chooser: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -95,6 +121,13 @@ struct ShareView: View {
                 Label("Send to Terminal", systemImage: "terminal").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
+            if linkCount > 0 {
+                Button { model.onSaveBookmarks() } label: {
+                    Label(linkCount == 1 ? "Save as Bookmark" : "Save \(linkCount) Links as Bookmarks",
+                          systemImage: "bookmark").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
             if model.link != nil {
                 Button { model.onOpenLink() } label: {
                     Label("Open Link in Grim", systemImage: "safari").frame(maxWidth: .infinity)
@@ -111,6 +144,10 @@ final class ShareViewController: UIViewController {
 
     /// Must match a scheme registered in the main app's Info.plist (CFBundleURLSchemes).
     private let appScheme = "grim"
+
+    /// true: a shared link shows "Save Bookmark / Open in Grim" inside the extension.
+    /// false: it opens Grim immediately and Grim asks Open in Browser / Save to Bookmarks.
+    private static let askBeforeOpeningLinks = false
 
     private let model = ShareModel()
     private var session: CopySession?
@@ -160,7 +197,11 @@ final class ShareViewController: UIViewController {
                     && !$0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
             }
             if hasURLAttachment || text == nil || isOnlyLink(text ?? "", link) {
-                await openLink(link)
+                if Self.askBeforeOpeningLinks {
+                    showLinkChoices(link)
+                } else {
+                    await openLink(link)
+                }
                 return
             }
         }
@@ -192,6 +233,19 @@ final class ShareViewController: UIViewController {
         await handOff(deepLink, done: "Opening Grim…", fallback: "Couldn't open the app from here.")
     }
 
+    @MainActor
+    private func showLinkChoices(_ link: URL) {
+        model.link = link
+        model.text = link.absoluteString
+        model.linkOnly = true
+        model.onSaveBookmarks = { [weak self] in self?.saveBookmarks() }
+        model.onOpenLink = { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in await self.openLink(link) }
+        }
+        model.phase = .choose
+    }
+
     // MARK: - Text
 
     @MainActor
@@ -203,6 +257,7 @@ final class ShareViewController: UIViewController {
 
         model.onSaveText = { [weak self] in self?.saveText() }
         model.onSendToTerminal = { [weak self] in self?.sendToTerminal() }
+        model.onSaveBookmarks = { [weak self] in self?.saveBookmarks() }
         model.onOpenLink = { [weak self] in
             guard let self, let link = self.model.link else { return }
             Task { @MainActor in await self.openLink(link) }
@@ -226,6 +281,23 @@ final class ShareViewController: UIViewController {
             await handOff(URL(string: "\(appScheme)://import"),
                           done: "Saved. Opening Grim…",
                           fallback: "Saved. Open Grim to finish importing.")
+        }
+    }
+
+    @MainActor
+    private func saveBookmarks() {
+        let urls = SharedInbox.extractURLs(from: model.text)
+        guard !urls.isEmpty else { return }
+        do { try SharedInbox.stageBookmarks(urls) } catch {
+            fail(error.localizedDescription)
+            return
+        }
+        // Stays in the app you shared from: Grim imports the queue next time it opens.
+        let count = urls.count
+        Task { @MainActor in
+            model.phase = .done(count == 1 ? "Bookmark saved" : "Saved \(count) bookmarks")
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            extensionContext?.completeRequest(returningItems: nil)
         }
     }
 

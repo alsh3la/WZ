@@ -1,5 +1,5 @@
 //
-//  Wzapp.swift
+//  Grimapp.swift
 //
 //  Created by rs on 20/07/2026.
 //
@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct Wz: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var router = IncomingURLRouter.shared
 
     init() {
         // Must happen before the app finishes launching — registering
@@ -40,6 +41,13 @@ struct Wz: App {
     var body: some Scene {
         WindowGroup {
             MainAppView()
+                .sheet(item: $router.pendingLinkChoice) { link in
+                    LinkChoiceSheet(
+                        link: link,
+                        onOpenBrowser: { router.openInBrowser(link.url) },
+                        onSave: { router.saveBookmark(link.url) }
+                    )
+                }
                 .streamSyncApprovalAlert()   // asks before merging another device's stream data
                 .task {
                     ExtensionBridge.shared.activate()   // starts the extension receiver if it's turned on
@@ -55,6 +63,8 @@ struct Wz: App {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 Task { await DriveSyncEngine.shared.autoSyncIfDue() }
+                // Bookmarks saved from the share sheet while Grim was closed.
+                Task { @MainActor in BookmarkStore.shared.importPending() }
             }
             if newPhase == .background {
                 // BGTaskScheduler only holds one pending request per

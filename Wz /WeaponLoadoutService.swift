@@ -1,6 +1,6 @@
 //
 //  WeaponLoadoutService.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  WeaponLoadoutService.swift
-//  Wz
+//  Grim
 //
 //  Data flow, in order of preference:
 //    1. currentLoadouts() — called from the view's `.task`. Reads the

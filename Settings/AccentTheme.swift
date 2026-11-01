@@ -8,7 +8,7 @@
 
 //
 //  AccentTheme.swift
-//  Wz
+//  Grim
 //
 //  Accent Theme Manager.
 //  • AccentTheme         – one color set (accent, soft, tile, fab, header gradient)

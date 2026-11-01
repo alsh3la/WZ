@@ -1,6 +1,6 @@
 //
 //  ScraperError.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/07/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  WarzoneMetaScraper.swift
-//  Wz
+//  Grim
 //
 //  Self-contained scraper: no hosted JSON, no remoteURL. The app fetches
 //  wzstats.gg directly and parses the Resurgence recommended loadout for

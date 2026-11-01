@@ -1,6 +1,6 @@
 //
 //  PerkPackage.swift
-//  Wz
+//  Grim
 //
 //  Perks Tier List for Resurgence
 //  Replicates wzstats.gg/warzone-2/loadouts/best-perks-tier-list/resurgence

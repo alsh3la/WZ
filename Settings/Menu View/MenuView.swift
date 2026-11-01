@@ -28,6 +28,7 @@ enum MenuRoute: String, Hashable {
     case subDLTester
     case github
     case countdowns
+    case bookmarks
     case gemini
     case settings
 }
@@ -169,6 +170,8 @@ struct MenuView: View {
               subtitle: "Releases, clones & update Gist", accent: \.purple),
         .init(id: .countdowns, icon: "timer", title: "Countdowns",
               subtitle: "Live timers & calendar import", accent: \.pink),
+        .init(id: .bookmarks, icon: "bookmark", title: "Bookmarks",
+              subtitle: "Temporary links from the share sheet", accent: \.amber),
     ]
 
     private let generalRows: [MenuToolRow] = [
@@ -812,6 +815,13 @@ struct MenuView: View {
             CountdownView()
                 .toolbar(.hidden, for: .navigationBar)
                 .enableSwipeBack()
+
+        case .bookmarks:
+            // Temporary links stashed from the share sheet (separate from the browser's bookmarks).
+            BookmarksView()
+                .safeAreaInset(edge: .bottom) {
+                    Color.clear.frame(height: bottomInset)
+                }
 
         case .gemini:
             // GeminiChatLauncher covers the screen with the chat (own keyboard handling,

@@ -1,6 +1,6 @@
 //
 //  MediaLibraryView.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 13/10/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  MediaLibraryView.swift
-//  Wz
+//  Grim
 //
 //  One "Library" tab for Movies and TV Shows (switched by long-pressing the Watch tab icon).
 //  Adding a folder first asks: Movie or TV Show? Then opens the folder picker for that kind.

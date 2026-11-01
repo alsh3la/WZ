@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Local stand-in for Grim's DS tokens (OLED black, graphite surfaces, minimal Trakt red).
 enum TraktTheme {
@@ -14,6 +15,7 @@ struct TraktSettingsView: View {
     var isModal = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     private let auth = TraktAuthManager.shared
     private let sync = TraktSyncManager.shared
     private let scrobbler = TraktScrobbleManager.shared
@@ -105,10 +107,64 @@ struct TraktSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(auth.state == .authorizing)
+
+                    if let code = auth.deviceCode {
+                        devicePanel(code)
+                    } else {
+                        Button {
+                            auth.connectWithCode()
+                        } label: {
+                            Text("Sign in with a code instead")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(TraktTheme.accent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(auth.state == .authorizing)
+                    }
                 }
             }
             .padding(16)
         }
+    }
+
+    private func devicePanel(_ code: TraktDeviceCode) -> some View {
+        VStack(spacing: 12) {
+            Text("Enter this code on Trakt, then approve Grim")
+                .font(.footnote)
+                .foregroundStyle(TraktTheme.secondaryText)
+            Text(code.userCode)
+                .font(.system(size: 34, weight: .bold, design: .monospaced))
+                .foregroundStyle(.white)
+                .textSelection(.enabled)
+            HStack(spacing: 10) {
+                panelButton("Copy", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = code.userCode
+                }
+                panelButton("Open Trakt", systemImage: "safari") {
+                    if let url = URL(string: code.verificationUrl) { openURL(url) }
+                }
+            }
+            Button("Cancel") { auth.cancel() }
+                .font(.footnote)
+                .foregroundStyle(TraktTheme.secondaryText)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity)
+        .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func panelButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(TraktTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var avatar: some View {

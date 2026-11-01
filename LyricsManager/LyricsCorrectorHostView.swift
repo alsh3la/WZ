@@ -72,7 +72,9 @@ struct LyricsCorrectorHostView: View {
                 }
                 .menuScreenBackground(image: settingsStore.backgroundImage)
             case .proEditor:
-                LRCEditorRepresentable {
+                LRCEditorRepresentable(
+                    loadedLyrics: lyrics.map { LRCLoadedLine(time: $0.time.map { Double($0) }, text: $0.text) }
+                ) {
                     activeWorkspace.wrappedValue = .corrector
                 }
                 .ignoresSafeArea(edges: .bottom)
@@ -522,10 +524,12 @@ private struct TranscribeSheet: View {
 /// ("Pro Editor Workspace") renders as a nav bar, with a leading button
 /// that switches back to the Corrector flow.
 private struct LRCEditorRepresentable: UIViewControllerRepresentable {
+    var loadedLyrics: [LRCLoadedLine]
     var onSwitchToCorrector: () -> Void
 
     func makeUIViewController(context: Context) -> UINavigationController {
         let editor = LRCEditorViewController()
+        editor.loadedLyrics = loadedLyrics
         let nav = UINavigationController(rootViewController: editor)
         nav.navigationBar.prefersLargeTitles = false
 
@@ -539,7 +543,7 @@ private struct LRCEditorRepresentable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {
-        // No dynamic state to push down from SwiftUI right now.
+        (uiViewController.viewControllers.first as? LRCEditorViewController)?.loadedLyrics = loadedLyrics
     }
 
     func makeCoordinator() -> Coordinator {

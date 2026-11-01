@@ -8,7 +8,7 @@
 
 //
 //  LyricsReader.swift
-//  Wz
+//  Grim
 //
 //  Counterpart of LyricsEmbedder: reads lyrics already stored with a song.
 //   1. "Song.lrc" sidecar next to the file

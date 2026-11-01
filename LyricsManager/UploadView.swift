@@ -1,6 +1,6 @@
 //
 //  UploadView.swift
-//  Wz
+//  Grim
 //
 //  Step 1 of the Lyrics Corrector: pick the song, paste the lyrics, load.
 //  Built on the app's own design system (Menu tokens, AppHeaderTheme, Accent Theme).

@@ -18,6 +18,9 @@ final class IncomingURLRouter: ObservableObject {
     /// Set for TikTok / X / Instagram / ... links; the UI asks Browser or Downloader.
     @Published var pendingChoice: SharedLink?
 
+    /// Set for an ordinary link; the UI asks Open in Browser or Save to Bookmarks (LinkChoiceSheet).
+    @Published var pendingLinkChoice: PendingLink?
+
     /// Set when files were shared into the app; the UI imports them, then clears it.
     @Published var importRequested = false
 
@@ -40,6 +43,12 @@ final class IncomingURLRouter: ObservableObject {
             return true
         }
 
+        // grim://bookmarks — the share extension queued links to save as bookmarks.
+        if url.host?.lowercased() == "bookmarks" {
+            Task { @MainActor in BookmarkStore.shared.importPending() }
+            return true
+        }
+
         // grim://terminal — the share extension staged text for the mini terminal.
         if url.host?.lowercased() == "terminal" {
             pendingTerminalText = SharedInbox.takeTerminalText()
@@ -57,7 +66,8 @@ final class IncomingURLRouter: ObservableObject {
             // Social / video link: let the person choose Browser or Downloader.
             pendingChoice = SharedLink(url: target, platform: platform)
         } else {
-            pendingURL = target
+            // Ordinary link: ask whether to open it or stash it in Bookmarks.
+            pendingLinkChoice = PendingLink(url: target)
         }
         return true
     }
@@ -65,7 +75,14 @@ final class IncomingURLRouter: ObservableObject {
     /// "Open in Browser" from the chooser sheet.
     func openInBrowser(_ url: URL) {
         pendingChoice = nil
+        pendingLinkChoice = nil
         pendingURL = url
+    }
+
+    /// "Save to Bookmarks" from the link chooser.
+    func saveBookmark(_ url: URL) {
+        pendingLinkChoice = nil
+        Task { @MainActor in BookmarkStore.shared.add(url) }
     }
 
     /// Returns the queued URL (if any) and clears it.

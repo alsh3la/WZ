@@ -1,6 +1,6 @@
 //
 //  WeaponRosterStore.swift
-//  Wz
+//  Grim
 //
 //  Created by rs on 25/08/2026.
 //
@@ -8,7 +8,7 @@
 
 //
 //  WeaponRosterStore.swift
-//  Wz
+//  Grim
 //
 //  `metaWeapons` (WeaponCategory.swift) is a hand-authored snapshot from
 //  Jul 24, 2026 — it only knows about the 19 weapons that existed in the

@@ -1,6 +1,6 @@
 //
 //  PlayerView.swift
-//  Wz
+//  Grim
 //
 //  Step 2 of the Lyrics Corrector: listen, capture timings, export LRC.
 //  Built on the app's design system (Menu tokens, AppHeaderTheme, Accent Theme).

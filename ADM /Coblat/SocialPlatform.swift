@@ -124,6 +124,8 @@ struct SharedLinkChooserSheet: View {
     let onDownload: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    /// Set after tapping Save to Bookmarks; the sheet closes itself shortly after.
+    @State private var savedMessage: String?
 
     var body: some View {
         ZStack {
@@ -136,6 +138,7 @@ struct SharedLinkChooserSheet: View {
                 VStack(spacing: 10) {
                     downloadButton
                     browserButton
+                    saveButton
                 }
                 .padding(.top, 18)
 
@@ -146,7 +149,7 @@ struct SharedLinkChooserSheet: View {
             .padding(.bottom, 16)
         }
         .preferredColorScheme(.dark)
-        .presentationDetents([.height(380)])
+        .presentationDetents([.height(446)])
         .presentationDragIndicator(.visible)
     }
 
@@ -227,6 +230,38 @@ struct SharedLinkChooserSheet: View {
             .background(Design.signatureGradient)
             .clipShape(Capsule())
             .shadow(color: Design.cyan.opacity(0.4), radius: 10, y: 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Saves the link to Menu → Bookmarks. Handled here (not via a callback) so the
+    /// presenter doesn't need to change.
+    private var saveButton: some View {
+        Button {
+            guard savedMessage == nil else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let added = BookmarkStore.shared.add(link.url)
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                savedMessage = added ? "Saved" : "Already saved"
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(0.7))
+                dismiss()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: savedMessage == nil ? "bookmark" : "checkmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(savedMessage ?? "Save to Bookmarks")
+                    .font(Design.display(15, weight: .bold))
+            }
+            .foregroundColor(savedMessage == nil ? Design.textPrimary : Design.cyan)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 15)
+            .background(Design.cardFill)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(savedMessage == nil ? Design.cardStroke : Design.cyan.opacity(0.6), lineWidth: 1))
         }
         .buttonStyle(.plain)
     }

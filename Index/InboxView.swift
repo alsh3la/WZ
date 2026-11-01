@@ -1,6 +1,6 @@
 //
 //  InboxView.swift
-//  Wz
+//  Grim
 //
 //  The "Inbox" tab content — a single index of everything the app wants to
 //  surface to the user:

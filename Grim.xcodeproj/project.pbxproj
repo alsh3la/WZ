@@ -33,6 +33,11 @@
 		5310F0AF3080A58F0038990C /* FeedFryRSSView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0AE3080A58F0038990C /* FeedFryRSSView.swift */; };
 		5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0B73080D8FA0038990C /* AccentTheme.swift */; };
 		532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */; };
+		534CAB8B30961BD00027DA51 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
+		534CAB8C30961BD70027DA51 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
+		534CAB8E30961BE00027DA51 /* AppGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */; };
+		534CAB8F30961BF60027DA51 /* AppGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */; };
+		534CAB93309626080027DA51 /* BookmarkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB92309626080027DA51 /* BookmarkStore.swift */; };
 		5377B8EE3082DA8E00F2DE8B /* DriveMusicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8ED3082DA8E00F2DE8B /* DriveMusicLibrary.swift */; };
 		5377B8F03082DFB800F2DE8B /* MusicLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8EF3082DFB800F2DE8B /* MusicLyrics.swift */; };
 		5377B8F23082E4B200F2DE8B /* MusicTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F13082E4B100F2DE8B /* MusicTags.swift */; };
@@ -241,6 +246,9 @@
 		5310F0AE3080A58F0038990C /* FeedFryRSSView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedFryRSSView.swift; sourceTree = "<group>"; };
 		5310F0B73080D8FA0038990C /* AccentTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccentTheme.swift; sourceTree = "<group>"; };
 		532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileImageCropView.swift; sourceTree = "<group>"; };
+		534CAB8A30961BD00027DA51 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
+		534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroupResolver.swift; sourceTree = "<group>"; };
+		534CAB92309626080027DA51 /* BookmarkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarkStore.swift; sourceTree = "<group>"; };
 		5377B8ED3082DA8E00F2DE8B /* DriveMusicLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveMusicLibrary.swift; sourceTree = "<group>"; };
 		5377B8EF3082DFB800F2DE8B /* MusicLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLyrics.swift; sourceTree = "<group>"; };
 		5377B8F13082E4B100F2DE8B /* MusicTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTags.swift; sourceTree = "<group>"; };
@@ -387,6 +395,13 @@
 			);
 			target = 5310F091308075A00038990C /* ShareExtension */;
 		};
+		534CAB973096264D0027DA51 /* Exceptions for "Menu View" folder in "ShareExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"SharedInbox+Bookmarks.swift",
+			);
+			target = 5310F091308075A00038990C /* ShareExtension */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -435,6 +450,9 @@
 		};
 		53AA9EF1308EE86E00FDDCBE /* Menu View */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				534CAB973096264D0027DA51 /* Exceptions for "Menu View" folder in "ShareExtension" target */,
+			);
 			path = "Menu View";
 			sourceTree = "<group>";
 		};
@@ -533,6 +551,9 @@
 		4B1C8D9AB71456360FB6EB37 = {
 			isa = PBXGroup;
 			children = (
+				534CAB92309626080027DA51 /* BookmarkStore.swift */,
+				534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */,
+				534CAB8A30961BD00027DA51 /* AppGroup.swift */,
 				53F4D05F3085D2E00019CA91 /* RS TODO */,
 				5310F0AD30807C220038990C /* Wz.entitlements */,
 				5310F0A930807B370038990C /* SharedInbox.swift */,
@@ -1039,6 +1060,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				534CAB8F30961BF60027DA51 /* AppGroupResolver.swift in Sources */,
+				534CAB8C30961BD70027DA51 /* AppGroup.swift in Sources */,
 				5310F0AC30807B8F0038990C /* SharedInbox.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1050,6 +1073,7 @@
 				F5EDA0EDD6D6F243E76D0E40 /* AppHeaderTheme.swift in Sources */,
 				E8EC7828D5D7FE66CC2EC817 /* AppSettingsStore+Export.swift in Sources */,
 				5377B8F8308308F400F2DE8B /* BookmarkNode.swift in Sources */,
+				534CAB8E30961BE00027DA51 /* AppGroupResolver.swift in Sources */,
 				5377B8EE3082DA8E00F2DE8B /* DriveMusicLibrary.swift in Sources */,
 				5377B8F43082E5D600F2DE8B /* MusicOnline.swift in Sources */,
 				53F929833089A18E0079E1A5 /* R2BucketStats.swift in Sources */,
@@ -1118,6 +1142,7 @@
 				53D99DF3308B9E3500216C10 /* ExportManifest.swift in Sources */,
 				1F9A5D4CC5132367704E3FAB /* MainTab.swift in Sources */,
 				53F4D05E3085CF560019CA91 /* RSChatFileBridge.swift in Sources */,
+				534CAB93309626080027DA51 /* BookmarkStore.swift in Sources */,
 				53F4D05C3085CE2F0019CA91 /* RSMsgKind.swift in Sources */,
 				53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */,
 				53F4D0833085F9920019CA91 /* DropTransfer.swift in Sources */,
@@ -1154,6 +1179,7 @@
 				C987FBF267D4EDA9C96E35EC /* SettingsArchive.swift in Sources */,
 				537DBD36307E62380024134B /* PhotoExportView.swift in Sources */,
 				537DBD37307E62380024134B /* PhotoLibraryExportService.swift in Sources */,
+				534CAB8B30961BD00027DA51 /* AppGroup.swift in Sources */,
 				537DBD38307E62380024134B /* AlbumPickerView.swift in Sources */,
 				537DBD39307E62380024134B /* ExportHistoryView.swift in Sources */,
 				537DBD3A307E62380024134B /* ActivityShareSheet.swift in Sources */,

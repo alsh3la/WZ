@@ -45,6 +45,34 @@ struct TraktAuthService: Sendable {
         guard status == 200 else { throw Self.error(forStatus: status) }
     }
 
+    // MARK: Device code (no browser redirect, so it works where the grim:// callback can't)
+
+    enum DevicePoll: Sendable {
+        case pending
+        case slowDown
+        case tokens(TraktTokens)
+    }
+
+    func requestDeviceCode() async throws -> TraktDeviceCode {
+        let (data, status) = try await post("oauth/device/code", body: [:])
+        guard status == 200 else { throw Self.error(forStatus: status) }
+        return try Self.decode(TraktDeviceCode.self, from: data)
+    }
+
+    /// One poll. Trakt answers 400 while the user hasn't approved yet.
+    func pollDeviceToken(deviceCode: String) async throws -> DevicePoll {
+        let (data, status) = try await post("oauth/device/token", body: ["code": deviceCode])
+        switch status {
+        case 200: return .tokens(try Self.decode(TraktTokens.self, from: data))
+        case 400: return .pending
+        case 429: return .slowDown
+        case 404, 409: throw TraktError.authorizationFailed   // invalid or already-used code
+        case 410: throw TraktError.codeExpired
+        case 418: throw TraktError.accessDenied
+        default: throw Self.error(forStatus: status)
+        }
+    }
+
     // MARK: Helpers
 
     private func post(_ path: String, body: [String: String]) async throws -> (Data, Int) {
@@ -214,6 +242,9 @@ final class TraktAuthManager {
     private(set) var state: State = .signedOut
     private(set) var user: TraktUser?
 
+    /// Set while a code sign-in is waiting for the user to approve it on trakt.tv.
+    private(set) var deviceCode: TraktDeviceCode?
+
     var isConnected: Bool { state == .signedIn }
 
     /// Shared with the sync/scrobble layers so they use the same session and retry policy.
@@ -274,11 +305,27 @@ final class TraktAuthManager {
         }
     }
 
+    // MARK: Device-code sign-in
+
+    func connectWithCode() {
+        guard state != .signedIn, state != .authorizing else { return }
+        guard TraktConfig.isConfigured else {
+            state = .failed(message: TraktError.notConfigured.errorDescription ?? "Trakt isn't configured.")
+            return
+        }
+        flowTask?.cancel()
+        state = .authorizing
+        flowTask = Task { [weak self] in
+            await self?.runDeviceAuthorization()
+        }
+    }
+
     /// Dismisses the browser sheet if it's open. No-op once signed in.
     func cancel() {
         authenticator.cancel()
         flowTask?.cancel()
         flowTask = nil
+        deviceCode = nil
         switch state {
         case .authorizing, .failed: state = .signedOut
         case .signedOut, .signedIn: break
@@ -334,6 +381,46 @@ final class TraktAuthManager {
         } catch {
             if Task.isCancelled || error is CancellationError { return }
             if let urlError = error as? URLError, urlError.code == .cancelled { return }
+            flowTask = nil
+            state = .failed(message: error.localizedDescription)
+        }
+    }
+
+    private func runDeviceAuthorization() async {
+        defer { deviceCode = nil }
+        do {
+            let code = try await service.requestDeviceCode()
+            deviceCode = code
+            var interval = max(code.interval, 1)
+            let deadline = Date().addingTimeInterval(TimeInterval(code.expiresIn))
+
+            while Date() < deadline {
+                try await Task.sleep(for: .seconds(interval))
+                try Task.checkCancellation()
+
+                let result: TraktAuthService.DevicePoll
+                do {
+                    result = try await service.pollDeviceToken(deviceCode: code.deviceCode)
+                } catch is URLError {
+                    continue   // transient network error (or app was suspended): try again next tick
+                }
+
+                switch result {
+                case .pending:
+                    continue
+                case .slowDown:
+                    interval += 1
+                case .tokens(let tokens):
+                    try await session.setTokens(tokens)   // Keychain
+                    state = .signedIn
+                    flowTask = nil
+                    await refreshProfile()
+                    return
+                }
+            }
+            throw TraktError.codeExpired
+        } catch {
+            if Task.isCancelled || error is CancellationError { return }
             flowTask = nil
             state = .failed(message: error.localizedDescription)
         }

@@ -43,6 +43,7 @@ enum TraktError: Error, LocalizedError, Equatable, Sendable {
     case authorizationCancelled
     case stateMismatch
     case accessDenied
+    case codeExpired
 
     var errorDescription: String? {
         switch self {
@@ -59,6 +60,7 @@ enum TraktError: Error, LocalizedError, Equatable, Sendable {
         case .authorizationCancelled: return "Sign-in was cancelled."
         case .stateMismatch: return "The sign-in response didn't match the request. Try again."
         case .accessDenied: return "Authorization was denied on Trakt."
+        case .codeExpired: return "The code expired before it was entered. Try again."
         }
     }
 }
@@ -86,6 +88,15 @@ struct TraktTokens: Codable, Equatable, Sendable {
 extension TraktTokens: CustomStringConvertible, CustomDebugStringConvertible {
     var description: String { "TraktTokens(<redacted>)" }
     var debugDescription: String { description }
+}
+
+/// Response of `oauth/device/code`: show `userCode`, send the user to `verificationUrl`, poll with `deviceCode`.
+struct TraktDeviceCode: Decodable, Equatable, Sendable {
+    let deviceCode: String
+    let userCode: String
+    let verificationUrl: String
+    let expiresIn: Int
+    let interval: Int
 }
 
 // MARK: - Account

@@ -1,6 +1,6 @@
 //
 //  LoadoutChangeMonitor.swift
-//  Wz
+//  Grim
 //
 //  Watches the data WeaponLoadoutService produces for genuine meta
 //  changes — a weapon's recommended build swapping an attachment, a

@@ -16,15 +16,16 @@
 //  launches.
 //
 //  Setup: Signing & Capabilities → + Capability → App Groups, in BOTH targets,
-//  with the same group ID as `appGroupID` below.
+//  with the same group ID as `AppGroup.literal` (AppGroup.swift).
 //
 
 import Foundation
 
 enum SharedInbox {
 
-    /// Must match the App Group enabled on the app AND the share extension.
-    static let appGroupID = "group.RS.Grim"
+    /// Resolved at runtime (see AppGroup.swift / AppGroupResolver.swift), so it still
+    /// matches the signed entitlement when SideStore/AltStore add a team suffix.
+    static var appGroupID: String { AppGroup.id }
 
     /// Imported files land here, inside the app's Documents folder
     /// (nil = Documents root, where the Library / Music / Watch tabs look).
@@ -41,8 +42,7 @@ enum SharedInbox {
     // MARK: Shared container
 
     static var inboxRoot: URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+        AppGroup.containerURL?
             .appendingPathComponent("ShareInbox", isDirectory: true)
     }
 

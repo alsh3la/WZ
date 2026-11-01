@@ -8,7 +8,7 @@
 
 //
 //  RSSFeedReader.swift
-//  Wz
+//  Grim
 //
 //  In-app "Feed View" for RSS articles opened from the Inbox: the article as
 //  delivered by the feed (dark-styled reader), with a Web tab for the full
