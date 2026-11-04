@@ -372,7 +372,10 @@ final class TraktSyncManager {
         var movies: [(imdb: String, date: Date?)] = []
         var episodes: [EpisodePush] = []
 
-        for (id, entry) in hub.engine.progress.snapshot() where entry.watched {
+        var pushed = Set<String>()   // the same episode can be watched in several add-ons: send it once
+        for (key, entry) in hub.engine.progress.snapshot() where entry.watched {
+            let id = Self.rawID(key)
+            guard pushed.insert(id).inserted else { continue }
             if let parsed = TraktMediaResolver.parseEpisodeID(id) {
                 guard !cache.unmatched.contains(parsed.imdb),
                       !(cache.watchedEpisodes[parsed.imdb]?.contains(Self.episodeKey(parsed.season, parsed.number)) ?? false)
@@ -430,6 +433,11 @@ final class TraktSyncManager {
         }
     }
 
+    /// "addonURL|tt…:1:2" -> "tt…:1:2". Unscoped (older) keys are returned as they are.
+    private static func rawID(_ key: String) -> String {
+        key.split(separator: "|", omittingEmptySubsequences: false).last.map(String.init) ?? key
+    }
+
     // MARK: Hooks used by the UI
 
     /// Marks locally what Trakt already has as watched for this title. Call after a title loads,
@@ -449,12 +457,15 @@ final class TraktSyncManager {
             candidates = detail.episodes.filter { keys.contains(Self.episodeKey($0.season, $0.number)) }.map(\.id)
         }
         let store = hub.engine.progress
+        // Progress is stored per add-on: `candidates` are raw episode ids, the store wants scoped keys.
+        let keyOf: (String) -> String = { ProgressStore.key(detail.addonID, $0) }
         // Episodes the user explicitly marked unwatched stay unwatched. Trakt still listing them means the
         // earlier removal never reached it (or another add-on with the same IMDb ids re-added them), so
         // send the removal again instead of bringing them back.
-        let tombstoned = Set(store.unwatchedTombstones(among: candidates))
-        if !tombstoned.isEmpty { setWatched(false, episodeIDs: Array(tombstoned), in: detail) }
-        let fresh = candidates.filter { !store.isWatched($0) && !tombstoned.contains($0) }
+        let tombstonedKeys = Set(store.unwatchedTombstones(among: candidates.map(keyOf)))
+        let tombstoned = candidates.filter { tombstonedKeys.contains(keyOf($0)) }
+        if !tombstoned.isEmpty { setWatched(false, episodeIDs: tombstoned, in: detail) }
+        let fresh = candidates.filter { !store.isWatched(keyOf($0)) && !tombstonedKeys.contains(keyOf($0)) }.map(keyOf)
         guard !fresh.isEmpty else { return false }
         store.markWatched(fresh)
         hub.didSync(addons: false)
@@ -560,11 +571,14 @@ final class TraktSyncManager {
             if item.isMovie { id = item.imdb }
             else if let season = item.season, let number = item.number { id = "\(item.imdb):\(season):\(number)" }
             else { continue }
-            guard let local = store.entry(for: id), !local.watched, local.duration > 0,
-                  item.pausedAt > local.updated.addingTimeInterval(60) else { continue }
-            let remotePosition = item.progress / 100 * local.duration
-            guard abs(remotePosition - local.position) > 30 else { continue }
-            store.save(id: id, position: remotePosition, duration: local.duration)
+            // Local progress is per add-on: update every add-on's record of this episode.
+            for (key, local) in store.snapshot() where Self.rawID(key) == id {
+                guard !local.watched, local.duration > 0,
+                      item.pausedAt > local.updated.addingTimeInterval(60) else { continue }
+                let remotePosition = item.progress / 100 * local.duration
+                guard abs(remotePosition - local.position) > 30 else { continue }
+                store.save(id: key, position: remotePosition, duration: local.duration)
+            }
         }
         hub.didSync(addons: false)
     }

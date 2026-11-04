@@ -27,6 +27,7 @@ struct AddonsManagerView: View {
     @State private var removeTarget: AddonInfo?
     @State private var expandedPlugin: URL?
     @State private var copied: URL?
+    @AppStorage(AddonMixing.key) private var mixStreams = true
 
     private enum Tab { case addons, plugins }
 
@@ -92,6 +93,22 @@ struct AddonsManagerView: View {
             busy: model.isInstalling,
             error: model.errorMessage
         ) { Task { if await model.install(urlText) { urlText = "" } } }
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Mix add-ons with the same IMDb id")
+                    .font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                Spacer()
+                Toggle("", isOn: $mixStreams).labelsHidden().tint(BS.toggleTint)
+            }
+            Text(mixStreams ? "On: every add-on is asked for streams of a title."
+                            : "Off: a title only uses streams from the add-on you opened it from (plus its Linked Source).")
+                .font(.system(size: 12)).foregroundColor(BS.tertiary)
+        }
+        .padding(12)
+        .background(BS.cardFill)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
 
         if let url = model.configureURL {
             Button { openURL(url) } label: {

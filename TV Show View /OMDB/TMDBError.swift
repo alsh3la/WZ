@@ -100,6 +100,64 @@ private struct TMDBShowSeasons: Decodable {
     let seasons: [S]?
 }
 
+private struct TMDBCreditsResponse: Decodable {
+    struct C: Decodable {
+        let id: Int
+        let name: String?
+        let character: String?
+        let profile_path: String?
+        let order: Int?
+    }
+    struct K: Decodable {
+        let id: Int
+        let name: String?
+        let job: String?
+        let department: String?
+        let profile_path: String?
+    }
+    let cast: [C]?
+    let crew: [K]?
+}
+
+private struct TMDBPersonResponse: Decodable {
+    let name: String?
+    let birthday: String?
+    let deathday: String?
+    let place_of_birth: String?
+    let gender: Int?
+    let profile_path: String?
+    let biography: String?
+}
+
+private struct TMDBCombinedCredits: Decodable {
+    struct W: Decodable {
+        let id: Int
+        let media_type: String?
+        let title: String?
+        let name: String?
+        let poster_path: String?
+        let release_date: String?
+        let first_air_date: String?
+        let vote_average: Double?
+        let character: String?
+        let job: String?
+    }
+    let cast: [W]?
+    let crew: [W]?
+}
+
+private struct TMDBVideosResponse: Decodable {
+    struct V: Decodable {
+        let key: String?
+        let name: String?
+        let site: String?
+        let type: String?
+        let official: Bool?
+        let published_at: String?
+    }
+    let results: [V]?
+}
+
 // MARK: - Synced IMDb pin
 
 /// A thumbnail IMDb ID pinned for a show (Thumbnails → From IMDb ID…). Keyed by the show's item id.
@@ -607,6 +665,271 @@ final class TMDBStore: ObservableObject {
         }.value
 
         if result.error == nil { relatedCache[ck] = result.hits }
+        return result
+    }
+
+    // MARK: Cast & crew (movies)
+
+    struct CastHit: Identifiable, Hashable {
+        let personID: Int
+        let name: String
+        let character: String
+        let profilePath: String?
+        var id: String { "\(personID)|\(character)" }
+        var photoURL: URL? { profilePath.flatMap { URL(string: "https://image.tmdb.org/t/p/w185" + $0) } }
+    }
+
+    struct CrewHit: Identifiable, Hashable {
+        let personID: Int
+        let name: String
+        let job: String
+        let profilePath: String?
+        var id: String { "\(personID)|\(job)" }
+        var photoURL: URL? { profilePath.flatMap { URL(string: "https://image.tmdb.org/t/p/w185" + $0) } }
+    }
+
+    struct PersonInfo: Hashable {
+        let name: String
+        let birthday: String?
+        let deathday: String?
+        let place: String?
+        let gender: String?
+        let profilePath: String?
+        let biography: String?
+        var photoURL: URL? { profilePath.flatMap { URL(string: "https://image.tmdb.org/t/p/w500" + $0) } }
+    }
+
+    struct WorkHit: Identifiable, Hashable {
+        let tmdbID: Int
+        let mediaType: String
+        let title: String
+        let year: String?
+        let posterPath: String?
+        let rating: Double?
+        let role: String?
+        var id: String { "\(mediaType)|\(tmdbID)" }
+        var posterURL: URL? { posterPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w342" + $0) } }
+        var pageURL: URL? { URL(string: "https://www.themoviedb.org/\(mediaType)/\(tmdbID)") }
+    }
+
+    private var creditsCache: [String: (cast: [CastHit], crew: [CrewHit])] = [:]
+    private var personCache: [Int: (info: PersonInfo, works: [WorkHit])] = [:]
+
+    private nonisolated static let crewRank: [String: Int] = [
+        "Director": 0, "Writer": 1, "Screenplay": 2, "Story": 3, "Novel": 4, "Characters": 5,
+        "Producer": 6, "Executive Producer": 7, "Original Music Composer": 8,
+        "Director of Photography": 9, "Editor": 10,
+    ]
+
+    /// Cast and key crew of a MOVIE. Looks the movie up by IMDb id (the user's pin wins), then by title (+ year).
+    func movieCredits(showKey: String, title: String, imdbID: String?, year: String?)
+        async -> (cast: [CastHit], crew: [CrewHit], error: String?) {
+        guard hasKey else { return ([], [], "Add a TMDB API key first.") }
+        let ck = "credits|" + resolveKey(showKey, imdbID)
+        if let c = creditsCache[ck] { return (c.cast, c.crew, nil) }
+        let apiKey = self.apiKey
+        let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
+
+        let result = await Task.detached(priority: .userInitiated) { () async -> (cast: [CastHit], crew: [CrewHit], error: String?) in
+            do {
+                var movieID: Int?
+                if let lookupIMDb,
+                   let r = try? await Self.get(TMDBIDFind.self, path: "find/\(lookupIMDb)",
+                                               query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey) {
+                    movieID = r.movie_results.first?.id
+                }
+                if movieID == nil {
+                    let q = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !q.isEmpty else { return ([], [], nil) }
+                    var query: [URLQueryItem] = [.init(name: "query", value: q)]
+                    if let year, year.count == 4 { query.append(.init(name: "year", value: year)) }
+                    let r = try await Self.get(TMDBRelatedList.self, path: "search/movie", query: query, apiKey: apiKey)
+                    movieID = r.results.first?.id
+                }
+                guard let movieID else { return ([], [], "No TMDB match for this movie.") }
+
+                let r = try await Self.get(TMDBCreditsResponse.self, path: "movie/\(movieID)/credits",
+                                           query: [.init(name: "language", value: "en-US")], apiKey: apiKey)
+                var seenCast = Set<String>()
+                let cast = (r.cast ?? [])
+                    .sorted { ($0.order ?? 9999) < ($1.order ?? 9999) }
+                    .compactMap { c -> CastHit? in
+                        guard let name = c.name, !name.isEmpty else { return nil }
+                        let hit = CastHit(personID: c.id, name: name, character: c.character ?? "", profilePath: c.profile_path)
+                        return seenCast.insert(hit.id).inserted ? hit : nil
+                    }
+                var seenCrew = Set<String>()
+                let crew = (r.crew ?? [])
+                    .compactMap { k -> CrewHit? in
+                        guard let name = k.name, !name.isEmpty, let job = k.job, Self.crewRank[job] != nil else { return nil }
+                        let hit = CrewHit(personID: k.id, name: name, job: job, profilePath: k.profile_path)
+                        return seenCrew.insert(hit.id).inserted ? hit : nil
+                    }
+                    .sorted { (Self.crewRank[$0.job] ?? 99, $0.name) < (Self.crewRank[$1.job] ?? 99, $1.name) }
+                return (cast, crew, nil)
+            } catch let e as TMDBError {
+                return ([], [], e.notFound ? "No TMDB match for this movie." : e.message)
+            } catch {
+                return ([], [], error.localizedDescription)
+            }
+        }.value
+
+        if result.error == nil { creditsCache[ck] = (result.cast, result.crew) }
+        return result
+    }
+
+    /// A person's details and the titles they worked on (movies and TV, newest first).
+    func person(id: Int) async -> (info: PersonInfo?, works: [WorkHit], error: String?) {
+        guard hasKey else { return (nil, [], "Add a TMDB API key first.") }
+        if let c = personCache[id] { return (c.info, c.works, nil) }
+        let apiKey = self.apiKey
+
+        let result = await Task.detached(priority: .userInitiated) { () async -> (info: PersonInfo?, works: [WorkHit], error: String?) in
+            do {
+                async let p = Self.get(TMDBPersonResponse.self, path: "person/\(id)",
+                                       query: [.init(name: "language", value: "en-US")], apiKey: apiKey)
+                async let c = try? Self.get(TMDBCombinedCredits.self, path: "person/\(id)/combined_credits",
+                                            query: [.init(name: "language", value: "en-US")], apiKey: apiKey)
+                let person = try await p
+                let credits = await c
+                let gender: String? = { switch person.gender { case 1: return "Female"; case 2: return "Male"; case 3: return "Non-binary"; default: return nil } }()
+                func clean(_ s: String?) -> String? { s.flatMap { $0.isEmpty ? nil : $0 } }
+                let info = PersonInfo(name: person.name ?? "", birthday: clean(person.birthday), deathday: clean(person.deathday),
+                                      place: clean(person.place_of_birth), gender: gender,
+                                      profilePath: clean(person.profile_path), biography: clean(person.biography))
+
+                var seen = Set<String>()
+                var works: [(date: String, hit: WorkHit)] = []
+                for w in (credits?.cast ?? []) + (credits?.crew ?? []) {
+                    guard let type = w.media_type, type == "movie" || type == "tv",
+                          let poster = w.poster_path, !poster.isEmpty,
+                          let title = w.title ?? w.name, !title.isEmpty else { continue }
+                    let hit = WorkHit(tmdbID: w.id, mediaType: type, title: title, year: nil, posterPath: poster,
+                                      rating: (w.vote_average ?? 0) > 0 ? w.vote_average : nil,
+                                      role: clean(w.character) ?? clean(w.job))
+                    guard seen.insert(hit.id).inserted else { continue }
+                    let date = w.release_date ?? w.first_air_date ?? ""
+                    let withYear = WorkHit(tmdbID: hit.tmdbID, mediaType: hit.mediaType, title: hit.title,
+                                           year: date.count >= 4 ? String(date.prefix(4)) : nil,
+                                           posterPath: hit.posterPath, rating: hit.rating, role: hit.role)
+                    works.append((date, withYear))
+                }
+                works.sort { $0.date > $1.date }
+                return (info, works.prefix(60).map(\.hit), nil)
+            } catch let e as TMDBError {
+                return (nil, [], e.notFound ? "Person not found on TMDB." : e.message)
+            } catch {
+                return (nil, [], error.localizedDescription)
+            }
+        }.value
+
+        if result.error == nil, let info = result.info { personCache[id] = (info, result.works) }
+        return result
+    }
+
+    // MARK: Trailers
+
+    struct TrailerHit: Identifiable, Hashable {
+        /// YouTube video id.
+        let key: String
+        let name: String
+        /// "Trailer" / "Teaser" / ...
+        let type: String
+        let official: Bool
+        /// nil: the show / movie itself. Otherwise the season the video belongs to.
+        let season: Int?
+        var id: String { key }
+        var label: String { season.map { "Season \($0) · \(type)" } ?? type }
+        var thumbURL: URL? { URL(string: "https://img.youtube.com/vi/\(key)/hqdefault.jpg") }
+        var watchURL: URL? { URL(string: "https://www.youtube.com/watch?v=\(key)") }
+    }
+
+    private var trailersCache: [String: [TrailerHit]] = [:]
+
+    /// Best YouTube clips of one /videos answer: trailers, then teasers (anything else only when there are none).
+    private nonisolated static func pickTrailers(_ list: [TMDBVideosResponse.V], season: Int?, limit: Int) -> [TrailerHit] {
+        let all = list.compactMap { v -> (TrailerHit, String)? in
+            guard v.site == "YouTube", let key = v.key, !key.isEmpty else { return nil }
+            return (TrailerHit(key: key, name: v.name ?? "Trailer", type: v.type ?? "Video",
+                               official: v.official ?? false, season: season), v.published_at ?? "")
+        }
+        func rank(_ t: String) -> Int { t == "Trailer" ? 0 : (t == "Teaser" ? 1 : 2) }
+        var pool = all.filter { $0.0.type == "Trailer" || $0.0.type == "Teaser" }
+        if pool.isEmpty { pool = all }
+        pool.sort { a, b in
+            if rank(a.0.type) != rank(b.0.type) { return rank(a.0.type) < rank(b.0.type) }
+            if a.0.official != b.0.official { return a.0.official }
+            return a.1 > b.1
+        }
+        return Array(pool.map(\.0).prefix(limit))
+    }
+
+    /// Trailers (then teasers) of a movie or show, YouTube only. For a series: the show's own videos first, then
+    /// each season's (TMDB keeps season trailers on the season, not on the show). Looks the title up by IMDb id
+    /// (the user's pin wins), then by title (+ year). Failures are not cached.
+    func trailers(showKey: String, title: String, imdbID: String?, year: String?,
+                  isSeries: Bool) async -> (hits: [TrailerHit], error: String?) {
+        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        let ck = (isSeries ? "trailer-tv2|" : "trailer-movie|") + resolveKey(showKey, imdbID)
+        if let hit = trailersCache[ck] { return (hit, nil) }
+        let apiKey = self.apiKey
+        let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
+        let kind = isSeries ? "tv" : "movie"
+        let lang: [URLQueryItem] = [.init(name: "language", value: "en-US"),
+                                    .init(name: "include_video_language", value: "en,null")]
+
+        let result = await Task.detached(priority: .userInitiated) { () async -> (hits: [TrailerHit], error: String?) in
+            do {
+                var tmdbID: Int?
+                if let lookupIMDb,
+                   let r = try? await Self.get(TMDBIDFind.self, path: "find/\(lookupIMDb)",
+                                               query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey) {
+                    tmdbID = (isSeries ? r.tv_results : r.movie_results).first?.id
+                }
+                if tmdbID == nil {
+                    let q = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !q.isEmpty else { return ([], nil) }
+                    var query: [URLQueryItem] = [.init(name: "query", value: q)]
+                    if let year, year.count == 4 {
+                        query.append(.init(name: isSeries ? "first_air_date_year" : "year", value: year))
+                    }
+                    let r = try await Self.get(TMDBRelatedList.self, path: "search/\(kind)", query: query, apiKey: apiKey)
+                    tmdbID = r.results.first?.id
+                }
+                guard let tmdbID else { return ([], nil) }
+
+                let main = try await Self.get(TMDBVideosResponse.self, path: "\(kind)/\(tmdbID)/videos",
+                                              query: lang, apiKey: apiKey)
+                var out = Self.pickTrailers(main.results ?? [], season: nil, limit: isSeries ? 2 : 6)
+
+                if isSeries {
+                    // One request for the season list, then every season's videos at once.
+                    let info = try? await Self.get(TMDBShowSeasons.self, path: "tv/\(tmdbID)", query: [], apiKey: apiKey)
+                    let numbers = (info?.seasons ?? []).map(\.season_number).filter { $0 > 0 }.sorted().prefix(25)
+                    var bySeason: [Int: [TrailerHit]] = [:]
+                    await withTaskGroup(of: (Int, [TrailerHit]).self) { group in
+                        for n in numbers {
+                            group.addTask {
+                                let r = try? await Self.get(TMDBVideosResponse.self, path: "tv/\(tmdbID)/season/\(n)/videos",
+                                                            query: lang, apiKey: apiKey)
+                                return (n, Self.pickTrailers(r?.results ?? [], season: n, limit: 2))
+                            }
+                        }
+                        for await (n, list) in group { bySeason[n] = list }
+                    }
+                    for n in numbers { out += bySeason[n] ?? [] }
+                }
+
+                var seen = Set<String>()
+                return (out.filter { seen.insert($0.key).inserted }, nil)
+            } catch let e as TMDBError {
+                return ([], e.notFound ? nil : e.message)
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }.value
+
+        if result.error == nil { trailersCache[ck] = result.hits }
         return result
     }
 

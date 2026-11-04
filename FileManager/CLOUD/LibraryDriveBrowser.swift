@@ -1,4 +1,12 @@
 //
+//  DriveCrumb.swift
+//  Grim
+//
+//  Created by rs on 04/11/2026.
+//
+
+
+//
 //  LibraryDriveBrowser.swift
 //  Google Drive merged into the Library.
 //
@@ -402,8 +410,25 @@ final class DriveUI: ObservableObject {
     @Published var trashTarget: DriveItem?
     @Published var moveTarget: DriveItem?
     @Published var uploadRequest: DriveUploadRequest?
+    /// Same-name files found in the destination: the user decides (Replace / Keep Both / Rename / Skip).
+    @Published var conflict: DriveUploadConflict?
+    /// "Replace File…": the Drive file whose content is being replaced, and its file picker.
+    @Published var replaceTarget: DriveItem?
+    @Published var showReplaceImporter = false
+
+    // Multi-select
+    @Published var selecting = false
+    @Published private(set) var selection: [String: DriveItem] = [:]
+    @Published var moveBatch: DriveItemBatch?
+    @Published var trashBatch: DriveItemBatch?
+    // Preview / share link / details
+    @Published var previewItem: DriveItem?
+    @Published var shareTarget: DriveItem?
+    @Published var detailsTarget: DriveItem?
     @Published var busy: String?
-    @Published var toast: String?
+    /// Byte-level upload / replace in flight (overlay card with Cancel).
+    @Published var transfer: DriveTransfer?
+    @Published var toast: DriveToast?
     @Published var errorText: String?
     @Published var signingIn = false
 
@@ -415,14 +440,21 @@ final class DriveUI: ObservableObject {
     private func begin(_ text: String) { active += 1; busy = text }
     private func end() { active = max(0, active - 1); if active == 0 { busy = nil } }
 
-    private func flash(_ text: String) {
+    private func flash(_ text: String) { flash(DriveToast(title: text)) }
+
+    private func flash(_ t: DriveToast) {
         toastTask?.cancel()
-        withAnimation(.spring(duration: 0.45, bounce: 0.3)) { toast = text }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation(.spring(duration: 0.45, bounce: 0.3)) { toast = t }
+        UINotificationFeedbackGenerator().notificationOccurred(t.kind == .cancelled ? .warning : .success)
         toastTask = Task {
-            try? await Task.sleep(for: .seconds(2.2))
+            try? await Task.sleep(for: .seconds(t.seconds))
             if !Task.isCancelled { withAnimation(.smooth) { toast = nil } }
         }
+    }
+
+    func dismissToast() {
+        toastTask?.cancel()
+        withAnimation(.smooth) { toast = nil }
     }
 
     private func refreshFolder(_ id: String? = nil) async {
@@ -452,45 +484,312 @@ final class DriveUI: ObservableObject {
     // Transfers
 
     /// Files land in the Library root (Documents), exactly where local files live.
-    func download(_ item: DriveItem) {
-        guard item.downloadable else { return }
-        begin("Downloading \(item.name)…")
-        Task {
+    func download(_ item: DriveItem) { runDownload([item]) }
+
+    private func runDownload(_ items: [DriveItem]) {
+        let items = items.filter(\.downloadable)
+        guard !items.isEmpty else { return }
+        let t = DriveTransfer(verb: "Downloading", count: items.count)
+        t.begin("Preparing…", index: 1)
+        transfer = t
+        t.task = Task {
+            var saved = 0
             do {
-                try await GoogleDriveAPI.download(item, to: LibraryStore.documents) { [weak self] name in
-                    self?.busy = "Downloading \(name)…"
+                let plan = try await GoogleDriveAPI.downloadPlan(items)
+                t.setPlan(count: max(plan.files, 1), total: plan.bytes)
+                let bytes: @Sendable (Int64) -> Void = { n in Task { @MainActor in t.add(n) } }
+                for item in items {
+                    try Task.checkCancellation()
+                    try await GoogleDriveAPI.download(item, to: LibraryStore.documents, bytes: bytes) { name in
+                        t.advance(name)
+                    }
+                    saved += 1
                 }
-                end()
-                flash("Saved “\(item.name)” to Library")
+                let size = DriveToast.size(t.total)
+                transfer = nil
+                if items.count == 1 {
+                    flash(DriveToast(kind: .download, title: "Saved to Library",
+                                     detail: [items[0].name, size].compactMap { $0 }.joined(separator: " · ")))
+                } else {
+                    flash(DriveToast(kind: .download, title: "Saved \(saved) items to Library",
+                                     detail: ["\(t.count) file\(t.count == 1 ? "" : "s")", size]
+                                        .compactMap { $0 }.joined(separator: " · ")))
+                }
             } catch {
-                end()
-                errorText = error.localizedDescription
+                transfer = nil
+                if DriveStore.isCancel(error) {
+                    flash(DriveToast(kind: .cancelled, title: "Download cancelled",
+                                     detail: saved > 0 ? "\(saved) saved to Library" : nil))
+                } else {
+                    errorText = error.localizedDescription
+                }
             }
             NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
         }
     }
 
+    /// Checks the destination for files with the same name first; if there are any, the conflict sheet asks.
     func upload(_ urls: [URL], scoped: Bool, parent: String? = nil) {
         guard !urls.isEmpty else { return }
         let parent = parent ?? folderID
-        begin("Uploading…")
+        begin("Checking Drive…")
         Task {
+            var found: [DriveConflictItem] = []
+            for u in urls {
+                let ok = scoped && u.startAccessingSecurityScopedResource()
+                defer { if ok { u.stopAccessingSecurityScopedResource() } }
+                let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard !isDir else { continue }   // folders are created as before
+                if let id = try? await GoogleDriveAPI.findChild(name: u.lastPathComponent, parent: parent, folder: false) {
+                    found.append(DriveConflictItem(url: u, existingID: id, newName: u.lastPathComponent))
+                }
+            }
+            end()
+            if found.isEmpty {
+                perform(urls, scoped: scoped, parent: parent, plan: [:])
+            } else {
+                conflict = DriveUploadConflict(urls: urls, scoped: scoped, parent: parent, items: found)
+            }
+        }
+    }
+
+    /// The conflict sheet's "Upload": turns each choice into a plan and runs the upload.
+    func resolveConflict(_ c: DriveUploadConflict, items: [DriveConflictItem]) {
+        conflict = nil
+        var plan: [URL: DriveUploadPlan] = [:]
+        for i in items {
+            switch i.choice {
+            case .replace:  plan[i.url] = .replace(i.existingID)
+            case .keepBoth: plan[i.url] = .keepBoth
+            case .rename:   plan[i.url] = .rename(i.newName.trimmingCharacters(in: .whitespacesAndNewlines))
+            case .skip:     plan[i.url] = .skip
+            }
+        }
+        perform(c.urls, scoped: c.scoped, parent: c.parent, plan: plan)
+    }
+
+    private func perform(_ urls: [URL], scoped: Bool, parent: String, plan: [URL: DriveUploadPlan]) {
+        let todo = urls.filter { if case .some(.skip) = plan[$0] { return false } else { return true } }
+        guard !todo.isEmpty else { return }
+        let t = DriveTransfer(count: todo.count)
+        transfer = t
+        t.task = Task {
+            var uploaded = 0, replaced = 0
+            var lastName = ""
             do {
-                for (i, u) in urls.enumerated() {
+                var total: Int64 = 0
+                for u in todo {
+                    let ok = scoped && u.startAccessingSecurityScopedResource()
+                    total += GoogleDriveAPI.localSize(u)
+                    if ok { u.stopAccessingSecurityScopedResource() }
+                }
+                t.setTotal(total)
+                let bytes: @Sendable (Int64) -> Void = { n in Task { @MainActor in t.add(n) } }
+
+                for (i, u) in todo.enumerated() {
+                    try Task.checkCancellation()
                     let ok = scoped && u.startAccessingSecurityScopedResource()
                     defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                    try await GoogleDriveAPI.upload(u, to: parent) { [weak self] name in
-                        self?.busy = "Uploading \(name) (\(i + 1)/\(urls.count))…"
+                    t.begin(u.lastPathComponent, index: i + 1)
+                    let report: @MainActor (String) -> Void = { name in t.begin(name, index: i + 1) }
+                    switch plan[u] {
+                    case .skip:
+                        continue
+                    case .replace(let id):
+                        try await GoogleDriveAPI.replace(u, fileID: id, bytes: bytes, progress: report)
+                        replaced += 1
+                        lastName = u.lastPathComponent
+                    case .rename(let name):
+                        try await GoogleDriveAPI.upload(u, to: parent, name: name, bytes: bytes, progress: report)
+                        uploaded += 1
+                        lastName = name
+                    case .keepBoth:
+                        let name = await GoogleDriveAPI.uniqueName(u.lastPathComponent, in: parent)
+                        try await GoogleDriveAPI.upload(u, to: parent, name: name, bytes: bytes, progress: report)
+                        uploaded += 1
+                        lastName = name
+                    case nil:
+                        try await GoogleDriveAPI.upload(u, to: parent, bytes: bytes, progress: report)
+                        uploaded += 1
+                        lastName = u.lastPathComponent
                     }
                 }
-                end()
-                flash(urls.count == 1 ? "Uploaded “\(urls[0].lastPathComponent)”" : "Uploaded \(urls.count) items")
+                let size = DriveToast.size(t.total)
+                transfer = nil
+                let done = uploaded + replaced
+                if done == 1 {
+                    flash(DriveToast(kind: replaced == 1 ? .replaced : .upload,
+                                     title: replaced == 1 ? "Replaced on Drive" : "Uploaded to Drive",
+                                     detail: [lastName, size].compactMap { $0 }.joined(separator: " · ")))
+                } else if done > 1 {
+                    let parts: [String?] = [uploaded > 0 ? "\(uploaded) uploaded" : nil,
+                                            replaced > 0 ? "\(replaced) replaced" : nil, size]
+                    flash(DriveToast(kind: .upload, title: "\(done) items on Drive",
+                                     detail: parts.compactMap { $0 }.joined(separator: " · ")))
+                }
             } catch {
-                end()
-                errorText = error.localizedDescription
+                transfer = nil
+                if DriveStore.isCancel(error) {
+                    let done = uploaded + replaced
+                    flash(DriveToast(kind: .cancelled, title: "Upload cancelled",
+                                     detail: done > 0 ? "\(done) already on Drive" : nil))
+                } else {
+                    errorText = error.localizedDescription
+                }
             }
             await refreshFolder(parent)
         }
+    }
+
+    // Replace the content of a file that is already on Drive
+
+    func beginReplace(_ item: DriveItem) {
+        replaceTarget = item
+        showReplaceImporter = true
+    }
+
+    func replaceConfirmed(with url: URL) {
+        guard let item = replaceTarget else { return }
+        replaceTarget = nil
+        let t = DriveTransfer(verb: "Replacing", count: 1)
+        t.begin(item.name, index: 1)
+        transfer = t
+        t.task = Task {
+            let ok = url.startAccessingSecurityScopedResource()
+            defer { if ok { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDir { throw GoogleAuthError.server("Pick a file, not a folder.") }
+                t.setTotal(GoogleDriveAPI.localSize(url))
+                let bytes: @Sendable (Int64) -> Void = { n in Task { @MainActor in t.add(n) } }
+                try await GoogleDriveAPI.replace(url, fileID: item.id, bytes: bytes) { _ in }
+                let size = DriveToast.size(t.total)
+                transfer = nil
+                flash(DriveToast(kind: .replaced, title: "Replaced on Drive",
+                                 detail: [item.name, size].compactMap { $0 }.joined(separator: " · ")))
+            } catch {
+                transfer = nil
+                if DriveStore.isCancel(error) { flash(DriveToast(kind: .cancelled, title: "Replace cancelled")) }
+                else { errorText = error.localizedDescription }
+            }
+            await refreshFolder()
+        }
+    }
+
+    // MARK: Multi-select
+
+    func isSelected(_ id: String) -> Bool { selection[id] != nil }
+
+    func beginSelecting(with item: DriveItem? = nil) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.smooth(duration: 0.25)) {
+            selecting = true
+            if let item { selection[item.id] = item }
+        }
+    }
+
+    func endSelecting() {
+        withAnimation(.smooth(duration: 0.25)) {
+            selecting = false
+            selection = [:]
+        }
+    }
+
+    func toggle(_ item: DriveItem) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        if selection[item.id] != nil { selection[item.id] = nil } else { selection[item.id] = item }
+    }
+
+    /// "All" selects every item of the folder; tapping it again with everything selected clears the selection.
+    func selectAll(_ items: [DriveItem]) {
+        let everything = !items.isEmpty && items.allSatisfy { selection[$0.id] != nil }
+        if everything { selection = [:] } else { items.forEach { selection[$0.id] = $0 } }
+    }
+
+    /// A tap: selects while selecting, previews what can be previewed, otherwise the caller's default
+    /// (folders open, other files download).
+    func tap(_ item: DriveItem, open: (DriveItem) -> Void) {
+        if selecting { toggle(item) }
+        else if item.previewKind != .none { previewItem = item }
+        else { open(item) }
+    }
+
+    private var selectedList: [DriveItem] {
+        selection.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func downloadSelection() {
+        let items = selectedList.filter(\.downloadable)
+        endSelecting()
+        runDownload(items)
+    }
+
+    func moveSelection() {
+        guard !selection.isEmpty else { return }
+        moveBatch = DriveItemBatch(items: selectedList)
+    }
+
+    func move(_ batch: DriveItemBatch, to dest: String) {
+        moveBatch = nil
+        endSelecting()
+        begin("Moving \(batch.items.count) item\(batch.items.count == 1 ? "" : "s")…")
+        Task {
+            var moved = 0
+            var firstError: String?
+            for item in batch.items {
+                do {
+                    try await GoogleDriveAPI.move(item.id, to: dest)
+                    DriveStore.shared.model(for: folderID).remove(item.id)
+                    DriveStore.shared.dropHit(item.id)
+                    moved += 1
+                } catch {
+                    if firstError == nil { firstError = "\(item.name): \(error.localizedDescription)" }
+                }
+            }
+            end()
+            if moved > 0 { flash("Moved \(moved) item\(moved == 1 ? "" : "s")") }
+            if let firstError { errorText = firstError }
+            await refreshFolder()
+            let target = DriveStore.shared.model(for: dest)
+            if dest != folderID, target.loaded { await target.load(force: true) }
+        }
+    }
+
+    func trashSelection() {
+        guard !selection.isEmpty else { return }
+        trashBatch = DriveItemBatch(items: selectedList)
+    }
+
+    func trashBatchConfirmed() {
+        guard let batch = trashBatch else { return }
+        trashBatch = nil
+        endSelecting()
+        begin("Moving to Drive trash…")
+        Task {
+            var done = 0
+            var firstError: String?
+            for item in batch.items {
+                do {
+                    try await GoogleDriveAPI.trash(item.id)
+                    DriveStore.shared.model(for: folderID).remove(item.id)
+                    DriveStore.shared.dropHit(item.id)
+                    done += 1
+                } catch {
+                    if firstError == nil { firstError = "\(item.name): \(error.localizedDescription)" }
+                }
+            }
+            end()
+            if done > 0 { flash("Moved \(done) item\(done == 1 ? "" : "s") to Drive trash") }
+            if let firstError { errorText = firstError }
+            await refreshFolder()
+        }
+    }
+
+    /// Share link of the one selected item.
+    func shareSelection() {
+        guard selection.count == 1, let item = selection.values.first else { return }
+        endSelecting()
+        shareTarget = item
     }
 
     // Drive-side edits
@@ -731,9 +1030,17 @@ struct DriveTile: View {
 
 struct DriveRow: View {
     let item: DriveItem
+    var selecting = false
+    var selected = false
 
     var body: some View {
         HStack(spacing: 14) {
+            if selecting {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22))
+                    .foregroundColor(selected ? LibraryTheme.accent : LibraryTheme.secondary)
+                    .transition(.scale.combined(with: .opacity))
+            }
             DriveTile(item: item, side: 46)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
@@ -747,16 +1054,21 @@ struct DriveRow: View {
             if item.isFolder {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(LibraryTheme.chevron)
-            } else if item.downloadable {
+            } else if item.previewKind != .none && !selecting {
+                Image(systemName: "eye").foregroundColor(LibraryTheme.accent)
+            } else if item.downloadable && !selecting {
                 Image(systemName: "arrow.down.circle").foregroundColor(LibraryTheme.accent)
             }
         }
         .contentShape(Rectangle())
+        .animation(.smooth(duration: 0.2), value: selecting)
     }
 }
 
 struct DriveGridCell: View {
     let item: DriveItem
+    var selecting = false
+    var selected = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -777,6 +1089,20 @@ struct DriveGridCell: View {
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
         .libraryCard()
+        .overlay(alignment: .topTrailing) {
+            if selecting {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22))
+                    .foregroundColor(selected ? LibraryTheme.accent : Color.white.opacity(0.7))
+                    .shadow(color: .black.opacity(0.4), radius: 3)
+                    .padding(8)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(LibraryTheme.accent, lineWidth: selected ? 2 : 0)
+        )
         .background(alignment: .topLeading) {
             if item.isFolder {
                 UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8)
@@ -799,13 +1125,22 @@ struct DriveItemMenu: View {
         if item.isFolder {
             Button { onOpen(item) } label: { Label("Open", systemImage: "folder") }
         }
+        if item.previewKind != .none {
+            Button { ui.previewItem = item } label: { Label("Preview", systemImage: "eye") }
+        }
         if item.downloadable {
             Button { ui.download(item) } label: {
                 Label(item.isFolder ? "Download Folder" : "Download", systemImage: "arrow.down.circle")
             }
         }
+        Button { ui.beginSelecting(with: item) } label: { Label("Select", systemImage: "checkmark.circle") }
         Button { UIPasteboard.general.string = item.name } label: { Label("Copy Name", systemImage: "doc.on.clipboard") }
+        Button { ui.shareTarget = item } label: { Label("Share Link…", systemImage: "link") }
+        Button { ui.detailsTarget = item } label: { Label("Get Info", systemImage: "info.circle") }
         Button { ui.beginRename(item) } label: { Label("Rename", systemImage: "pencil") }
+        if !item.isFolder && !item.isGoogleDoc {
+            Button { ui.beginReplace(item) } label: { Label("Replace File…", systemImage: "arrow.triangle.2.circlepath") }
+        }
         Button { ui.beginMove(item) } label: { Label("Move to…", systemImage: "arrow.turn.down.right") }
         Button(role: .destructive) { ui.trashTarget = item } label: { Label("Move to Trash", systemImage: "trash") }
     }
@@ -1070,7 +1405,9 @@ struct LibraryDriveRows: View {
         switch state {
         case .items(let list):
             ForEach(Array(list.enumerated()), id: \.element.id) { i, item in
-                Button { onOpen(item) } label: { DriveRow(item: item) }
+                Button { ui.tap(item, open: onOpen) } label: {
+                    DriveRow(item: item, selecting: ui.selecting, selected: ui.isSelected(item.id))
+                }
                     .buttonStyle(.plain)
                     .libraryRowFX(fx, index: i)
                     .listRowBackground(LibraryRowBackground().libraryRowFX(fx, index: i))
@@ -1094,7 +1431,7 @@ struct LibraryDriveRows: View {
                             }.tint(LibraryCloudTheme.tint)
                         }
                     }
-                    .contextMenu { DriveItemMenu(item: item, ui: ui, onOpen: onOpen) }
+                    .contextMenu { if !ui.selecting { DriveItemMenu(item: item, ui: ui, onOpen: onOpen) } }
             }
         default:
             DriveStateBlock(state: state, ui: ui) { Task { await model.load(force: true) } }
@@ -1125,9 +1462,11 @@ struct LibraryDriveGrid: View {
         case .items(let list):
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 18) {
                 ForEach(Array(list.enumerated()), id: \.element.id) { i, item in
-                    Button { onOpen(item) } label: { DriveGridCell(item: item) }
+                    Button { ui.tap(item, open: onOpen) } label: {
+                        DriveGridCell(item: item, selecting: ui.selecting, selected: ui.isSelected(item.id))
+                    }
                         .buttonStyle(.plain)
-                        .contextMenu { DriveItemMenu(item: item, ui: ui, onOpen: onOpen) }
+                        .contextMenu { if !ui.selecting { DriveItemMenu(item: item, ui: ui, onOpen: onOpen) } }
                         .libraryRowFX(fx, index: i)
                 }
             }
@@ -1255,6 +1594,7 @@ struct DriveToolbarMenu: View {
                     Button { ui.showLocalPicker = true } label: { Label("From Library", systemImage: "square.grid.2x2") }
                     Button { ui.showImporter = true } label: { Label("From Files", systemImage: "folder") }
                 }
+                Button { ui.beginSelecting() } label: { Label("Select", systemImage: "checkmark.circle") }
                 Button { ui.newFolderName = ""; ui.showNewFolder = true } label: {
                     Label("New Drive Folder", systemImage: "folder.badge.plus")
                 }
@@ -1303,6 +1643,38 @@ private struct DriveSheets: ViewModifier {
             .sheet(isPresented: $ui.showLocalPicker) {
                 DriveLocalPicker { urls in ui.upload(urls, scoped: false) }
             }
+            .sheet(item: $ui.conflict) { c in
+                DriveConflictSheet(conflict: c,
+                                   onContinue: { ui.resolveConflict(c, items: $0) },
+                                   onCancel: { ui.conflict = nil })
+            }
+            // Second importer lives on its own view: two .fileImporter on one view cancel each other out.
+            .background {
+                Color.clear.fileImporter(isPresented: $ui.showReplaceImporter,
+                                         allowedContentTypes: [.item],
+                                         allowsMultipleSelection: false) { result in
+                    if case .success(let urls) = result, let url = urls.first {
+                        ui.replaceConfirmed(with: url)
+                    } else {
+                        ui.replaceTarget = nil
+                    }
+                }
+            }
+            .fullScreenCover(item: $ui.previewItem) { item in DrivePreviewScreen(item: item, ui: ui) }
+            .sheet(item: $ui.shareTarget) { item in DriveShareSheet(item: item) }
+            .sheet(item: $ui.detailsTarget) { item in DriveDetailsSheet(item: item, ui: ui) }
+            .sheet(item: $ui.moveBatch) { batch in
+                DriveMoveSheet(eyebrow: "Move \(batch.items.count) item\(batch.items.count == 1 ? "" : "s")") { dest in
+                    ui.move(batch, to: dest)
+                }
+            }
+            .confirmationDialog("Move \(ui.trashBatch?.items.count ?? 0) items to Drive trash?",
+                                isPresented: Binding(get: { ui.trashBatch != nil },
+                                                     set: { if !$0 { ui.trashBatch = nil } }),
+                                titleVisibility: .visible) {
+                Button("Move to Trash", role: .destructive) { ui.trashBatchConfirmed() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("They stay in Drive's trash for 30 days.") }
             .sheet(item: $ui.moveTarget) { item in
                 DriveMoveSheet(eyebrow: "Move “\(item.name)”", excluding: item.id) { dest in ui.move(item, to: dest) }
             }
@@ -1343,7 +1715,9 @@ private struct DriveStatusOverlay: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
             Group {
-                if let busy = ui.busy {
+                if let transfer = ui.transfer {
+                    DriveTransferCard(t: transfer)
+                } else if let busy = ui.busy {
                     HStack(spacing: 10) {
                         ProgressView().tint(.white)
                         Text(busy).font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
@@ -1354,19 +1728,14 @@ private struct DriveStatusOverlay: ViewModifier {
                     .shadow(color: LibraryCloudTheme.tint.opacity(0.25), radius: 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if let toast = ui.toast {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(Color(hex: 0x46D6B4))
-                        Text(toast).font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                    }
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .background(Capsule().fill(LibraryTheme.bar))
-                    .overlay(Capsule().stroke(Color(hex: 0x46D6B4).opacity(0.5), lineWidth: 1))
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    DriveToastCard(toast: toast) { ui.dismissToast() }
+                        .id(toast.id)
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.bottom, bottomInset + 18)
+            .padding(.bottom, bottomInset + 18 + (ui.selecting ? 64 : 0))
             .animation(.spring(duration: 0.45, bounce: 0.25), value: ui.busy)
+            .animation(.spring(duration: 0.45, bounce: 0.25), value: ui.transfer?.id)
             .animation(.spring(duration: 0.45, bounce: 0.25), value: ui.toast)
         }
     }
@@ -1401,6 +1770,14 @@ private struct DriveLayer: ViewModifier {
         content
             .modifier(DriveSheets(ui: ui))
             .modifier(DriveStatusOverlay(ui: ui, bottomInset: bottomInset))
+            .overlay(alignment: .bottom) {
+                if ui.selecting {
+                    DriveSelectionBar(ui: ui, model: model)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, bottomInset + 18)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .overlay(alignment: .top) {
                 if active && model.loading && model.loaded { DriveRefreshBar().transition(.opacity) }
             }

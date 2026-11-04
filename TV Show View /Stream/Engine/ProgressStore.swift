@@ -28,6 +28,11 @@ public final class ProgressStore: @unchecked Sendable {
         }
     }
 
+    /// Progress is kept per add-on: the same episode id from two add-ons is two separate records.
+    public static func key(_ addonID: String, _ episodeID: String) -> String {
+        addonID.isEmpty ? episodeID : "\(addonID)|\(episodeID)"
+    }
+
     public func entry(for episodeID: String) -> Entry? {
         lock.lock(); defer { lock.unlock() }
         return entries[episodeID]

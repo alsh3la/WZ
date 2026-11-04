@@ -10,7 +10,7 @@ import Combine
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns, rscod
     var id: String { rawValue }
 
     var folder: String {
@@ -19,6 +19,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamAddons: return "Stream Add-ons"
         case .streamContinue: return "Stream Continue Watching"
         case .countdowns: return "Other"
+        case .rscod: return "Other"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -33,6 +34,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamAddons: return "stream-addons.json"
         case .streamContinue: return "stream-continue.json"
         case .countdowns: return "countdowns.json"
+        case .rscod: return "rscod-lists.json"
         case .rssFeeds: return "rss-feeds.json"
         case .bookmarks: return "bookmarks.json"
         case .history: return "history.json"
@@ -43,7 +45,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var mime: String {
         switch self {
-        case .watchHistory, .streamAddons, .streamContinue, .countdowns: return "application/json"
+        case .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod: return "application/json"
         case .bookmarks, .history, .rssFeeds: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
@@ -55,6 +57,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamAddons: return "Stream Add-ons"
         case .streamContinue: return "Stream Continue Watching"
         case .countdowns: return "Other"
+        case .rscod: return "RS COD"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -69,6 +72,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamAddons: return "puzzlepiece.extension"
         case .streamContinue: return "play.circle"
         case .countdowns: return "timer"
+        case .rscod: return "checklist"
         case .rssFeeds: return "dot.radiowaves.left.and.right"
         case .bookmarks: return "bookmark"
         case .history: return "clock.arrow.circlepath"
@@ -102,6 +106,56 @@ enum DriveSyncError: LocalizedError {
         case .nothingOnDrive(let t): return "\(t): nothing on Drive yet."
         case .notWired(let t): return "\(t): sync hooks not connected (see DriveSyncHooks)."
         }
+    }
+}
+
+// MARK: - RS COD lists <-> Drive ("Other" folder)
+
+extension Notification.Name {
+    /// Posted after a Drive download changed the saved RS COD lists (RScod screen reloads).
+    static let rscodListsChanged = Notification.Name("RSCodListsChanged")
+}
+
+enum RSCodDriveSync {
+    private static let listsKey = "RSCodLists"                 // same key RSCodViewController saves to
+    private static let taskSyncListName = "📋 TASK Sync"        // Mac-owned list: never sent to Drive
+
+    private static func localLists() throws -> [CODList] {
+        guard let raw = UserDefaults.standard.data(forKey: listsKey) else { return [] }
+        return try JSONDecoder().decode([CODList].self, from: raw)
+    }
+
+    static func exportLists(title: String) throws -> Data {
+        let lists = try localLists().filter { $0.name != taskSyncListName }
+        guard !lists.isEmpty else { throw DriveSyncError.nothingToUpload(title) }
+        return try JSONEncoder().encode(lists)
+    }
+
+    /// Union with the Drive copy. Lists/categories match by id or name (case-insensitive),
+    /// items by id or name. Local wins on conflict; nothing local is lost.
+    static func mergeLists(_ data: Data) throws {
+        let remote = try JSONDecoder().decode([CODList].self, from: data).filter { $0.name != taskSyncListName }
+        var local = try localLists()
+        func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+
+        for r in remote {
+            guard let li = local.firstIndex(where: { $0.id == r.id || same($0.name, r.name) }) else {
+                local.append(r); continue
+            }
+            for rc in r.categories {
+                guard let ci = local[li].categories.firstIndex(where: { $0.id == rc.id || same($0.name, rc.name) }) else {
+                    local[li].categories.append(rc); continue
+                }
+                var ids = Set(local[li].categories[ci].items.map(\.id))
+                var names = Set(local[li].categories[ci].items.map { $0.name.lowercased() })
+                for it in rc.items where !ids.contains(it.id) && !names.contains(it.name.lowercased()) {
+                    local[li].categories[ci].items.append(it)
+                    ids.insert(it.id); names.insert(it.name.lowercased())
+                }
+            }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(local), forKey: listsKey)
+        NotificationCenter.default.post(name: .rscodListsChanged, object: nil)
     }
 }
 
@@ -300,6 +354,12 @@ final class DriveSyncEngine: ObservableObject {
             enabled.insert(.countdowns)
             UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
         }
+        // Existing installs: switch RS COD ("Other" folder) on once.
+        if !UserDefaults.standard.bool(forKey: "DriveSync.rscodAdded") {
+            UserDefaults.standard.set(true, forKey: "DriveSync.rscodAdded")
+            enabled.insert(.rscod)
+            UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+        }
         // Stream player closed / add-ons changed: back up ~1 min later.
         streamCancellable = NotificationCenter.default.publisher(for: .streamSyncDirty)
             .debounce(for: .seconds(60), scheduler: DispatchQueue.main)
@@ -400,7 +460,7 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue, .countdowns:
+        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod:
             try await tolerantPull()
             try await push(t)
         case .userName:
@@ -461,6 +521,8 @@ final class DriveSyncEngine: ObservableObject {
             let events = CountdownView.loadEvents()
             guard !events.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
             return try JSONEncoder().encode(events)
+        case .rscod:
+            return try RSCodDriveSync.exportLists(title: t.title)
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -516,6 +578,8 @@ final class DriveSyncEngine: ObservableObject {
             let merged = CountdownView.loadEvents().merged(with: remote)
             CountdownView.saveEvents(merged)
             NotificationManager.rescheduleAll(merged)
+        case .rscod:
+            try RSCodDriveSync.mergeLists(data)
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:

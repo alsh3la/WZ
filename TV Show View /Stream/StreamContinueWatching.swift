@@ -38,6 +38,9 @@ struct ContinueEntry: Codable, Identifiable, Hashable {
 
     /// Best image for the vertical card: the poster, then the episode still. nil shows the first-letter placeholder.
     var cardImage: URL? { poster ?? thumbnail }
+
+    /// Same title across add-ons.
+    var titleKey: String { "\(type.lowercased())|\(itemID)" }
 }
 
 @MainActor
@@ -53,12 +56,12 @@ final class ContinueStore {
         self.key = key
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode([ContinueEntry].self, from: data) {
-            entries = decoded.sorted { $0.updated > $1.updated }
+            entries = Self.deduped(decoded)
         }
     }
 
     func record(_ entry: ContinueEntry) {
-        entries.removeAll { $0.id == entry.id }
+        entries.removeAll { $0.id == entry.id || $0.titleKey == entry.titleKey }
         entries.insert(entry, at: 0)
         if entries.count > 20 { entries = Array(entries.prefix(20)) }
         persist()
@@ -72,7 +75,7 @@ final class ContinueStore {
             if let l = byID[r.id], l.updated >= r.updated { continue }
             byID[r.id] = r
         }
-        entries = Array(byID.values.sorted { $0.updated > $1.updated }.prefix(20))
+        entries = Array(Self.deduped(Array(byID.values)).prefix(20))
         persist()
     }
 
@@ -89,6 +92,19 @@ final class ContinueStore {
     func remove(_ id: String) {
         entries.removeAll { $0.id == id }
         persist()
+    }
+
+    /// Removes every entry of this title, whichever add-on it was opened from.
+    func removeTitle(_ itemID: String, type: String) {
+        let key = "\(type.lowercased())|\(itemID)"
+        entries.removeAll { $0.titleKey == key }
+        persist()
+    }
+
+    /// Newest first, one entry per title (same IMDb id from two add-ons = one card).
+    private static func deduped(_ list: [ContinueEntry]) -> [ContinueEntry] {
+        var seen = Set<String>()
+        return list.sorted { $0.updated > $1.updated }.filter { seen.insert($0.titleKey).inserted }
     }
 
     private func persist() {
@@ -134,7 +150,7 @@ private struct ContinueCard: View {
 
     var body: some View {
         let _ = hub.progressVersion
-        let progress = hub.engine.progress.entry(for: entry.episodeID)
+        let progress = hub.engine.progress.entry(for: ProgressStore.key(entry.addonID, entry.episodeID))
         let ratio = (!entry.upNext ? progress.map { $0.duration > 0 ? min($0.position / $0.duration, 1) : 0 } : nil) ?? 0
 
         VStack(alignment: .leading, spacing: 8) {

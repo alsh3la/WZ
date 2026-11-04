@@ -278,7 +278,7 @@ struct MusicLyricsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Color.clear.frame(height: 24)
                     ForEach(l.lines) { line in
-                        lineView(line, active: active)
+                        lineView(line, in: l.lines, active: active)
                             .id(line.id)
                             .onTapGesture {
                                 guard let t = line.time else { return }
@@ -310,20 +310,34 @@ struct MusicLyricsView: View {
         }
     }
 
-    private func lineView(_ line: MusicLyricLine, active: Int) -> some View {
+    /// 0…1 → how much of this line has been "sung" (drives the colour fill).
+    private func fillFraction(for line: MusicLyricLine, in lines: [MusicLyricLine], active: Int) -> Double {
+        if active < 0 || line.id > active { return 0 }
+        if line.id < active { return 1 }
+        guard let start = line.time else { return 1 }
+        let next = lines.indices.contains(line.id + 1) ? (lines[line.id + 1].time ?? start + 5) : start + 5
+        let span = max(next - start, 0.5)
+        // Finish the fill a touch before the next line; long instrumental gaps don't drag it out.
+        let estimate = Double(line.text.count) * 0.1 + 1.0
+        let dur = span <= 8 ? span * 0.9 : min(span, estimate)
+        return min(max((progress.time - start) / max(dur, 0.3), 0), 1)
+    }
+
+    private func lineView(_ line: MusicLyricLine, in lines: [MusicLyricLine], active: Int) -> some View {
         let isActive = line.id == active
         let distance = active < 0 ? line.id + 1 : abs(line.id - active)
         let isPast = active >= 0 && line.id < active
-        return Text(line.text.isEmpty ? "♪" : line.text)
-            .font(.system(size: 28, weight: .bold, design: .rounded))
-            .foregroundColor(.white)
-            .multilineTextAlignment(.leading)
+        let fill = fillFraction(for: line, in: lines, active: active)
+        let rtl = LyricDirection.isRTL(line.text)
+        return LyricWordFlow(text: line.text.isEmpty ? "♪" : line.text,
+                             fill: fill,
+                             isActive: isActive,
+                             fillColor: LibraryTheme.accentSoft)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .scaleEffect(isActive ? 1 : 0.84, anchor: .leading)
+            .frame(maxWidth: .infinity, alignment: rtl ? .trailing : .leading)
+            .scaleEffect(isActive ? 1 : 0.84, anchor: rtl ? .trailing : .leading)
             .opacity(isActive ? 1 : max(0.16, (isPast ? 0.42 : 0.55) - Double(distance) * 0.08))
             .blur(radius: isActive ? 0 : min(Double(distance), 4) * 0.8)
-            .shadow(color: .white.opacity(isActive ? 0.35 : 0), radius: 14)
             .animation(.spring(response: 0.55, dampingFraction: 0.82), value: isActive)
             .animation(.easeOut(duration: 0.35), value: distance)
             .contentShape(Rectangle())
@@ -353,7 +367,8 @@ struct MusicLyricsView: View {
                         .font(.system(size: 22, weight: .semibold, design: .rounded))
                         .foregroundColor(.white.opacity(0.92))
                         .lineSpacing(4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .multilineTextAlignment(LyricDirection.isRTL(line.text) ? .trailing : .leading)
+                        .frame(maxWidth: .infinity, alignment: LyricDirection.isRTL(line.text) ? .trailing : .leading)
                         .opacity(plainShown ? 1 : 0)
                         .offset(y: plainShown ? 0 : 16)
                         .blur(radius: plainShown ? 0 : 4)
@@ -398,5 +413,129 @@ struct MusicLyricsView: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Text direction
+
+enum LyricDirection {
+    /// True when the first strongly-directional letter is Arabic / Hebrew / Syriac / Thaana etc.
+    static func isRTL(_ text: String) -> Bool {
+        for u in text.unicodeScalars where u.properties.isAlphabetic {
+            switch u.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
+            default: return false
+            }
+        }
+        return false
+    }
+}
+
+// MARK: - Karaoke word fill
+
+/// Wraps words left-to-right like text, but each word is its own view so it can be filled individually.
+private struct LyricFlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 4
+    var rtl = false
+
+    private func rows(_ subviews: Subviews, maxWidth: CGFloat) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, usedW: CGFloat = 0
+        for v in subviews {
+            let sz = v.sizeThatFits(.unspecified)
+            if x > 0, x + sz.width > maxWidth + 0.5 { y += rowH + lineSpacing; x = 0; rowH = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+            usedW = max(usedW, x - spacing)
+        }
+        return (frames, CGSize(width: usedW, height: y + rowH))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? .infinity
+        let r = rows(subviews, maxWidth: maxW)
+        // Report the proposed width so placeSubviews wraps at exactly the same width.
+        return CGSize(width: maxW.isFinite ? maxW : r.size.width, height: r.size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let r = rows(subviews, maxWidth: bounds.width)
+        for (v, f) in zip(subviews, r.frames) {
+            if rtl {
+                v.place(at: CGPoint(x: bounds.maxX - f.minX, y: bounds.minY + f.minY), anchor: .topTrailing, proposal: .unspecified)
+            } else {
+                v.place(at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY), anchor: .topLeading, proposal: .unspecified)
+            }
+        }
+    }
+}
+
+private struct LyricWordFlow: View {
+    let text: String
+    let fill: Double          // 0…1 across the whole line
+    let isActive: Bool
+    let fillColor: Color
+
+    var body: some View {
+        let words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        let list = words.isEmpty ? [text] : words
+        let weights = list.map { Double(max($0.count, 1)) }
+        let total = weights.reduce(0, +)
+        let pos = fill * total
+        let rtl = LyricDirection.isRTL(text)
+
+        let starts = weights.reduce(into: [0.0]) { $0.append(($0.last ?? 0) + $1) }
+
+        return LyricFlowLayout(spacing: 9, lineSpacing: 4, rtl: rtl) {
+            ForEach(Array(list.enumerated()), id: \.offset) { i, word in
+                let f = min(max((pos - starts[i]) / weights[i], 0), 1)
+                LyricWord(text: word, fill: f, isActive: isActive, fillColor: fillColor, rtl: rtl)
+            }
+        }
+    }
+}
+
+private struct LyricWord: View {
+    let text: String
+    let fill: Double          // 0…1 for this word
+    let isActive: Bool
+    let fillColor: Color
+    var rtl = false
+
+    private let edge: CGFloat = 12   // soft leading edge of the sweep
+    private var font: Font { .system(size: 28, weight: .bold, design: .rounded) }
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundColor(.white.opacity(isActive ? 0.38 : 0.9))
+            .overlay(alignment: rtl ? .trailing : .leading) {
+                Text(text)
+                    .font(font)
+                    .foregroundColor(fillColor)
+                    .fixedSize()
+                    .mask(alignment: rtl ? .trailing : .leading) { sweep }
+            }
+            .shadow(color: fillColor.opacity(isActive ? 0.55 * fill : 0), radius: 12)
+            .scaleEffect(isActive && fill > 0 && fill < 1 ? 1.04 : 1, anchor: rtl ? .bottomTrailing : .bottomLeading)
+            .animation(.linear(duration: 0.25), value: fill)
+            .animation(.spring(response: 0.35, dampingFraction: 0.7), value: fill > 0 && fill < 1)
+    }
+
+    /// Solid block with a feathered right edge, slid in from the left as `fill` grows.
+    private var sweep: some View {
+        GeometryReader { g in
+            let w = g.size.width + edge
+            HStack(spacing: 0) {
+                Rectangle().fill(.black)
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: edge)
+            }
+            .frame(width: w, height: g.size.height)
+            .offset(x: -w + w * fill)
+        }
+        .scaleEffect(x: rtl ? -1 : 1, y: 1)   // mirror the sweep so RTL words fill right → left
     }
 }

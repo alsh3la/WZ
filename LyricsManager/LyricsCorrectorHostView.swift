@@ -109,9 +109,7 @@ struct LyricsCorrectorHostView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 workspaceToggleButton
-                if #available(iOS 26.0, *) {
-                    transcribeButton
-                }
+                transcribeButton
                 Spacer(minLength: 0)
                 languageToggleButton
             }
@@ -157,7 +155,7 @@ struct LyricsCorrectorHostView: View {
         .buttonStyle(.plain)
     }
 
-    /// Opens the auto-transcribe sheet (SpeechAnalyzer).
+    /// Opens the auto-transcribe sheet (on-device SpeechAnalyzer or AssemblyAI).
     private var transcribeButton: some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -246,6 +244,11 @@ private struct TranscribeSheet: View {
     @State private var showLibrary = false
     @State private var pickError = ""
 
+    @AppStorage("lc_transcribe_engine") private var engineRaw: String = TranscribeEngine.onDevice.rawValue
+    @AppStorage("lc_aai_delete_after") private var deleteCloudCopy: Bool = true
+    @State private var showAccount = false
+    @State private var hasCloudKey = AssemblyAIKeyStore.load() != nil
+
     private static let locales: [(id: String, name: String)] = [
         ("ar-SA", "العربية"),
         ("en-US", "English (US)"),
@@ -255,6 +258,17 @@ private struct TranscribeSheet: View {
         ("de-DE", "Deutsch"),
         ("tr-TR", "Türkçe"),
     ]
+
+    private var onDeviceAvailable: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
+    /// On-device needs iOS 26; fall back to the cloud engine otherwise.
+    private var engine: TranscribeEngine {
+        guard onDeviceAvailable else { return .assemblyAI }
+        return TranscribeEngine(rawValue: engineRaw) ?? .onDevice
+    }
 
     private var theme: AccentTheme { themeManager.current }
     private var localeName: String {
@@ -273,14 +287,19 @@ private struct TranscribeSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
-                    Text(tr(language,
-                            "Pick a song. On-device speech recognition writes the lyrics and timestamps for you.",
-                            "اختر أغنية، والتعرف الصوتي على الجهاز يكتب الكلمات مع التوقيت"))
+                    Text(engine == .onDevice
+                         ? tr(language,
+                              "Pick a song. On-device speech recognition writes the lyrics and timestamps for you.",
+                              "اختر أغنية، والتعرف الصوتي على الجهاز يكتب الكلمات مع التوقيت")
+                         : tr(language,
+                              "Pick a song. AssemblyAI transcribes it in the cloud and returns lyrics with timestamps.",
+                              "اختر أغنية، وAssemblyAI يفرّغها عبر السحابة ويعيد الكلمات مع التوقيت"))
                         .font(tokens.typography.subtitle)
                         .foregroundColor(tokens.colors.textSecondary)
                         .padding(.horizontal, 4)
 
                     fileSection
+                    engineSection
                     languageSection
                     runButton
                     statusView
@@ -318,6 +337,12 @@ private struct TranscribeSheet: View {
                 url = picked
                 pickError = ""
             }
+        }
+        .sheet(isPresented: $showAccount, onDismiss: {
+            hasCloudKey = AssemblyAIKeyStore.load() != nil
+            if hasCloudKey { pickError = "" }
+        }) {
+            AssemblyAIAccountView(language: language)
         }
     }
 
@@ -378,6 +403,94 @@ private struct TranscribeSheet: View {
         }
     }
 
+    private var engineSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(tr(language, "Engine", "المحرّك")).menuSectionHeaderStyle()
+
+            MenuGroupedSection {
+                if onDeviceAvailable {
+                    engineRow(.onDevice,
+                              icon: "iphone",
+                              title: tr(language, "On-device", "على الجهاز"),
+                              subtitle: tr(language, "Private, works offline", "خاص ويعمل بدون إنترنت"))
+                    tokens.colors.divider.frame(height: 0.5)
+                }
+                engineRow(.assemblyAI,
+                          icon: "cloud",
+                          title: "AssemblyAI",
+                          subtitle: tr(language, "Cloud, needs an API key", "سحابي ويتطلب مفتاح API"))
+
+                if engine == .assemblyAI {
+                    tokens.colors.divider.frame(height: 0.5)
+
+                    Button { showAccount = true } label: {
+                        HStack(spacing: 12) {
+                            iconTile("key")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hasCloudKey
+                                     ? tr(language, "API key saved", "تم حفظ المفتاح")
+                                     : tr(language, "Add API key", "إضافة مفتاح API"))
+                                    .font(tokens.typography.title)
+                                    .foregroundColor(hasCloudKey ? tokens.colors.textPrimary : tokens.colors.destructive)
+                                Text(tr(language, "Key, recent transcripts, dashboard", "المفتاح والتفريغات الأخيرة ولوحة التحكم"))
+                                    .font(tokens.typography.subtitle)
+                                    .foregroundColor(tokens.colors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(tokens.colors.textSecondary)
+                        }
+                        .padding(tokens.spacing.cardPadding)
+                    }
+                    .buttonStyle(PressableRowStyle())
+                    .disabled(model.running)
+
+                    tokens.colors.divider.frame(height: 0.5)
+
+                    Toggle(isOn: $deleteCloudCopy) {
+                        HStack(spacing: 12) {
+                            iconTile("trash")
+                            Text(tr(language, "Delete from AssemblyAI after", "الحذف من AssemblyAI بعد الانتهاء"))
+                                .font(tokens.typography.title)
+                                .foregroundColor(tokens.colors.textPrimary)
+                        }
+                    }
+                    .tint(theme.accent)
+                    .padding(tokens.spacing.cardPadding)
+                    .disabled(model.running)
+                }
+            }
+        }
+    }
+
+    private func engineRow(_ e: TranscribeEngine, icon: String, title: String, subtitle: String) -> some View {
+        Button { engineRaw = e.rawValue } label: {
+            HStack(spacing: 12) {
+                iconTile(icon)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(tokens.typography.title)
+                        .foregroundColor(tokens.colors.textPrimary)
+                    Text(subtitle)
+                        .font(tokens.typography.subtitle)
+                        .foregroundColor(tokens.colors.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if engine == e {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(theme.accent)
+                }
+            }
+            .padding(tokens.spacing.cardPadding)
+        }
+        .buttonStyle(PressableRowStyle())
+        .disabled(model.running)
+    }
+
     private var languageSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(tr(language, "Song language", "لغة الأغنية")).menuSectionHeaderStyle()
@@ -413,7 +526,13 @@ private struct TranscribeSheet: View {
                 return
             }
             pickError = ""
-            model.start(url: src, localeID: localeID) { lines in
+            if engine == .assemblyAI, AssemblyAIKeyStore.load() == nil {
+                hasCloudKey = false
+                pickError = tr(language, "Add your AssemblyAI API key first", "أضف مفتاح AssemblyAI أولًا")
+                showAccount = true
+                return
+            }
+            model.start(url: src, localeID: localeID, engine: engine, deleteCloudCopy: deleteCloudCopy) { lines in
                 onDone(src, lines)
             }
         } label: {
@@ -469,6 +588,10 @@ private struct TranscribeSheet: View {
             return tr(language, "Preparing…", "جارٍ التحضير…")
         case .downloadingModel:
             return tr(language, "Downloading speech model…", "جارٍ تنزيل نموذج الصوت…")
+        case .uploading:
+            return tr(language, "Uploading audio…", "جارٍ رفع الصوت…")
+        case .cloudProcessing:
+            return tr(language, "AssemblyAI is transcribing…", "AssemblyAI يفرّغ الصوت…")
         case .analyzing(let n):
             return n == 0
                 ? tr(language, "Analyzing audio…", "جارٍ تحليل الصوت…")
@@ -485,6 +608,10 @@ private struct TranscribeSheet: View {
                 return tr(language, "Requires iOS 26 or later", "يتطلب iOS 26 أو أحدث")
             case .empty:
                 return tr(language, "No speech was recognised", "لم يتم التعرف على أي كلام")
+            case .noAPIKey:
+                return tr(language, "Add your AssemblyAI API key first", "أضف مفتاح AssemblyAI أولًا")
+            case .cloud(let m):
+                return m
             }
         }
         return error.localizedDescription

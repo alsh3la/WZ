@@ -227,7 +227,7 @@ struct PlayerOptionsPanel: View {
             let list = all.filter { $0.season == current }
             ForEach(Array(list.enumerated()), id: \.element.id) { index, ep in
                 if index > 0 { BSDivider() }
-                EpisodeRow(episode: ep, showTitle: hub.playingTitle) {
+                EpisodeRow(episode: ep, showTitle: hub.playingTitle, addonID: engine.progressScope) {
                     if ep.id != engine.episode?.id { engine.play(ep) }
                     onClose()
                 }

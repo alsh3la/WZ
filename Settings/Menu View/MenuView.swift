@@ -30,6 +30,7 @@ enum MenuRoute: String, Hashable {
     case countdowns
     case bookmarks
     case gemini
+    case freeAI
     case settings
 }
 
@@ -152,6 +153,8 @@ struct MenuView: View {
     private let toolRows: [MenuToolRow] = [
         .init(id: .gemini, icon: "sparkles", title: "Gemini",
               subtitle: "AI assistant with your documents", accent: \.blue),
+        .init(id: .freeAI, icon: "bolt.circle", title: "Free.ai",
+              subtitle: "Free AI chat · 575 models", accent: \.teal),
         .init(id: .lyricsCorrector, icon: "waveform", title: "Lyrics Timestamp Corrector",
               subtitle: "Upload & correct synced lyrics", accent: \.purple),
         .init(id: .tineyeSearch, icon: "arrow.2.squarepath", title: "Reverse Search",
@@ -827,6 +830,11 @@ struct MenuView: View {
             // GeminiChatLauncher covers the screen with the chat (own keyboard handling,
             // no floating tab bar over the composer) and pops itself when closed.
             GeminiChatLauncher()
+                .toolbar(.hidden, for: .navigationBar)
+
+        case .freeAI:
+            // Same full-screen chat host as Gemini, backed by FreeAIEngine.
+            FreeAIChatLauncher()
                 .toolbar(.hidden, for: .navigationBar)
 
         case .settings:

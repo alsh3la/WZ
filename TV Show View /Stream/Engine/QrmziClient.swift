@@ -440,8 +440,9 @@ public actor QrmziClient {
     /// Each add-on loads its own manifest inside its own task (no waiting for all manifests first),
     /// and anything still pending after `maxWait` seconds is dropped. The stream finishes when all
     /// add-ons have answered or the cap hits. Results land in the same per-add-on cache `streams(for:)` uses.
-    public func streamBatches(for episode: Episode, maxWait: TimeInterval = 45) -> AsyncStream<[StreamSource]> {
-        let jobs = saved.filter(\.enabled).map { client(for: $0.url) }
+    public func streamBatches(for episode: Episode, onlyAddonID: String? = nil, maxWait: TimeInterval = 45) -> AsyncStream<[StreamSource]> {
+        let jobs = saved.filter { $0.enabled && (onlyAddonID == nil || $0.url.absoluteString == onlyAddonID) }
+            .map { client(for: $0.url) }
         let type = episode.type, id = episode.id
         return AsyncStream { continuation in
             guard !jobs.isEmpty else { continuation.finish(); return }

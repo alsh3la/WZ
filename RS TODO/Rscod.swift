@@ -239,6 +239,20 @@ class RSCodViewController: UIViewController,
         return b
     }()
     
+    // Push-to-Drive icon, sits right of the list pill (uploads RS COD lists to Drive "Other").
+    private let listPushButton: UIButton = {
+        let b = UIButton(type: .system)
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.setImage(UIImage(systemName: "icloud.and.arrow.up",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)), for: .normal)
+        b.tintColor = CODDS.accent
+        b.backgroundColor = CODDS.accent.withAlphaComponent(0.12)
+        b.layer.cornerRadius = 10
+        b.layer.borderWidth  = 1
+        b.layer.borderColor  = CODDS.accent.withAlphaComponent(0.25).cgColor
+        return b
+    }()
+
     // MARK: UI
      let tableView: UITableView = {
         let tv = UITableView(frame: .zero, style: .insetGrouped)
@@ -268,6 +282,8 @@ class RSCodViewController: UIViewController,
         loadProfile()
         refreshEmpty()
         setupSync()
+        NotificationCenter.default.addObserver(self, selector: #selector(rscodListsDidChangeExternally),
+                                               name: .rscodListsChanged, object: nil)
     }
     
     // MARK: - Navigation Bar
@@ -331,7 +347,7 @@ class RSCodViewController: UIViewController,
         avatarImageView.translatesAutoresizingMaskIntoConstraints = false
         avatarContainer.addSubview(avatarImageView)
         
-        [profileGlow, avatarContainer, cameraBadge, usernameLabel, listPill].forEach {
+        [profileGlow, avatarContainer, cameraBadge, usernameLabel, listPill, listPushButton].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             profileCard.addSubview($0)
         }
@@ -376,6 +392,13 @@ class RSCodViewController: UIViewController,
             // List pill — lower half
             listPill.leadingAnchor.constraint(equalTo: usernameLabel.leadingAnchor),
             listPill.topAnchor.constraint(equalTo: profileCard.centerYAnchor, constant: 5),
+
+            // Push icon — right of the list pill
+            listPushButton.leadingAnchor.constraint(equalTo: listPill.trailingAnchor, constant: 8),
+            listPushButton.centerYAnchor.constraint(equalTo: listPill.centerYAnchor),
+            listPushButton.widthAnchor.constraint(equalToConstant: 30),
+            listPushButton.heightAnchor.constraint(equalToConstant: 30),
+            listPushButton.trailingAnchor.constraint(lessThanOrEqualTo: profileCard.trailingAnchor, constant: -12),
             
             // Card
             profileCard.heightAnchor.constraint(equalToConstant: 90),
@@ -397,6 +420,7 @@ class RSCodViewController: UIViewController,
         
         // List pill tap → switcher
         listPill.addTarget(self, action: #selector(listPillTapped), for: .touchUpInside)
+        listPushButton.addTarget(self, action: #selector(pushToDriveTapped), for: .touchUpInside)
     }
     
     private func installProfileHeader() {
@@ -646,6 +670,27 @@ class RSCodViewController: UIViewController,
     // MARK: - List Management
     
     @objc private func listPillTapped() { showListSwitcher() }
+
+    /// Uploads all RS COD lists to Drive → Sync/Other/rscod-lists.json (DriveSyncTarget.rscod).
+    @objc private func pushToDriveTapped() {
+        guard GoogleAuth.shared.isSignedIn else { showToast("Sign in under Drive Sync first"); return }
+        guard !DriveSyncEngine.shared.busy else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        saveLists()
+        showToast("Uploading to Drive…")
+        Task { @MainActor [weak self] in
+            await DriveSyncEngine.shared.sync(.rscod, upload: true)
+            let status = DriveSyncEngine.shared.status[.rscod] ?? ""
+            self?.showToast(status.hasPrefix("Uploaded") ? "Uploaded to Drive ✓" : status)
+        }
+    }
+
+    /// A Drive download changed the saved lists: reload them.
+    @objc private func rscodListsDidChangeExternally() {
+        loadLists()
+        tableView.reloadData()
+        refreshEmpty()
+    }
     
     private func promptNewList() {
         let alert = UIAlertController(title: "New List", message: nil, preferredStyle: .alert)

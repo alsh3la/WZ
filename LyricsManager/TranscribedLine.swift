@@ -22,16 +22,26 @@ enum TranscribeStage {
     case preparing
     case downloadingModel
     case analyzing(Int)        // words recognised so far
+    case uploading             // AssemblyAI: sending audio
+    case cloudProcessing       // AssemblyAI: queued / processing
+}
+
+enum TranscribeEngine: String {
+    case onDevice
+    case assemblyAI
 }
 
 enum TranscribeError: LocalizedError {
-    case unsupportedLocale, unavailable, empty
+    case unsupportedLocale, unavailable, empty, noAPIKey
+    case cloud(String)
 
     var errorDescription: String? {
         switch self {
         case .unsupportedLocale: return "Language not supported for on-device transcription"
         case .unavailable:       return "Transcription requires iOS 26 or later"
         case .empty:             return "No speech was recognised"
+        case .noAPIKey:          return "Add your AssemblyAI API key first"
+        case .cloud(let m):      return m
         }
     }
 }
@@ -39,7 +49,7 @@ enum TranscribeError: LocalizedError {
 // MARK: - Engine
 
 enum LyricsTranscriber {
-    fileprivate struct Word {
+    struct Word {
         let text: String
         let start: TimeInterval
         let end: TimeInterval
@@ -108,7 +118,7 @@ enum LyricsTranscriber {
     }
 
     /// Words -> lyric lines. Breaks on pauses, sentence ends, length.
-    fileprivate static func group(_ words: [Word]) -> [TranscribedLine] {
+    static func group(_ words: [Word]) -> [TranscribedLine] {
         var out: [TranscribedLine] = []
         var cur: [Word] = []
 
@@ -149,7 +159,11 @@ final class TranscribeModel: ObservableObject {
 
     private var task: Task<Void, Never>?
 
-    func start(url: URL, localeID: String, onDone: @escaping ([TranscribedLine]) -> Void) {
+    func start(url: URL,
+               localeID: String,
+               engine: TranscribeEngine = .onDevice,
+               deleteCloudCopy: Bool = true,
+               onDone: @escaping ([TranscribedLine]) -> Void) {
         guard !running else { return }
         running = true
         error = nil
@@ -157,9 +171,17 @@ final class TranscribeModel: ObservableObject {
 
         task = Task { [weak self] in
             do {
-                guard #available(iOS 26.0, *) else { throw TranscribeError.unavailable }
-                let lines = try await LyricsTranscriber.transcribe(url: url, localeID: localeID) { s in
+                let report: @Sendable (TranscribeStage) -> Void = { s in
                     Task { @MainActor in self?.stage = s }
+                }
+                let lines: [TranscribedLine]
+                switch engine {
+                case .onDevice:
+                    guard #available(iOS 26.0, *) else { throw TranscribeError.unavailable }
+                    lines = try await LyricsTranscriber.transcribe(url: url, localeID: localeID, onStage: report)
+                case .assemblyAI:
+                    lines = try await AssemblyAIEngine.shared.transcribe(
+                        url: url, localeID: localeID, deleteAfter: deleteCloudCopy, onStage: report)
                 }
                 try Task.checkCancellation()
                 self?.running = false

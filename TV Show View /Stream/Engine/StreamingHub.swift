@@ -14,6 +14,12 @@
 import SwiftUI
 import UIKit
 
+/// Setting: do add-ons that serve the same IMDb id pool their streams? On = yes (old behavior).
+enum AddonMixing {
+    static let key = "qrmzi.addons.mixStreams"
+    static var isOn: Bool { (UserDefaults.standard.object(forKey: key) as? Bool) ?? true }
+}
+
 @MainActor
 @Observable
 final class StreamingHub {
@@ -82,9 +88,11 @@ final class StreamingHub {
         } else {
             engine.linkedEpisode = nil
         }
+        engine.ownAddonID = AddonMixing.isOn ? nil : detail.addonID
+        engine.linkedAddonID = links.link(for: Self.itemKey(for: detail))?.addonID
         beginBackdrop(for: detail)
         history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
-        engine.play(episode, queue: detail.episodes.filter { !$0.isFiller })   // added rows never auto-play
+        engine.play(episode, queue: detail.episodes.filter { !$0.isFiller }, scope: detail.addonID)   // added rows never auto-play
         OrientationController.lockLandscape()   // landscape from the first frame of the boot screen
         showPlayer = true
     }
@@ -280,11 +288,11 @@ final class StreamingHub {
         let real = detail.episodes.filter { !$0.isFiller }
         let list = real.isEmpty ? detail.episodes : real
         let started = list.compactMap { ep -> (Episode, Date)? in
-            guard let e = store.entry(for: ep.id), !e.watched, e.position >= 10 else { return nil }
+            guard let e = store.entry(for: ProgressStore.key(detail.addonID, ep.id)), !e.watched, e.position >= 10 else { return nil }
             return (ep, e.updated)
         }
         if let latest = started.max(by: { $0.1 < $1.1 }) { return (latest.0, true) }
-        if let next = list.first(where: { !store.isWatched($0.id) }) { return (next, false) }
+        if let next = list.first(where: { !store.isWatched(ProgressStore.key(detail.addonID, $0.id)) }) { return (next, false) }
         return (list[0], false)
     }
 
@@ -299,8 +307,8 @@ final class StreamingHub {
     private func recordHistory() {
         guard let detail = playingDetail, let ep = engine.episode else { return }
         // Make sure the latest position is on disk before reading it back.
-        engine.progress.save(id: ep.id, position: engine.position, duration: engine.duration)
-        let entry = engine.progress.entry(for: ep.id)
+        engine.progress.save(id: ProgressStore.key(detail.addonID, ep.id), position: engine.position, duration: engine.duration)
+        let entry = engine.progress.entry(for: ProgressStore.key(detail.addonID, ep.id))
         let finished = entry?.watched ?? false
 
         let itemKey = Self.itemKey(for: detail)
@@ -309,7 +317,7 @@ final class StreamingHub {
         var upNext = false
         if finished {
             guard let next = engine.nextEpisode else {   // fully watched: drop it from the rail
-                history.remove(itemKey)
+                history.removeTitle(detail.itemID, type: detail.type)
                 return
             }
             target = next

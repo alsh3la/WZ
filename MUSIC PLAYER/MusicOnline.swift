@@ -14,7 +14,7 @@
 //  auto-fill from the internet, and write everything into the file through MusicTagCodec.
 //
 //   • Metadata + cover  → iTunes Search API (no key)
-//   • Lyrics            → LRCLIB (synced [mm:ss.xx] when available, else plain)
+//   • Lyrics            → LRCLIB (synced [mm:ss.xx] when available, else plain); lrc.red as second source
 //   • MP3/AAC/M4A/FLAC  → embedded in the file; WAV/AIFF/CAF → lyrics saved as a sidecar .lrc
 //
 
@@ -127,9 +127,24 @@ nonisolated enum MusicOnline {
         return d
     }
 
-    /// Synced LRC if LRCLIB has it, otherwise plain text. nil = nothing found.
+    /// LRCLIB first. If it finds nothing (or only unsynced text), lrc.red is tried as the second source.
+    /// nil = nothing found anywhere.
     static func lyrics(title: String, artist: String, album: String, duration: Double) async -> String? {
         guard !title.isEmpty else { return nil }
+
+        let main = await lrclibLyrics(title: title, artist: artist, album: album, duration: duration)
+        if let main, isSynced(main) { return main }
+
+        if let second = await LRCRed.lyrics(title: title, artist: artist, duration: duration) { return second }
+        return main
+    }
+
+    private static func isSynced(_ s: String) -> Bool {
+        s.range(of: #"\[\d{1,3}:\d{2}"#, options: .regularExpression) != nil
+    }
+
+    /// Synced LRC if LRCLIB has it, otherwise plain text.
+    private static func lrclibLyrics(title: String, artist: String, album: String, duration: Double) async -> String? {
 
         if duration > 0, !artist.isEmpty {
             var q = [("track_name", title), ("artist_name", artist), ("duration", String(Int(duration.rounded())))]

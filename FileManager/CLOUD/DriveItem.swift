@@ -96,14 +96,16 @@ enum GoogleDriveAPI {
     }
 
     /// Downloads a file, or a folder recursively, into `dir`.
-    static func download(_ item: DriveItem, to dir: URL, progress: @escaping @MainActor (String) -> Void) async throws {
+    static func download(_ item: DriveItem, to dir: URL,
+                         bytes: (@Sendable (Int64) -> Void)? = nil,
+                         progress: @escaping @MainActor (String) -> Void) async throws {
         let safe = item.name.replacingOccurrences(of: "/", with: "-")
 
         if item.isFolder {
             let folder = LibraryStore.uniqueURL(dir.appendingPathComponent(safe, isDirectory: true))
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             for child in try await list(parent: item.id) where child.downloadable {
-                try await download(child, to: folder, progress: progress)
+                try await download(child, to: folder, bytes: bytes, progress: progress)
             }
             return
         }
@@ -125,8 +127,8 @@ enum GoogleDriveAPI {
             url = c.url!
         }
 
-        let (tmp, resp) = try await URLSession.shared.download(for: try await request(url))
-        try check(resp)
+        // Exports have no known size, so they don't feed the byte counter.
+        let (tmp, _) = try await fetch(try await request(url), bytes: item.isGoogleDoc ? nil : bytes)
         let dest = LibraryStore.uniqueURL(dir.appendingPathComponent(fileName))
         try FileManager.default.moveItem(at: tmp, to: dest)
     }
@@ -149,18 +151,21 @@ enum GoogleDriveAPI {
     }
 
     /// Uploads a file, or a folder recursively, into Drive folder `parent`.
-    static func upload(_ url: URL, to parent: String, progress: @escaping @MainActor (String) -> Void) async throws {
+    /// `name` overrides the Drive name of the top-level file / folder (Rename / Keep Both on upload conflicts).
+    static func upload(_ url: URL, to parent: String, name: String? = nil,
+                       bytes: (@Sendable (Int64) -> Void)? = nil,
+                       progress: @escaping @MainActor (String) -> Void) async throws {
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
 
         if isDir {
-            let newID = try await createFolder(name: url.lastPathComponent, parent: parent)
+            let newID = try await createFolder(name: name ?? url.lastPathComponent, parent: parent)
             let kids = (try? FileManager.default.contentsOfDirectory(
                 at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-            for k in kids { try await upload(k, to: newID, progress: progress) }
+            for k in kids { try await upload(k, to: newID, bytes: bytes, progress: progress) }
             return
         }
 
-        await progress(url.lastPathComponent)
+        await progress(name ?? url.lastPathComponent)
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
 
@@ -170,7 +175,7 @@ enum GoogleDriveAPI {
         start.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
         start.setValue(mime, forHTTPHeaderField: "X-Upload-Content-Type")
         start.setValue(String(size), forHTTPHeaderField: "X-Upload-Content-Length")
-        start.httpBody = try JSONSerialization.data(withJSONObject: ["name": url.lastPathComponent, "parents": [parent]])
+        start.httpBody = try JSONSerialization.data(withJSONObject: ["name": name ?? url.lastPathComponent, "parents": [parent]])
         let (sd, sr) = try await URLSession.shared.data(for: start)
         try check(sr, data: sd)
         guard let loc = (sr as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"),
@@ -180,7 +185,7 @@ enum GoogleDriveAPI {
         var put = URLRequest(url: sessionURL)
         put.httpMethod = "PUT"
         put.setValue(mime, forHTTPHeaderField: "Content-Type")
-        let (pd, pr) = try await URLSession.shared.upload(for: put, fromFile: url)
+        let (pd, pr) = try await send(put, file: url, bytes: bytes)
         try check(pr, data: pd)
     }
 }

@@ -40,6 +40,8 @@ struct MediaDetailView: View {
     @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
     @State private var model = DetailModel()
     @ObservedObject private var tvmaze = TVMazeStore.shared   // re-renders when TVMaze finishes loading
+    @ObservedObject private var tmdbStore = TMDBStore.shared  // re-runs the trailer lookup when the key changes
+    @State private var trailerHits: [TMDBStore.TrailerHit] = []
     @State private var selectedSeason: Int?
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
@@ -101,13 +103,17 @@ struct MediaDetailView: View {
             }
         }
         .sheet(isPresented: $showCast) {
-            if let d = detail { CastCrewSheet(detail: d) }
+            if let d = detail {
+                if d.episodes.count > 1 { CastCrewSheet(detail: d) }                       // series: TVMaze
+                else { MovieCastCrewSheet(detail: d, imdbID: imdbShowID(d)) }              // movies: TMDB
+            }
         }
         .alert("No Source", isPresented: $showNoSource) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("This episode was added from TVMaze / TMDB. The add-on has no source for it.")
         }
+        .task(id: "\(tmdbStore.generation)|\(rawDetail?.itemID ?? "")") { await loadTrailers() }
         .task {
             await model.load(item, client: hub.client)
             if let d = detail { TraktSyncManager.shared.applyRemoteWatched(to: d) }   // watched state from Trakt
@@ -204,6 +210,8 @@ struct MediaDetailView: View {
                 .foregroundColor(BS.secondary)
                 .lineSpacing(3)
         }
+        // Trailers: above Episodes for series, above More Like This for movies. Hidden when there are none.
+        if !trailerHits.isEmpty { TrailerRail(hits: trailerHits, title: d.name) }
         if d.episodes.count > 1 { episodes(d) }
         // Movies and series: TMDB recommendations. Each card opens its own title page.
         RelatedTitlesRail(item: item, title: d.name, imdbID: imdbShowID(d), releaseInfo: d.releaseInfo,
@@ -216,7 +224,7 @@ struct MediaDetailView: View {
     private func actionDock(_ d: MediaDetail) -> some View {
         let target = hub.target(for: d)
         let ep = target.episode
-        let entry = hub.engine.progress.entry(for: ep.id)
+        let entry = hub.engine.progress.entry(for: pk(ep.id, d))
         let single = d.episodes.count == 1
 
         var ratio = 0.0
@@ -240,11 +248,11 @@ struct MediaDetailView: View {
             isFavorite: hub.favorites.contains(item.id),
             onPlay: { hub.play(ep, in: d) },
             onRestart: {
-                hub.engine.progress.clear(ep.id)   // forget the saved position, then start from 0
+                hub.engine.progress.clear(pk(ep.id, d))   // forget the saved position, then start from 0
                 hub.play(ep, in: d)
             },
             onToggleFavorite: toggleFavorite,
-            showCast: d.episodes.count > 1,
+            showCast: true,   // series: TVMaze, movies: TMDB
             onCustomize: { showCustomizer = true },
             onCast: { showCast = true },
             onIMDb: imdbShowID(d).map { id in { openIMDb(id) } }
@@ -259,7 +267,7 @@ struct MediaDetailView: View {
         let store = hub.engine.progress
         let target = hub.target(for: d)
         let real = list.filter { !$0.isFiller }
-        let watchedCount = real.filter { store.isWatched($0.id) }.count
+        let watchedCount = real.filter { store.isWatched(pk($0.id, d)) }.count
         return VStack(alignment: .leading, spacing: 12) {
             selectionHeader(list, in: d)
             if seasons.count > 1 {
@@ -267,7 +275,7 @@ struct MediaDetailView: View {
                     HStack(spacing: 8) {
                         ForEach(seasons, id: \.self) { s in
                             let seasonReal = d.episodes.filter { $0.season == s && !$0.isFiller }
-                            let done = !seasonReal.isEmpty && seasonReal.allSatisfy { store.isWatched($0.id) }
+                            let done = !seasonReal.isEmpty && seasonReal.allSatisfy { store.isWatched(pk($0.id, d)) }
                             ChipButton(title: (s == 0 ? "Specials" : "Season \(s)") + (done ? " ✓" : ""), isSelected: s == current) {
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 withAnimation(.easeInOut(duration: 0.2)) { selectedSeason = s }
@@ -282,7 +290,8 @@ struct MediaDetailView: View {
                     if index > 0 { BSDivider() }
                     EpisodeRow(episode: ep, selectionMode: selecting, isSelected: selectedIDs.contains(ep.id), showTitle: d.name,
                                fallbackImage: hub.backdrops.url(for: item.id) ?? d.background ?? d.poster ?? item.poster,
-                               badge: ep.id == target.episode.id && !store.isWatched(ep.id) ? (target.resuming ? "RESUME" : "UP NEXT") : nil) {
+                               badge: ep.id == target.episode.id && !store.isWatched(pk(ep.id, d)) ? (target.resuming ? "RESUME" : "UP NEXT") : nil,
+                               addonID: d.addonID) {
                         if swipeActive { return }   // the finger was swiping, not tapping
                         if selecting { toggleSelection(ep.id) }
                         else if !ep.canTryPlay { showNoSource = true }
@@ -290,9 +299,9 @@ struct MediaDetailView: View {
                     }
                     .modifier(EpisodeSwipe(
                         enabled: !selecting && !ep.isFiller,
-                        watched: store.isWatched(ep.id),
+                        watched: store.isWatched(pk(ep.id, d)),
                         blockTap: $swipeActive,
-                        onToggle: { setWatched([ep.id], !store.isWatched(ep.id), in: d) },
+                        onToggle: { setWatched([ep.id], !store.isWatched(pk(ep.id, d)), in: d) },
                         onUpToHere: {
                             if let i = d.episodes.firstIndex(where: { $0.id == ep.id }) {
                                 setWatched(d.episodes[...i].filter { !$0.isFiller }.map(\.id), true, in: d)
@@ -300,7 +309,7 @@ struct MediaDetailView: View {
                         }
                     ))
                     .contextMenu {
-                        let watched = hub.engine.progress.isWatched(ep.id)
+                        let watched = hub.engine.progress.isWatched(pk(ep.id, d))
                         Button { setWatched([ep.id], !watched, in: d) } label: {
                             Label(watched ? "Mark as Unwatched" : "Mark as Watched",
                                   systemImage: watched ? "eye.slash" : "checkmark.circle")
@@ -320,6 +329,21 @@ struct MediaDetailView: View {
                 }
             }
         }
+    }
+
+    // MARK: Trailers
+
+    private func loadTrailers() async {
+        guard let d = rawDetail, tmdbStore.hasKey else { trailerHits = []; return }
+        let year: String? = {
+            guard let r = d.releaseInfo, r.count >= 4 else { return nil }
+            let y = String(r.prefix(4))
+            return y.allSatisfy(\.isNumber) ? y : nil
+        }()
+        let r = await tmdbStore.trailers(showKey: d.itemID, title: d.name, imdbID: imdbShowID(d), year: year,
+                                         isSeries: item.type.lowercased() != "movie")
+        guard !Task.isCancelled else { return }
+        trailerHits = r.hits
     }
 
     // MARK: IMDb
@@ -422,13 +446,17 @@ struct MediaDetailView: View {
         selectedIDs = [id]
     }
 
+    /// Watch progress is stored per add-on.
+    private func pk(_ id: String, _ d: MediaDetail) -> String { ProgressStore.key(d.addonID, id) }
+
     private func setWatched(_ ids: [String], _ watched: Bool, in d: MediaDetail) {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        if watched { hub.engine.progress.markWatched(ids) } else { hub.engine.progress.markUnwatched(ids) }
+        let keys = ids.map { pk($0, d) }
+        if watched { hub.engine.progress.markWatched(keys) } else { hub.engine.progress.markUnwatched(keys) }
         TraktSyncManager.shared.setWatched(watched, episodeIDs: ids, in: d)   // push to Trakt (no-op when disconnected)
         hub.progressChanged()
         // Everything watched: nothing left to continue.
-        if d.episodes.filter({ !$0.isFiller }).allSatisfy({ hub.engine.progress.isWatched($0.id) }) { hub.history.remove(item.id) }
+        if d.episodes.filter({ !$0.isFiller }).allSatisfy({ hub.engine.progress.isWatched(pk($0.id, d)) }) { hub.history.removeTitle(item.itemID, type: item.type) }
     }
 
     /// Floating action once something is selected: marks watched, or unwatched when all selected already are.
@@ -436,7 +464,7 @@ struct MediaDetailView: View {
         if selecting, !selectedIDs.isEmpty, let d = detail {
             let _ = hub.progressVersion
             let ids = Array(selectedIDs)
-            let allWatched = ids.allSatisfy { hub.engine.progress.isWatched($0) }
+            let allWatched = ids.allSatisfy { hub.engine.progress.isWatched(pk($0, d)) }
             VStack {
                 Spacer()
                 Button {

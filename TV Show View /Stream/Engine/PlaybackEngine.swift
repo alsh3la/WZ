@@ -108,6 +108,14 @@ public final class PlaybackEngine {
     /// Linked Source (beta): maps the current episode to the same episode of a linked title in another add-on,
     /// so that title's streams are listed too. Set by the hub per title; nil when the title has no link.
     @ObservationIgnored public var linkedEpisode: (@MainActor (Episode) async -> Episode?)?
+    /// Non-nil: only this add-on (manifest URL) is asked for streams of the title (add-on mixing off).
+    @ObservationIgnored public var ownAddonID: String?
+    /// The Linked Source's add-on; used instead of everything when `ownAddonID` is set.
+    @ObservationIgnored public var linkedAddonID: String?
+
+    /// Add-on (manifest URL) of the title being played; scopes watch progress so add-ons don't share it.
+    @ObservationIgnored public private(set) var progressScope = ""
+    private func pkey(_ id: String) -> String { ProgressStore.key(progressScope, id) }
 
     public let player = VLCMediaPlayer()
     public let progress: ProgressStore
@@ -272,9 +280,10 @@ public final class PlaybackEngine {
 
     /// `queue` is the episode list used for next/auto-advance (pass `SeriesDetail.episodes`).
     /// `startAt` overrides the saved resume position.
-    public func play(_ episode: Episode, queue: [Episode]? = nil, startAt: TimeInterval? = nil) {
+    public func play(_ episode: Episode, queue: [Episode]? = nil, startAt: TimeInterval? = nil, scope: String? = nil) {
         if let queue { self.queue = queue }
-        saveProgress(force: true)
+        saveProgress(force: true)   // still under the previous scope
+        if let scope { progressScope = scope }
         playTask?.cancel()
         cancelCollecting()
         player.stop()   // don't keep the old episode playing while the new one resolves
@@ -549,7 +558,7 @@ public final class PlaybackEngine {
         offerSubtitles(embedded: [], for: episode)   // subtitle search runs alongside the stream search
         startCollecting(for: episode)
         do {
-            let resume = startAt ?? progress.resumePosition(for: episode.id)
+            let resume = startAt ?? progress.resumePosition(for: pkey(episode.id))
             pendingFraction = (startAt == nil && resume == 0) ? remoteResumeFraction?(episode) : nil
             try await startProgressive(resume: resume, tried: [], grace: true)
         } catch is CancellationError {
@@ -575,15 +584,16 @@ public final class PlaybackEngine {
         sourcesLoading = true
         let client = self.client
         let linked = linkedEpisode
+        let own = ownAddonID, linkedID = linkedAddonID
         collectTask = Task { [weak self] in
             guard let self else { return }
             // The episode's own add-ons, and (Linked Source) the linked title's, in parallel.
             await withTaskGroup(of: Void.self) { group in
-                group.addTask { await self.drain(await client.streamBatches(for: episode), generation: gen) }
+                group.addTask { await self.drain(await client.streamBatches(for: episode, onlyAddonID: own), generation: gen) }
                 if let linked {
                     group.addTask {
                         guard let mapped = await linked(episode), mapped.id != episode.id else { return }
-                        await self.drain(await client.streamBatches(for: mapped), generation: gen)
+                        await self.drain(await client.streamBatches(for: mapped, onlyAddonID: own == nil ? nil : linkedID), generation: gen)
                     }
                 }
             }
@@ -1013,7 +1023,7 @@ public final class PlaybackEngine {
     private func didFinish() {
         guard !endHandled else { return }
         endHandled = true
-        if let episode { progress.markWatched(episode.id) }
+        if let episode { progress.markWatched(pkey(episode.id)) }
         if autoPlayNext, let next = nextEpisode {
             play(next)
         } else {
@@ -1066,7 +1076,7 @@ public final class PlaybackEngine {
     private func saveProgress(force: Bool) {
         guard let episode, duration > 0 else { return }
         if force || abs(position - lastSavedPosition) >= 5 {
-            progress.save(id: episode.id, position: position, duration: duration)
+            progress.save(id: pkey(episode.id), position: position, duration: duration)
             lastSavedPosition = position
         }
     }

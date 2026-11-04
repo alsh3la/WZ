@@ -29,11 +29,13 @@ struct EpisodeRow: View {
     var fallbackImage: URL? = nil
     /// "RESUME" / "UP NEXT": the episode the Play button would start.
     var badge: String? = nil
+    /// Add-on of the title; scopes watch progress per add-on.
+    var addonID = ""
     let onPlay: () -> Void
 
     var body: some View {
         let _ = hub.progressVersion   // re-read progress after the player closes
-        let entry = hub.engine.progress.entry(for: episode.id)
+        let entry = hub.engine.progress.entry(for: ProgressStore.key(addonID, episode.id))
         let ratio = entry.map { $0.duration > 0 ? min($0.position / $0.duration, 1) : 0 } ?? 0
         let watched = entry?.watched ?? false
         let highlighted = badge != nil && !watched && !selectionMode
