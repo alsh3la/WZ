@@ -68,6 +68,8 @@
 	<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Shows local weather in the Library header.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
 	<key>NSLocalNetworkUsageDescription</key>

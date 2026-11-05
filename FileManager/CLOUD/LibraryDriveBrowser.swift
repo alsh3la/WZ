@@ -442,7 +442,7 @@ final class DriveUI: ObservableObject {
 
     private func flash(_ text: String) { flash(DriveToast(title: text)) }
 
-    private func flash(_ t: DriveToast) {
+    func flash(_ t: DriveToast) {
         toastTask?.cancel()
         withAnimation(.spring(duration: 0.45, bounce: 0.3)) { toast = t }
         UINotificationFeedbackGenerator().notificationOccurred(t.kind == .cancelled ? .warning : .success)

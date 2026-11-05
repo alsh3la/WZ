@@ -10,7 +10,7 @@ import Combine
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns, rscod
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns, rscod, musicPlaylists
     var id: String { rawValue }
 
     var folder: String {
@@ -20,6 +20,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamContinue: return "Stream Continue Watching"
         case .countdowns: return "Other"
         case .rscod: return "Other"
+        case .musicPlaylists: return "Music Playlists"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -35,6 +36,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamContinue: return "stream-continue.json"
         case .countdowns: return "countdowns.json"
         case .rscod: return "rscod-lists.json"
+        case .musicPlaylists: return "music-playlists.json"
         case .rssFeeds: return "rss-feeds.json"
         case .bookmarks: return "bookmarks.json"
         case .history: return "history.json"
@@ -45,7 +47,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var mime: String {
         switch self {
-        case .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod: return "application/json"
+        case .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod, .musicPlaylists: return "application/json"
         case .bookmarks, .history, .rssFeeds: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
@@ -58,6 +60,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamContinue: return "Stream Continue Watching"
         case .countdowns: return "Other"
         case .rscod: return "RS COD"
+        case .musicPlaylists: return "Music Playlists"
         case .rssFeeds: return "RSS Feeds"
         case .bookmarks: return "Bookmarks"
         case .history: return "History"
@@ -73,6 +76,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
         case .streamContinue: return "play.circle"
         case .countdowns: return "timer"
         case .rscod: return "checklist"
+        case .musicPlaylists: return "music.note.list"
         case .rssFeeds: return "dot.radiowaves.left.and.right"
         case .bookmarks: return "bookmark"
         case .history: return "clock.arrow.circlepath"
@@ -325,6 +329,7 @@ final class DriveSyncEngine: ObservableObject {
     private var syncFolderID: String?
     private var historyCancellable: AnyCancellable?
     private var streamCancellable: AnyCancellable?
+    private var playlistsCancellable: AnyCancellable?
 
     private init() {
         Self.installDefaultHooks()
@@ -360,6 +365,17 @@ final class DriveSyncEngine: ObservableObject {
             enabled.insert(.rscod)
             UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
         }
+        // Existing installs: switch Music Playlists on once.
+        if !UserDefaults.standard.bool(forKey: "DriveSync.musicPlaylistsAdded") {
+            UserDefaults.standard.set(true, forKey: "DriveSync.musicPlaylistsAdded")
+            enabled.insert(.musicPlaylists)
+            UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+        }
+        // Playlists created / edited: back up ~1 min later.
+        playlistsCancellable = MusicPlaylistStore.shared.$playlists
+            .dropFirst()
+            .debounce(for: .seconds(60), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in Task { await self?.syncMusicPlaylistsInBackground() } }
         // Stream player closed / add-ons changed: back up ~1 min later.
         streamCancellable = NotificationCenter.default.publisher(for: .streamSyncDirty)
             .debounce(for: .seconds(60), scheduler: DispatchQueue.main)
@@ -379,6 +395,16 @@ final class DriveSyncEngine: ObservableObject {
         defer { busy = false }
         do { try await autoSyncTarget(.watchHistory) }
         catch { status[.watchHistory] = error.localizedDescription }
+    }
+
+    /// Pull (merge) + push for Music Playlists only. Silent unless it fails.
+    private func syncMusicPlaylistsInBackground() async {
+        guard autoSyncEnabled, enabled.contains(.musicPlaylists), !busy,
+              GoogleAuth.shared.isSignedIn else { return }
+        busy = true
+        defer { busy = false }
+        do { try await autoSyncTarget(.musicPlaylists) }
+        catch { status[.musicPlaylists] = error.localizedDescription }
     }
 
     /// Pull (merge) + push for the stream add-ons and stream Continue Watching. Silent unless it fails.
@@ -460,7 +486,7 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod:
+        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod, .musicPlaylists:
             try await tolerantPull()
             try await push(t)
         case .userName:
@@ -523,6 +549,9 @@ final class DriveSyncEngine: ObservableObject {
             return try JSONEncoder().encode(events)
         case .rscod:
             return try RSCodDriveSync.exportLists(title: t.title)
+        case .musicPlaylists:
+            guard !MusicPlaylistStore.shared.playlists.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
+            return try MusicPlaylistStore.shared.exportData()
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -580,6 +609,8 @@ final class DriveSyncEngine: ObservableObject {
             NotificationManager.rescheduleAll(merged)
         case .rscod:
             try RSCodDriveSync.mergeLists(data)
+        case .musicPlaylists:
+            try MusicPlaylistStore.shared.merge(from: data)
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:
@@ -763,7 +794,7 @@ struct DriveSyncView: View {
                 MenuRowDivider()
                 Button { runAll(upload: false) } label: {
                     SettingsRow(icon: "arrow.down.circle", title: "Download All",
-                                subtitle: "Merge bookmarks & history, replace the rest")
+                                subtitle: "Merge bookmarks, history & playlists, replace the rest")
                 }
                 .buttonStyle(PressableRowStyle())
             }

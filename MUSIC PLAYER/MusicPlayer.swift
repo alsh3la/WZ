@@ -69,7 +69,26 @@ struct MusicView: View {
     @State private var showDrivePicker = false
     @State private var editingTrack: MusicTrack?
     @State private var miniDrag: CGSize = .zero
-    @AppStorage("music.pinnedCollapsed") private var pinnedCollapsed = false
+    @State private var route: Route = .library
+    @State private var detailID: UUID?
+    @State private var addToPlaylistTrack: MusicTrack?
+    @ObservedObject private var playlistStore = MusicPlaylistStore.shared
+    @State private var showNewPlaylist = false
+    @State private var newPlaylistName = ""
+    @AppStorage("music.shelfCollapsed") private var shelfCollapsed = false
+
+    /// Library -> Playlists -> one playlist. Pages slide inside this view (no sheet).
+    private enum Route: Equatable {
+        case library, playlists, playlist(UUID)
+        var depth: Int {
+            switch self { case .library: return 0; case .playlists: return 1; case .playlist: return 2 }
+        }
+    }
+
+    private func go(_ r: Route) {
+        if case .playlist(let id) = r { detailID = id }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.88)) { route = r }
+    }
 
     private enum SourcesDestination: String, Identifiable {
         case browse, add
@@ -104,6 +123,17 @@ struct MusicView: View {
         }
     }
 
+    /// Your playlists, filtered by the search field.
+    private var shownPlaylists: [MusicPlaylist] {
+        guard !query.isEmpty else { return playlistStore.playlists }
+        return playlistStore.playlists.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var shelfHasContent: Bool { !shownPlaylists.isEmpty || !shownPinned.isEmpty }
+
+    /// The playlist shelf is always there (with its "New" card) until a search hides it.
+    private var showsShelf: Bool { query.isEmpty || shelfHasContent }
+
     private var hasDriveMatches: Bool {
         cloudEnabled && driveStore.folders.contains { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
     }
@@ -115,32 +145,33 @@ struct MusicView: View {
         "\(auth.isSignedIn)|\(cloudEnabled)|" + driveStore.folders.map(\.id).joined(separator: ",")
     }
 
-    var body: some View {
+    private var libraryList: some View {
         List {
             header
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
 
-            if !shownPinned.isEmpty {
-                pinnedHeader
+            // My playlists + pinned Source albums / playlists in one horizontal slider
+            if showsShelf {
+                shelfHeader
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 30, bottom: 4, trailing: 30))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 30, bottom: 8, trailing: 30))
 
-                if !pinnedCollapsed {
-                    ForEach(shownPinned) { tracklist in
-                        Button { openTracklist = tracklist } label: { pinnedRow(tracklist) }
-                            .buttonStyle(.plain)
-                            .listRowBackground(LibraryRowBackground())
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    EnginePinnedTracklistsStore.shared.unpin(tracklist)
-                                } label: { Label("Unpin", systemImage: "pin.slash") }
-                            }
-                    }
+                if !shelfCollapsed {
+                    MusicPlaylistShelf(
+                        playlists: shownPlaylists,
+                        pinned: shownPinned,
+                        allTracks: allTracks,
+                        showsNew: query.isEmpty,
+                        onNew: { newPlaylistName = ""; showNewPlaylist = true },
+                        onOpenPlaylist: { go(.playlist($0)) },
+                        onOpenPinned: { openTracklist = $0 }
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 14, trailing: 0))
                 }
             }
 
@@ -149,7 +180,7 @@ struct MusicView: View {
                 DriveMusicSection(query: query) { openDriveFolder = $0 }
             }
 
-            if (!shownPinned.isEmpty || hasDriveMatches) && !shown.isEmpty {
+            if (showsShelf || hasDriveMatches) && !shown.isEmpty {
                 Text("SONGS")
                     .font(.system(size: 12, weight: .semibold))
                     .tracking(0.6)
@@ -171,6 +202,9 @@ struct MusicView: View {
                 .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
                 .contextMenu {
                     Button { player.playNext(track) } label: { Label("Play Next", systemImage: "text.insert") }
+                    Button { addToPlaylistTrack = track } label: {
+                        Label("Add to Playlist", systemImage: "music.note.list")
+                    }
                     Button { player.addToQueue(track) } label: { Label("Add to Queue", systemImage: "text.append") }
                     if track.isCloud {
                         Button { downloader.download(track) } label: {
@@ -187,7 +221,60 @@ struct MusicView: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .libraryBackground()
-        .overlay { if shown.isEmpty && shownPinned.isEmpty && !hasDriveMatches { emptyState } }
+        .overlay { if shown.isEmpty && !shelfHasContent && !hasDriveMatches { emptyState } }
+        .refreshable {
+            await library.reload()
+            await driveLibrary.reload(force: true)
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            // The GeometryReader stops at the bottom safe area (tab bar / mini player). Pages run down through it
+            // (their lists still keep the inset) so rows scroll under the bars instead of ending in a black band.
+            let h = geo.size.height + geo.safeAreaInsets.bottom
+            let depth = route.depth
+            ZStack(alignment: .topLeading) {
+                // Page 0: songs. Parallax-slides left and dims while a page covers it.
+                libraryList
+                    .frame(width: w, height: h)
+                    .offset(x: depth > 0 ? -w * 0.28 : 0)
+                    .opacity(depth > 0 ? 0.35 : 1)
+                    .allowsHitTesting(depth == 0)
+                    .accessibilityHidden(depth != 0)
+
+                // Page 1: all playlists
+                MusicPlaylistsPage(allTracks: allTracks,
+                                   onBack: { go(.library) },
+                                   onOpen: { go(.playlist($0)) })
+                    .frame(width: w, height: h)
+                    .offset(x: depth == 0 ? w : (depth == 1 ? 0 : -w * 0.28))
+                    .opacity(depth == 2 ? 0.35 : 1)
+                    .allowsHitTesting(depth == 1)
+                    .accessibilityHidden(depth != 1)
+                    .musicEdgeSwipeBack(enabled: depth == 1) { go(.library) }
+
+                // Page 2: one playlist
+                if let id = detailID {
+                    MusicPlaylistDetailView(id: id, allTracks: allTracks,
+                                            onBack: { go(.playlists) })
+                        .frame(width: w, height: h)
+                        .offset(x: depth == 2 ? 0 : w)
+                        .allowsHitTesting(depth == 2)
+                        .accessibilityHidden(depth != 2)
+                        .musicEdgeSwipeBack(enabled: depth == 2) { go(.playlists) }
+                }
+            }
+            .frame(width: w, height: h, alignment: .topLeading)
+            // The pages now run under the bars, so give every list that space back as scroll margin
+            // (otherwise the last song stays hidden behind the tab bar / mini player).
+            .contentMargins(.bottom, geo.safeAreaInsets.bottom, for: .scrollContent)
+            .contentMargins(.bottom, geo.safeAreaInsets.bottom, for: .scrollIndicators)
+            .clipped()
+        }
+        // Pages stay inside the safe area (so the title clears the status bar); only the backdrop runs under it.
+        .background { LibraryBackground().ignoresSafeArea() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if player.current != nil {
@@ -200,10 +287,6 @@ struct MusicView: View {
         }
         .task { await library.reload() }
         .task(id: driveKey) { await driveLibrary.reload() }
-        .refreshable {
-            await library.reload()
-            await driveLibrary.reload(force: true)
-        }
         .onReceive(NotificationCenter.default.publisher(for: .blobStoreDidAddFile)) { _ in
             Task { await library.reload() }
         }
@@ -227,6 +310,11 @@ struct MusicView: View {
         .sheet(isPresented: $showDrivePicker) {
             DriveMusicPickerSheet { driveStore.add($0); cloudEnabled = true }
         }
+        .sheet(item: $addToPlaylistTrack) { track in
+            MusicAddToPlaylistSheet(track: track)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(item: $editingTrack) { track in
             MusicTagEditorView(track: track)
                 .presentationDetents([.large])
@@ -247,6 +335,11 @@ struct MusicView: View {
                                                       set: { if !$0 { downloader.errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(downloader.errorText ?? "") }
+        .alert("New Playlist", isPresented: $showNewPlaylist) {
+            TextField("Name", text: $newPlaylistName)
+            Button("Create") { go(.playlist(playlistStore.create(newPlaylistName).id)) }
+            Button("Cancel", role: .cancel) {}
+        }
         .preferredColorScheme(.dark)
         .tint(LibraryTheme.accent)
     }
@@ -255,7 +348,15 @@ struct MusicView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 18) {
-            LibraryHeader(eyebrow: "Listen · Library", title: "Music")
+            HStack(alignment: .top, spacing: 10) {
+                LibraryHeader(eyebrow: "Listen · Library", title: "Music")
+                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    if showsSourcesEntry { sourcesMenu }
+                    driveAddButton
+                }
+                .padding(.top, 4)
+            }
 
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundColor(LibraryTheme.secondary)
@@ -301,6 +402,15 @@ struct MusicView: View {
                         .background(Capsule().fill(LibraryTheme.card))
                         .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
                 }
+                Button { go(.playlists) } label: {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(LibraryTheme.accentSoft)
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                        .background(Capsule().fill(LibraryTheme.card))
+                        .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
+                }
+                .accessibilityLabel("Playlists")
                 if driveLibrary.isLoading { ProgressView().padding(.leading, 4) }
                 Spacer()
                 Text("\(shown.count) song\(shown.count == 1 ? "" : "s")")
@@ -311,62 +421,50 @@ struct MusicView: View {
             .buttonStyle(.plain)
             .disabled(shown.isEmpty)
 
-            if showsSourcesEntry { sourcesMenu }
-            driveAddButton
         }
     }
 
-    private var pinnedHeader: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.22)) { pinnedCollapsed.toggle() }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "pin.fill").font(.system(size: 11, weight: .bold))
-                Text("PINNED FROM SOURCES")
-                    .font(.system(size: 12, weight: .semibold)).tracking(0.6)
-                Text("\(shownPinned.count)")
+    private var shelfHeader: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.22)) { shelfCollapsed.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "music.note.list").font(.system(size: 11, weight: .bold))
+                    Text("PLAYLISTS")
+                        .font(.system(size: 12, weight: .semibold)).tracking(0.6)
+                    Text("\(shownPlaylists.count + shownPinned.count)")
+                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .rotationEffect(.degrees(shelfCollapsed ? -90 : 0))
+                }
+                .foregroundColor(LibraryTheme.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button { go(.playlists) } label: {
+                Text("See All")
                     .font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .rotationEffect(.degrees(pinnedCollapsed ? -90 : 0))
+                    .foregroundColor(LibraryTheme.accentSoft)
+                    .contentShape(Rectangle())
             }
-            .foregroundColor(LibraryTheme.secondary)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
-    private func pinnedRow(_ t: EngineTracklist) -> some View {
-        let isAlbum = t.tracklistType == .album
-        let sourceName = MediaEngineStore.shared.source(id: t.mediaSourceId)?.name
-        let detail = [isAlbum ? "Album" : "Playlist", sourceName, t.formattedTrackCount]
-            .compactMap { $0 }.joined(separator: " · ")
-        return HStack(spacing: 14) {
-            AsyncImage(url: (t.lowResArtworkUrl ?? t.highResArtworkUrl).flatMap(URL.init(string:))) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                LibraryIconTile(symbol: isAlbum ? "square.stack" : "music.note.list", side: 46)
-            }
-            .frame(width: 46, height: 46)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(t.title)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                Text(detail)
-                    .font(.system(size: 13))
-                    .foregroundColor(LibraryTheme.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(LibraryTheme.secondary.opacity(0.6))
-        }
-        .contentShape(Rectangle())
+    /// Compact round icon used for the top-right Sources / Drive menus.
+    private func cornerIcon(_ symbol: String, tint: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(tint)
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(LibraryTheme.card))
+            .overlay(Circle().stroke(LibraryTheme.stroke, lineWidth: 1))
+            .contentShape(Circle())
     }
 
     private var sourcesMenu: some View {
@@ -378,17 +476,9 @@ struct MusicView: View {
                 Label("Add Source", systemImage: "plus.circle")
             }
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
-                Text("Sources")
-                Spacer()
-                Image(systemName: "plus")
-            }
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(LibraryTheme.accentSoft)
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .libraryCard(corner: 16)
+            cornerIcon("antenna.radiowaves.left.and.right", tint: LibraryTheme.accentSoft)
         }
+        .accessibilityLabel("Sources")
     }
 
     /// Always visible (independent of `showsSourcesEntry`): add a folder, or switch cloud music on / off.
@@ -401,17 +491,10 @@ struct MusicView: View {
                 Label("Show Cloud Music", systemImage: "icloud")
             }
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: cloudEnabled ? "icloud.fill" : "icloud.slash")
-                Text(cloudEnabled ? "Google Drive" : "Cloud Music Off")
-                Spacer()
-                Image(systemName: cloudEnabled ? "plus" : "ellipsis")
-            }
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(cloudEnabled ? LibraryTheme.accentSoft : LibraryTheme.secondary)
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .libraryCard(corner: 16)
+            cornerIcon(cloudEnabled ? "icloud.fill" : "icloud.slash",
+                       tint: cloudEnabled ? LibraryTheme.accentSoft : LibraryTheme.secondary)
         }
+        .accessibilityLabel("Google Drive")
     }
 
     /// Download a streamed Drive song into the Library.
@@ -442,7 +525,7 @@ struct MusicView: View {
                     .multilineTextAlignment(.center)
             }
         }
-        .padding(.top, 380)
+        .padding(.top, showsShelf ? 600 : 380)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .allowsHitTesting(false)
     }

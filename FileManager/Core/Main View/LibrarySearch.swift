@@ -20,6 +20,42 @@ nonisolated struct LibrarySearchHit: Identifiable, Hashable, Sendable {
     var id: URL { url }
 }
 
+/// Parsed search box text. Terms are separated by " OR ". A term like ".txt" or "*.pdf" matches by
+/// file extension; any other term is a plain substring (name + file contents).
+/// Example: ".txt OR *.pdf OR notes"
+nonisolated struct LibraryQuery: Sendable {
+    let exts: Set<String>
+    let texts: [String]
+
+    init(_ raw: String) {
+        var e = Set<String>()
+        var t: [String] = []
+        for part in raw.components(separatedBy: " OR ") {
+            let p = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !p.isEmpty else { continue }
+            var ext: String?
+            if p.hasPrefix("*.") { ext = String(p.dropFirst(2)) }
+            else if p.hasPrefix("."), p.count > 1 { ext = String(p.dropFirst()) }
+            if let x = ext, !x.isEmpty, !x.contains(where: { $0 == "*" || $0 == " " || $0 == "/" }) {
+                e.insert(x.lowercased())
+            } else {
+                t.append(p)
+            }
+        }
+        exts = e
+        texts = t
+    }
+
+    var isEmpty: Bool { exts.isEmpty && texts.isEmpty }
+    /// Terms to highlight in a file name.
+    var nameTerms: [String] { texts + exts.map { "." + $0 } }
+
+    func matchesName(_ name: String, isDirectory: Bool) -> Bool {
+        if texts.contains(where: { name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }) { return true }
+        return !isDirectory && exts.contains((name as NSString).pathExtension.lowercased())
+    }
+}
+
 nonisolated enum LibrarySearch {
     static let maxContentBytes = 2 * 1024 * 1024
     static let maxHits = 400
@@ -33,7 +69,9 @@ nonisolated enum LibrarySearch {
         "java", "kt", "go", "rs", "rb", "php", "sql", "gpc", "strings", "gradle", "env", "cfg"
     ]
 
-    static func run(root: URL, query: String) -> [LibrarySearchHit] {
+    static func run(root: URL, query rawQuery: String) -> [LibrarySearchHit] {
+        let query = LibraryQuery(rawQuery)
+        guard !query.isEmpty else { return [] }
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
                                                           options: [.skipsHiddenFiles]) else { return [] }
@@ -46,12 +84,12 @@ nonisolated enum LibrarySearch {
             let isDir = v?.isDirectory ?? false
             let size = Int64(v?.fileSize ?? 0)
 
-            let nameMatch = url.lastPathComponent.range(of: query, options: compare) != nil
+            let nameMatch = query.matchesName(url.lastPathComponent, isDirectory: isDir)
             var line: Int?
             var snippet: String?
             var count = 0
-            if !isDir, size > 0, size <= Int64(maxContentBytes), isTextLike(url) {
-                (line, snippet, count) = scan(url, query)
+            if !isDir, !query.texts.isEmpty, size > 0, size <= Int64(maxContentBytes), isTextLike(url) {
+                (line, snippet, count) = scan(url, query.texts)
             }
             guard nameMatch || count > 0 else { continue }
 
@@ -75,7 +113,7 @@ nonisolated enum LibrarySearch {
         return ext.isEmpty || textExtensions.contains(ext)
     }
 
-    private static func scan(_ url: URL, _ query: String) -> (Int?, String?, Int) {
+    private static func scan(_ url: URL, _ terms: [String]) -> (Int?, String?, Int) {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return (nil, nil, 0) }
         if data.prefix(4096).contains(0) { return (nil, nil, 0) }          // binary
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
@@ -88,10 +126,13 @@ nonisolated enum LibrarySearch {
         text.enumerateLines { line, stop in
             n += 1
             if n % 2000 == 0, Task.isCancelled { stop = true; return }
-            if let r = line.range(of: query, options: compare) {
-                count += 1
-                if firstLine == nil { firstLine = n; snippet = makeSnippet(line, r) }
-                if count >= 500 { stop = true }
+            for term in terms {
+                if let r = line.range(of: term, options: compare) {
+                    count += 1
+                    if firstLine == nil { firstLine = n; snippet = makeSnippet(line, r) }
+                    if count >= 500 { stop = true }
+                    break
+                }
             }
         }
         return (firstLine, snippet, count)
@@ -113,12 +154,13 @@ struct LibrarySearchRow: View {
     let entry: LibraryEntry
     let hit: LibrarySearchHit
     let query: String
+    private var parsed: LibraryQuery { LibraryQuery(query) }
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             LibraryTile(entry: entry, side: 46, iconSize: 19, corner: 12)
             VStack(alignment: .leading, spacing: 3) {
-                Text(Self.highlight(entry.name, query))
+                Text(Self.highlight(entry.name, terms: parsed.nameTerms))
                     .font(.system(size: 16, weight: .medium)).foregroundColor(.white).lineLimit(1)
                 Text(hit.relPath.isEmpty ? "This folder" : hit.relPath)
                     .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
@@ -128,7 +170,7 @@ struct LibrarySearchRow: View {
                         Text("L\(hit.line ?? 0)")
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundColor(LibraryTheme.accentSoft)
-                        Text(Self.highlight(snippet, query))
+                        Text(Self.highlight(snippet, terms: parsed.texts))
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(Color.white.opacity(0.82))
                             .lineLimit(2)
@@ -151,15 +193,20 @@ struct LibrarySearchRow: View {
     }
 
     static func highlight(_ text: String, _ query: String) -> AttributedString {
+        highlight(text, terms: LibraryQuery(query).nameTerms)
+    }
+
+    static func highlight(_ text: String, terms: [String]) -> AttributedString {
         var a = AttributedString(text)
-        guard !query.isEmpty else { return a }
-        var from = text.startIndex
-        while from < text.endIndex,
-              let r = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex),
-              let ar = Range(r, in: a) {
-            a[ar].foregroundColor = LibraryTheme.accentSoft
-            a[ar].backgroundColor = LibraryTheme.accent.opacity(0.28)
-            from = r.upperBound
+        for term in terms where !term.isEmpty {
+            var from = text.startIndex
+            while from < text.endIndex,
+                  let r = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex),
+                  let ar = Range(r, in: a) {
+                a[ar].foregroundColor = LibraryTheme.accentSoft
+                a[ar].backgroundColor = LibraryTheme.accent.opacity(0.28)
+                from = r.upperBound
+            }
         }
         return a
     }

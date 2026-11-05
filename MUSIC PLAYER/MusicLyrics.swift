@@ -249,6 +249,7 @@ struct MusicLyricsView: View {
                 if l.synced { synced(l) } else { plain(l) }
             }
         }
+        .padding(.horizontal, 18)          // room for the letter glow
         .mask(
             LinearGradient(stops: [
                 .init(color: .clear, location: 0),
@@ -257,6 +258,7 @@ struct MusicLyricsView: View {
                 .init(color: .clear, location: 1)
             ], startPoint: .top, endPoint: .bottom)
         )
+        .padding(.horizontal, -18)
     }
 
     // MARK: Synced
@@ -291,6 +293,7 @@ struct MusicLyricsView: View {
                 }
                 .padding(.horizontal, 2)
             }
+            .scrollClipDisabled()
             .id(l.id)
             .onAppear {
                 guard active >= 0 else { return }
@@ -380,6 +383,7 @@ struct MusicLyricsView: View {
             .padding(.horizontal, 2)
             .padding(.top, 16)
         }
+        .scrollClipDisabled()
         .task(id: l.id) {
             plainShown = false
             try? await Task.sleep(for: .milliseconds(40))
@@ -517,8 +521,12 @@ private struct LyricWord: View {
                     .foregroundColor(fillColor)
                     .fixedSize()
                     .mask(alignment: rtl ? .trailing : .leading) { sweep }
+                    // Glow is applied to the masked letters only, so it hugs the glyphs
+                    // (and grows with the sweep) instead of lighting a box behind the line.
+                    .shadow(color: fillColor.opacity(isActive ? 0.55 : 0), radius: 10)
+                    .shadow(color: fillColor.opacity(isActive ? 0.30 : 0), radius: 3)
             }
-            .shadow(color: fillColor.opacity(isActive ? 0.55 * fill : 0), radius: 12)
+            .offset(y: isActive && fill > 0 && fill < 1 ? -1.5 : 0)
             .scaleEffect(isActive && fill > 0 && fill < 1 ? 1.04 : 1, anchor: rtl ? .bottomTrailing : .bottomLeading)
             .animation(.linear(duration: 0.25), value: fill)
             .animation(.spring(response: 0.35, dampingFraction: 0.7), value: fill > 0 && fill < 1)

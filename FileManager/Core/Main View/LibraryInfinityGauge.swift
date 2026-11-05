@@ -55,6 +55,7 @@ struct LibraryInfinityGauge: View {
     let freeText: String
     var cloudFraction: Double? = nil          // nil = not signed in / unknown
     var cloudDetail: String = "Browse"
+    var freeFraction: Double? = nil           // free space / device capacity; drives the low-storage colour
     var onSelect: (LibrarySource) -> Void
 
     @State private var drawn: CGFloat = 0
@@ -68,11 +69,20 @@ struct LibraryInfinityGauge: View {
     private var cloudTarget: CGFloat { cloudFraction.map { CGFloat(max(0.06, min($0, 1))) } ?? 0 }
     private let line: CGFloat = 8
 
+    /// Amber under 10% free, red under 5%. nil = plenty of space.
+    private var warn: Color? {
+        guard let f = freeFraction else { return nil }
+        return f < 0.05 ? LibraryTheme.danger : (f < 0.10 ? Color(hex: 0xFFB65C) : nil)
+    }
+    private var deviceAccent: Color { warn ?? LibraryTheme.accent }
+    private var deviceSoft: Color { warn ?? LibraryTheme.accentSoft }
+
     var body: some View {
         HStack(spacing: 6) {
             Button { onSelect(.device) } label: {
-                sourceLabel(symbol: "internaldrive.fill", title: "Device", detail: "\(usedText) used",
-                            tint: LibraryTheme.accentSoft, on: source == .device)
+                sourceLabel(symbol: warn != nil ? "exclamationmark.triangle.fill" : "internaldrive.fill",
+                            title: "Device", detail: warn != nil ? "\(freeText) free" : "\(usedText) used",
+                            tint: deviceSoft, on: source == .device)
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(source == .device ? .isSelected : [])
@@ -115,8 +125,8 @@ struct LibraryInfinityGauge: View {
 
             LibraryLoop(left: true)
                 .trim(from: 0, to: drawn)
-                .stroke(LibraryTheme.accent, style: round)
-                .shadow(color: LibraryTheme.accent.opacity(cloud ? 0 : 0.6), radius: 6)
+                .stroke(deviceAccent, style: round)
+                .shadow(color: deviceAccent.opacity(cloud ? 0 : 0.6), radius: 6)
                 .opacity(cloud ? 0.3 : 1)
 
             LibraryLoop(left: false)
@@ -128,13 +138,13 @@ struct LibraryInfinityGauge: View {
             if !reduceMotion {
                 LibraryInfinity()
                     .trim(from: phase, to: min(phase + 0.025, 1))
-                    .stroke(cloud ? LibraryCloudTheme.tint : LibraryTheme.accentSoft,
+                    .stroke(cloud ? LibraryCloudTheme.tint : deviceSoft,
                             style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 // the switch comet: runs through the centre crossing to the other loop
                 LibraryInfinity()
                     .trim(from: comet, to: min(comet + 0.12, 1))
                     .stroke(Color.white, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                    .shadow(color: cloud ? LibraryCloudTheme.tint : LibraryTheme.accent, radius: 8)
+                    .shadow(color: cloud ? LibraryCloudTheme.tint : deviceAccent, radius: 8)
                     .opacity(cometOpacity)
             }
         }
@@ -143,7 +153,7 @@ struct LibraryInfinityGauge: View {
         .frame(maxWidth: .infinity, maxHeight: 84)
         .padding(.vertical, 4)
         .accessibilityElement()
-        .accessibilityLabel("Storage. \(usedText) used on this device, \(freeText) free. \(source == .cloud ? "Showing Google Drive." : "Showing this device.")")
+        .accessibilityLabel("Storage. \(warn != nil ? "Low storage. " : "")\(usedText) used on this device, \(freeText) free. \(source == .cloud ? "Showing Google Drive." : "Showing this device.")")
     }
 
     /// Path order of `LibraryInfinity`: 0–0.5 = left loop, 0.5–1 = right loop.
@@ -208,6 +218,13 @@ extension LibraryStore {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let v = try? docs.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return v?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    /// Total capacity of this app's volume.
+    nonisolated static func totalSpace() -> Int64 {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let v = try? docs.resourceValues(forKeys: [.volumeTotalCapacityKey])
+        return Int64(v?.volumeTotalCapacity ?? 0)
     }
 
     /// Number of visible items directly inside each folder.
