@@ -453,7 +453,8 @@ struct MainAppView: View {
             slot(0)
             slot(1)
             SocialSwapButton(style: barStyle, page: page, pulse: swapPulse,
-                             accent: accentTheme.current.fab, action: swapTapped)
+                             accent: accentTheme.current.fab,
+                             icon: titleBar.config.swapIcon, action: swapTapped)
             slot(2)
             slot(3)
         }
@@ -946,10 +947,8 @@ struct MainAppView: View {
 
     private var swapButton: some View {
         Button(action: swapTapped) {
-            Image(systemName: "arrow.left.arrow.right")
-                .font(.system(size: 18, weight: .bold))
+            SwapGlyph(icon: titleBar.config.swapIcon, page: page, size: 18, weight: .bold)
                 .foregroundColor(.white)
-                .rotationEffect(.degrees(page == .secondary ? 180 : 0))
                 .frame(width: 46, height: 46)
                 .background(
                     Circle()

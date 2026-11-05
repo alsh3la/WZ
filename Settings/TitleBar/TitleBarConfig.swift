@@ -17,6 +17,7 @@ struct TitleBarConfig: Codable, Equatable, Sendable {
     var haptics = true
     var iconPack: TabIconPack = .classic
     var iconColoring: TabIconColoring = .mono
+    var swapIcon: SwapIcon = .arrows
     var primaryPageName = defaultPrimaryName
     var secondaryPageName = defaultSecondaryName
     /// Per-tab icon picks: MainTab.storageKey -> base SF Symbol name. Missing = use the icon pack.
@@ -36,6 +37,7 @@ struct TitleBarConfig: Codable, Equatable, Sendable {
         haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? d.haptics
         iconPack = try c.decodeIfPresent(TabIconPack.self, forKey: .iconPack) ?? d.iconPack
         iconColoring = try c.decodeIfPresent(TabIconColoring.self, forKey: .iconColoring) ?? d.iconColoring
+        swapIcon = try c.decodeIfPresent(SwapIcon.self, forKey: .swapIcon) ?? d.swapIcon
         primaryPageName = try c.decodeIfPresent(String.self, forKey: .primaryPageName) ?? d.primaryPageName
         secondaryPageName = try c.decodeIfPresent(String.self, forKey: .secondaryPageName) ?? d.secondaryPageName
         tabIconOverrides = try c.decodeIfPresent([String: String].self, forKey: .tabIconOverrides) ?? d.tabIconOverrides

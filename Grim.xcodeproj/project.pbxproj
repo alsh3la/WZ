@@ -47,6 +47,8 @@
 		534CABBB309C01C20027DA51 /* LibraryWeather.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CABBA309C01C20027DA51 /* LibraryWeather.swift */; };
 		534CABBD309C0D990027DA51 /* MusicPlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CABBC309C0D990027DA51 /* MusicPlaylist.swift */; };
 		534CABBF309C15800027DA51 /* MusicPlaylistShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CABBE309C15800027DA51 /* MusicPlaylistShelf.swift */; };
+		534CABC3309C48380027DA51 /* GameNewsSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CABC2309C48380027DA51 /* GameNewsSource.swift */; };
+		534CABCD309C7D260027DA51 /* GNTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CABCC309C7D260027DA51 /* GNTime.swift */; };
 		5377B8EE3082DA8E00F2DE8B /* DriveMusicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8ED3082DA8E00F2DE8B /* DriveMusicLibrary.swift */; };
 		5377B8F03082DFB800F2DE8B /* MusicLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8EF3082DFB800F2DE8B /* MusicLyrics.swift */; };
 		5377B8F23082E4B200F2DE8B /* MusicTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5377B8F13082E4B100F2DE8B /* MusicTags.swift */; };
@@ -266,6 +268,8 @@
 		534CABBA309C01C20027DA51 /* LibraryWeather.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryWeather.swift; sourceTree = "<group>"; };
 		534CABBC309C0D990027DA51 /* MusicPlaylist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylist.swift; sourceTree = "<group>"; };
 		534CABBE309C15800027DA51 /* MusicPlaylistShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistShelf.swift; sourceTree = "<group>"; };
+		534CABC2309C48380027DA51 /* GameNewsSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameNewsSource.swift; sourceTree = "<group>"; };
+		534CABCC309C7D260027DA51 /* GNTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GNTime.swift; sourceTree = "<group>"; };
 		5377B8ED3082DA8E00F2DE8B /* DriveMusicLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveMusicLibrary.swift; sourceTree = "<group>"; };
 		5377B8EF3082DFB800F2DE8B /* MusicLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLyrics.swift; sourceTree = "<group>"; };
 		5377B8F13082E4B100F2DE8B /* MusicTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTags.swift; sourceTree = "<group>"; };
@@ -448,6 +452,11 @@
 		534CAB9C3096BE760027DA51 /* Beta AI  */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "Beta AI ";
+			sourceTree = "<group>";
+		};
+		534CABCE309C87C50027DA51 /* GameBrain */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = GameBrain;
 			sourceTree = "<group>";
 		};
 		5377B8FD30831F9100F2DE8B /* UserScript */ = {
@@ -736,6 +745,9 @@
 		576F96075762028A6ECED65B /* Wz  */ = {
 			isa = PBXGroup;
 			children = (
+				534CABCE309C87C50027DA51 /* GameBrain */,
+				534CABCC309C7D260027DA51 /* GNTime.swift */,
+				534CABC2309C48380027DA51 /* GameNewsSource.swift */,
 				39287BA368E7431231473C20 /* BackgroundRefreshScheduler.swift */,
 				AF3131564EEAD2AB5B38DDE2 /* GameHubSection.swift */,
 				083851DC15EB7B6D469CC894 /* LoadoutChangeMonitor.swift */,
@@ -964,6 +976,7 @@
 				532B948E308001D700EB43D5 /* Inspector */,
 				532B949F308004E000EB43D5 /* RSExtension */,
 				534CAB9C3096BE760027DA51 /* Beta AI  */,
+				534CABCE309C87C50027DA51 /* GameBrain */,
 				5377B8FD30831F9100F2DE8B /* UserScript */,
 				537DBD41307E62510024134B /* TV Show View  */,
 				538FBF9A30820AF9005AFCAB /* TitleBar */,
@@ -1189,6 +1202,7 @@
 				87FFB3A2435C5529ACD810AA /* PerkPackage.swift in Sources */,
 				C2E6ED200BB8E06E2D4A8C52 /* PerkScrapeError.swift in Sources */,
 				534CABBB309C01C20027DA51 /* LibraryWeather.swift in Sources */,
+				534CABC3309C48380027DA51 /* GameNewsSource.swift in Sources */,
 				53F929853089A19A0079E1A5 /* R2BucketsOverviewView.swift in Sources */,
 				A6EFDD0C7FBF9F61005BFC6A /* PerkTierListService.swift in Sources */,
 				A984AAC41A7165C8DFD7CF0B /* PerkTierListWebScanner.swift in Sources */,
@@ -1212,6 +1226,7 @@
 				53F929873089A1AB0079E1A5 /* R2Quota.swift in Sources */,
 				F131E7699E426168C82EA121 /* ReverseImageSearchViewController.swift in Sources */,
 				D113A0C6697BB80AB828DC2C /* ReverseImageSearchYandex.swift in Sources */,
+				534CABCD309C7D260027DA51 /* GNTime.swift in Sources */,
 				443F758B73003CC147CF1009 /* ScraperError.swift in Sources */,
 				C987FBF267D4EDA9C96E35EC /* SettingsArchive.swift in Sources */,
 				537DBD36307E62380024134B /* PhotoExportView.swift in Sources */,

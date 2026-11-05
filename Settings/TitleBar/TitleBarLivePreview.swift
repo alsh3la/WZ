@@ -70,7 +70,8 @@ struct TitleBarLivePreview: View {
             SocialTabBar(style: config.style) {
                 item(0, config); item(1, config)
                 SocialSwapButton(style: config.style, page: page, pulse: false,
-                                 accent: accentTheme.current.fab) { setPage(page.toggled) }
+                                 accent: accentTheme.current.fab,
+                                 icon: config.swapIcon) { setPage(page.toggled) }
                 item(2, config); item(3, config)
             }
         }
@@ -89,8 +90,7 @@ struct TitleBarLivePreview: View {
         HStack(spacing: 2) {
             pillIcon(0); pillIcon(1)
             Button { setPage(page.toggled) } label: {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 15, weight: .bold))
+                SwapGlyph(icon: settings.config.swapIcon, page: page, size: 15, weight: .bold)
                     .foregroundColor(.white)
                     .frame(width: 38, height: 38)
                     .background(Circle().fill(accentTheme.current.fab))
@@ -120,10 +120,4 @@ struct TitleBarLivePreview: View {
         }
         .buttonStyle(.plain)
     }
-}
-
-#Preview {
-    TitleBarLivePreview()
-        .padding()
-        .background(Color.black)
 }

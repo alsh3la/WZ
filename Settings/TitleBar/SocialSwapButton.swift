@@ -1,7 +1,8 @@
 //
 //  SocialSwapButton.swift
 //  The centre page-swap button in each flat style: TikTok's cyan/red-edged
-//  tile, YouTube's outlined ring, X's accent dot.
+//  tile, YouTube's outlined ring, X's accent dot. The glyph is user-selectable
+//  (SwapIconCatalog.swift).
 //
 
 import SwiftUI
@@ -11,6 +12,7 @@ struct SocialSwapButton: View {
     let page: TabPage
     let pulse: Bool
     let accent: Color
+    var icon: SwapIcon = .arrows
     let action: () -> Void
 
     var body: some View {
@@ -34,9 +36,8 @@ struct SocialSwapButton: View {
         }
     }
 
-    private var arrows: some View {
-        Image(systemName: "arrow.left.arrow.right")
-            .rotationEffect(.degrees(page == .secondary ? 180 : 0))
+    private func arrows(size: CGFloat, weight: Font.Weight) -> some View {
+        SwapGlyph(icon: icon, page: page, size: size, weight: weight)
     }
 
     private func tile(_ fill: Color, dx: CGFloat) -> some View {
@@ -51,7 +52,7 @@ struct SocialSwapButton: View {
             tile(Color(hex: 0x25F4EE), dx: -3)
             tile(Color(hex: 0xFE2C55), dx: 3)
             tile(.white, dx: 0)
-            arrows.font(.system(size: 15, weight: .heavy)).foregroundStyle(.black)
+            arrows(size: 15, weight: .heavy).foregroundStyle(.black)
         }
     }
 
@@ -59,14 +60,14 @@ struct SocialSwapButton: View {
         Circle()
             .stroke(Color.white, lineWidth: 1.5)
             .frame(width: 36, height: 36)
-            .overlay(arrows.font(.system(size: 15, weight: .bold)).foregroundStyle(.white))
+            .overlay(arrows(size: 15, weight: .bold).foregroundStyle(.white))
     }
 
     private var accentDot: some View {
         Circle()
             .fill(accent)
             .frame(width: 38, height: 38)
-            .overlay(arrows.font(.system(size: 15, weight: .bold)).foregroundStyle(.white))
+            .overlay(arrows(size: 15, weight: .bold).foregroundStyle(.white))
             .shadow(color: accent.opacity(0.4), radius: pulse ? 10 : 5, y: 2)
     }
 }

@@ -10,11 +10,12 @@ import Combine
 // MARK: - Targets
 
 enum DriveSyncTarget: String, CaseIterable, Identifiable {
-    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns, rscod, musicPlaylists
+    case bookmarks, history, profileImage, backgroundImage, userName, rssFeeds, watchHistory, streamAddons, streamContinue, countdowns, rscod, musicPlaylists, titleBar
     var id: String { rawValue }
 
     var folder: String {
         switch self {
+        case .titleBar: return "Title Bar"
         case .watchHistory: return "Watch History"
         case .streamAddons: return "Stream Add-ons"
         case .streamContinue: return "Stream Continue Watching"
@@ -31,6 +32,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var fileName: String {
         switch self {
+        case .titleBar: return "titlebar-config.json"
         case .watchHistory: return "watch-history.json"
         case .streamAddons: return "stream-addons.json"
         case .streamContinue: return "stream-continue.json"
@@ -48,13 +50,14 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     var mime: String {
         switch self {
         case .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod, .musicPlaylists: return "application/json"
-        case .bookmarks, .history, .rssFeeds: return "application/json"
+        case .bookmarks, .history, .rssFeeds, .titleBar: return "application/json"
         case .profileImage, .backgroundImage: return "image/jpeg"
         case .userName: return "text/plain"
         }
     }
     var title: String {
         switch self {
+        case .titleBar: return "Title Bar"
         case .watchHistory: return "Watch History"
         case .streamAddons: return "Stream Add-ons"
         case .streamContinue: return "Stream Continue Watching"
@@ -71,6 +74,7 @@ enum DriveSyncTarget: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
+        case .titleBar: return "rectangle.topthird.inset.filled"
         case .watchHistory: return "play.rectangle.on.rectangle"
         case .streamAddons: return "puzzlepiece.extension"
         case .streamContinue: return "play.circle"
@@ -371,6 +375,12 @@ final class DriveSyncEngine: ObservableObject {
             enabled.insert(.musicPlaylists)
             UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
         }
+        // Existing installs: switch Title Bar (style, icons, centre button, page names) on once.
+        if !UserDefaults.standard.bool(forKey: "DriveSync.titleBarAdded") {
+            UserDefaults.standard.set(true, forKey: "DriveSync.titleBarAdded")
+            enabled.insert(.titleBar)
+            UserDefaults.standard.set(enabled.map(\.rawValue), forKey: defaultsKey)
+        }
         // Playlists created / edited: back up ~1 min later.
         playlistsCancellable = MusicPlaylistStore.shared.$playlists
             .dropFirst()
@@ -486,9 +496,16 @@ final class DriveSyncEngine: ObservableObject {
             do { try await pull(t) } catch DriveSyncError.nothingOnDrive(_) {}
         }
         switch t {
-        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .streamContinue, .countdowns, .rscod, .musicPlaylists:
+        case .streamContinue:
+            // Upload only: never pull / merge other devices' Continue Watching in the background.
+            // (Manual "Download from Drive" in the row menu still works.)
+            try await push(t)
+        case .bookmarks, .history, .rssFeeds, .watchHistory, .streamAddons, .countdowns, .rscod, .musicPlaylists:
             try await tolerantPull()
             try await push(t)
+        case .titleBar:
+            // Single value: a customised bar goes up, a still-default one pulls from Drive.
+            if TitleBarSettings.shared.config == TitleBarConfig() { try await tolerantPull() } else { try await push(t) }
         case .userName:
             if store.userName.isEmpty { try await tolerantPull() } else { try await push(t) }
         case .profileImage:
@@ -552,6 +569,8 @@ final class DriveSyncEngine: ObservableObject {
         case .musicPlaylists:
             guard !MusicPlaylistStore.shared.playlists.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
             return try MusicPlaylistStore.shared.exportData()
+        case .titleBar:
+            return try JSONEncoder().encode(TitleBarSettings.shared.config)
         case .userName:
             let n = store.userName
             guard !n.isEmpty else { throw DriveSyncError.nothingToUpload(t.title) }
@@ -611,6 +630,9 @@ final class DriveSyncEngine: ObservableObject {
             try RSCodDriveSync.mergeLists(data)
         case .musicPlaylists:
             try MusicPlaylistStore.shared.merge(from: data)
+        case .titleBar:
+            let remote = try JSONDecoder().decode(TitleBarConfig.self, from: data)
+            TitleBarSettings.shared.update { $0 = remote }
         case .userName:
             store.setUserName(String(decoding: data, as: UTF8.self))
         case .profileImage:

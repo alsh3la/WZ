@@ -1,6 +1,14 @@
 //
 //  SettingsView.swift
-//  Menu tab: app settings — profile picture and custom background image.
+//  Menu tab: app settings.
+//
+//  Layout (top to bottom):
+//    1. Profile         – avatar, name, live status chips (theme / Trakt / auto sync)
+//    2. Appearance      – Accent Theme, Title Bar & Layout
+//    3. Background      – custom wallpaper + where it shows
+//    4. Connections     – Trakt, Google Drive Sync, Auto Sync
+//    5. Data            – Import & Export
+//    6. About           – Check for Updates, version
 //
 
 import SwiftUI
@@ -14,12 +22,18 @@ struct SettingsView: View {
     @State private var profilePickerItem: PhotosPickerItem?
     @State private var backgroundPickerItem: PhotosPickerItem?
     @State private var nameDraft: String = ""
+    @State private var showProfilePicker = false
+    @State private var showNameAlert = false
+    /// Time of the last completed sync (set when the sync engine finishes without failing).
+    @AppStorage("settings.lastAutoSyncAt") private var lastAutoSyncAt: Double = 0
     @ObservedObject private var sync = DriveSyncEngine.shared
     /// Read by the File Manager (FileManager.swift) through the same key.
     @AppStorage("settings.showBackgroundOnFileManager") private var showBackgroundOnFileManager = true
     @ObservedObject private var accentManager = AccentThemeManager.shared
     private let titleBar = TitleBarSettings.shared  // Title Bar customiser (TitleBarCustomiserView.swift)
     private let trakt = TraktAuthManager.shared     // Trakt row (TraktSettingsView.swift)
+
+    private var theme: AccentTheme { accentManager.current }
 
     var body: some View {
         scrollContent
@@ -34,6 +48,15 @@ struct SettingsView: View {
                 loadImage: loadImage
             ))
             .onAppear { nameDraft = settingsStore.userName }
+            .photosPicker(isPresented: $showProfilePicker, selection: $profilePickerItem, matching: .images)
+            .alert("Edit Name", isPresented: $showNameAlert) {
+                TextField("Your Name", text: $nameDraft)
+                Button("Cancel", role: .cancel) { nameDraft = settingsStore.userName }
+                Button("Save") { commitNameDraft() }
+            }
+            .onChange(of: sync.busy) { old, new in
+                if old && !new && !sync.autoFailed { lastAutoSyncAt = Date().timeIntervalSince1970 }
+            }
             .onChange(of: settingsStore.userName) { _, new in nameDraft = new }
             .task {
                 await trakt.restoreSession()
@@ -47,13 +70,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
                 header
                 profileSection
+                appearanceSection
                 backgroundSection
-                interfaceSection
-                accentSection
-                traktSection
-                transferSection
-                driveSyncSection
-                updateSection
+                connectionsSection
+                dataSection
+                aboutSection
                 versionFooter
             }
             .padding(.horizontal, tokens.spacing.horizontalPadding)
@@ -61,6 +82,7 @@ struct SettingsView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     // MARK: Header
@@ -69,7 +91,7 @@ struct SettingsView: View {
     /// Settings reads as the same screen family rather than a system page.
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("PROFILE · APPEARANCE")
+            Text("PROFILE · PREFERENCES")
                 .font(tokens.typography.eyebrow)
                 .tracking(tokens.typography.eyebrowTracking)
                 .foregroundStyle(
@@ -86,110 +108,124 @@ struct SettingsView: View {
         .padding(.top, 4)
     }
 
-    // MARK: Profile Section
-
-    private var profileSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Profile").menuSectionHeaderStyle()
-
-            MenuGroupedSection(showsBackground: false) {
-                profileHeader
-
-                MenuRowDivider()
-
-                autoSyncRow
-            }
+    /// Small icon + the shared section-header style, so every group is easy to spot while scrolling.
+    private func sectionHeader(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(theme.soft)
+            Text(title).menuSectionHeaderStyle()
         }
     }
 
-    /// Centered hero: ringed avatar with a camera badge and a big editable name.
+    private func sectionFooter(_ text: String) -> some View {
+        Text(text)
+            .font(tokens.typography.subtitle)
+            .foregroundColor(tokens.colors.textSecondary)
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: 1. Profile
+
+    private var profileSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionHeader("Profile", symbol: "person.crop.circle.fill")
+
+            VStack(spacing: 0) {
+                profileHeader
+                statusChips
+                    .padding(.bottom, 18)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Centered hero: ringed avatar + name, with a single edit menu in the corner
+    /// (Edit Image · Edit Name · Remove Photo). No card background.
     private var profileHeader: some View {
         VStack(spacing: 14) {
-            ZStack(alignment: .bottomTrailing) {
-                profileAvatar
+            profileAvatar
 
-                PhotosPicker(selection: $profilePickerItem, matching: .images) {
-                    Image(systemName: settingsStore.profileImage == nil ? "plus" : "camera.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(tokens.colors.accent))
-                        .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 3))
-                }
-                .offset(x: 2, y: 2)
-            }
-
-            VStack(spacing: 4) {
-                TextField(
-                    "",
-                    text: $nameDraft,
-                    prompt: Text("Your Name").foregroundColor(tokens.colors.textSecondary)
-                )
+            Text(settingsStore.userName.isEmpty ? "Your Name" : settingsStore.userName)
                 .font(.system(size: 24, weight: .bold, design: .rounded))
-                .foregroundColor(tokens.colors.textPrimary)
+                .foregroundColor(settingsStore.userName.isEmpty ? tokens.colors.textSecondary
+                                                                : tokens.colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .multilineTextAlignment(.center)
-                .textContentType(.name)
-                .submitLabel(.done)
-                .onSubmit(commitNameDraft)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 24)
+        .padding(.bottom, 16)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .overlay(alignment: .topTrailing) { editMenu.padding(6) }
+    }
 
-                HStack(spacing: 4) {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("Tap your name to edit")
-                        .font(tokens.typography.subtitle)
-                }
-                .foregroundColor(tokens.colors.textSecondary)
+    /// The one edit icon: image, name and photo removal live here.
+    private var editMenu: some View {
+        Menu {
+            Button { showProfilePicker = true } label: {
+                Label("Edit Image", systemImage: "photo")
             }
-
+            Button {
+                nameDraft = settingsStore.userName
+                showNameAlert = true
+            } label: {
+                Label("Edit Name", systemImage: "pencil")
+            }
             if settingsStore.profileImage != nil {
                 Button(role: .destructive) {
                     withAnimation(.easeInOut(duration: 0.2)) { settingsStore.clearProfileImage() }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "trash")
-                        Text("Remove Photo")
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(tokens.colors.destructive)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(tokens.colors.destructive.opacity(0.15)))
+                    Label("Remove Photo", systemImage: "trash")
                 }
-                .buttonStyle(.plain)
             }
+        } label: {
+            Image(systemName: "pencil")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(theme.soft)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(tokens.colors.groupBackground))
+                .overlay(Circle().strokeBorder(tokens.colors.divider, lineWidth: 0.5))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 24)
-        .padding(.bottom, 18)
-        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .accessibilityLabel("Edit profile")
     }
 
-    private var autoSyncRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: sync.busy ? "arrow.triangle.2.circlepath" : "icloud")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(tokens.colors.accent)
-                .frame(width: 26)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Auto Sync · 24 Hours")
-                    .font(tokens.typography.title)
-                    .foregroundColor(tokens.colors.textPrimary)
-                Text(sync.autoSummary)
-                    .font(tokens.typography.subtitle)
-                    .foregroundColor(sync.autoFailed ? tokens.colors.destructive : tokens.colors.textSecondary)
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 4)
-
-            Toggle("", isOn: Binding(get: { sync.autoSyncEnabled },
-                                     set: { sync.setAutoSync($0) }))
-                .labelsHidden()
-                .tint(tokens.colors.accent)
+    /// Three at-a-glance chips so the state of theme / Trakt / sync is visible without opening anything.
+    private var statusChips: some View {
+        HStack(spacing: 8) {
+            statusChip(icon: "paintpalette.fill", text: theme.name, on: true)
+            statusChip(icon: "arrow.triangle.2.circlepath",
+                       text: trakt.isConnected ? "Trakt On" : "Trakt Off",
+                       on: trakt.isConnected)
+            statusChip(icon: sync.busy ? "arrow.triangle.2.circlepath" : "icloud",
+                       text: sync.autoSyncEnabled ? "Auto Sync" : "Sync Off",
+                       on: sync.autoSyncEnabled)
         }
-        .padding(.vertical, tokens.spacing.rowVerticalPadding)
-        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .padding(.horizontal, 12)
+    }
+
+    private func statusChip(icon: String, text: String, on: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .bold))
+            Text(text)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .foregroundColor(on ? theme.soft : tokens.colors.textSecondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Capsule()
+                .fill(on ? theme.accent.opacity(0.16) : Color.white.opacity(0.06))
+        )
+        .overlay(
+            Capsule().stroke(on ? theme.accent.opacity(0.35) : Color.white.opacity(0.08), lineWidth: 1)
+        )
     }
 
     private func commitNameDraft() {
@@ -229,67 +265,128 @@ struct SettingsView: View {
         )
     }
 
-    // MARK: Background Section
+    // MARK: 2. Appearance
 
-    private var backgroundSection: some View {
+    private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Appearance").menuSectionHeaderStyle()
+            sectionHeader("Appearance", symbol: "paintbrush.pointed.fill")
 
             MenuGroupedSection {
-                VStack(alignment: .leading, spacing: 12) {
-                    backgroundPreview
-
-                    HStack {
-                        PhotosPicker(selection: $backgroundPickerItem, matching: .images) {
-                            Text("Choose Background")
-                                .font(tokens.typography.subtitle)
-                                .foregroundColor(tokens.colors.accent)
-                        }
-
-                        Spacer()
-
-                        if settingsStore.backgroundImage != nil {
-                            Button("Reset", role: .destructive) {
-                                settingsStore.clearBackgroundImage()
-                            }
-                            .font(tokens.typography.subtitle)
-                            .foregroundColor(tokens.colors.destructive)
-                        }
-                    }
-
-                    if settingsStore.backgroundImage != nil {
-                        Divider().background(tokens.colors.divider)
-
-                        Toggle(isOn: Binding(
-                            get: { settingsStore.showBackgroundOnGameHub },
-                            set: { settingsStore.setShowBackgroundOnGameHub($0) }
-                        )) {
-                            Text("Show on Game Hub")
-                                .font(tokens.typography.subtitle)
-                                .foregroundColor(tokens.colors.textPrimary)
-                        }
-                        .tint(tokens.colors.accent)
-
-                        Divider().background(tokens.colors.divider)
-
-                        Toggle(isOn: $showBackgroundOnFileManager) {
-                            Text("Show on File Manager")
-                                .font(tokens.typography.subtitle)
-                                .foregroundColor(tokens.colors.textPrimary)
-                        }
-                        .tint(tokens.colors.accent)
-                    }
+                NavigationLink {
+                    AccentThemeView()
+                } label: {
+                    SettingsRow(icon: "paintpalette.fill", title: "Accent Theme",
+                                subtitle: "Icons, toggles & buttons",
+                                value: theme.name)
                 }
-                .padding(tokens.spacing.cardPadding)
+                .buttonStyle(PressableRowStyle())
+
+                MenuRowDivider()
+
+                NavigationLink {
+                    TitleBarCustomiserView()
+                } label: {
+                    SettingsRow(icon: "rectangle.topthird.inset.filled", title: "Title Bar & Layout",
+                                subtitle: "Header style and arrangement",
+                                value: titleBar.config.style.title)
+                }
+                .buttonStyle(PressableRowStyle())
             }
         }
     }
 
+    // MARK: 3. Background
+
+    private var backgroundSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionHeader("Background", symbol: "photo.fill")
+
+            MenuGroupedSection {
+                backgroundPreview
+                    .padding(tokens.spacing.cardPadding)
+
+                if settingsStore.backgroundImage != nil {
+                    MenuRowDivider()
+
+                    SettingsToggleRow(
+                        icon: "gamecontroller.fill",
+                        title: "Show on Game Hub",
+                        subtitle: "Wallpaper behind the hub cards",
+                        isOn: Binding(
+                            get: { settingsStore.showBackgroundOnGameHub },
+                            set: { settingsStore.setShowBackgroundOnGameHub($0) }
+                        )
+                    )
+
+                    MenuRowDivider()
+
+                    SettingsToggleRow(
+                        icon: "folder.fill",
+                        title: "Show on File Manager",
+                        subtitle: "Wallpaper behind your files",
+                        isOn: $showBackgroundOnFileManager
+                    )
+                }
+            }
+
+            sectionFooter("The Menu screen always uses your custom background. Turn it on or off for the other screens above.")
+        }
+    }
+
+    /// Preview with the Choose / Reset actions floating on it.
     private var backgroundPreview: some View {
+        backgroundPreviewImage
+            .frame(height: 150)
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge + 4, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge + 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: tokens.radii.iconBadge + 4, style: .continuous)
+                    .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .overlay(alignment: .bottomTrailing) {
+                HStack(spacing: 8) {
+                    if settingsStore.backgroundImage != nil {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.easeInOut(duration: 0.2)) { settingsStore.clearBackgroundImage() }
+                        } label: {
+                            previewPill(icon: "arrow.uturn.backward", text: "Reset", destructive: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    PhotosPicker(selection: $backgroundPickerItem, matching: .images) {
+                        previewPill(icon: "photo.on.rectangle",
+                                    text: settingsStore.backgroundImage == nil ? "Choose" : "Change",
+                                    destructive: false)
+                    }
+                }
+                .padding(10)
+            }
+    }
+
+    private func previewPill(icon: String, text: String, destructive: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .bold))
+            Text(text)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+        }
+        .foregroundColor(destructive ? tokens.colors.destructive : .white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(.ultraThinMaterial))
+        .background(Capsule().fill(Color.black.opacity(0.35)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
+    }
+
+    private var backgroundPreviewImage: some View {
         Group {
             if let backgroundImage = settingsStore.backgroundImage {
                 // Photo as a non-interactive overlay: a scaledToFill image is far
-                // bigger than its 140pt frame, and the overflow stays tappable
+                // bigger than its 150pt frame, and the overflow stays tappable
                 // after clipping — it was sitting on top of the Profile section.
                 Color.clear
                     .overlay {
@@ -300,83 +397,84 @@ struct SettingsView: View {
                     }
             } else {
                 ZStack {
-                    tokens.colors.background
-                    Text("No custom background")
-                        .font(tokens.typography.subtitle)
-                        .foregroundColor(tokens.colors.textSecondary)
+                    LinearGradient(colors: AppHeaderTheme.backgroundGradient,
+                                   startPoint: .top, endPoint: .bottom)
+                    VStack(spacing: 6) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundColor(theme.soft)
+                        Text("No custom background")
+                            .font(tokens.typography.subtitle)
+                            .foregroundColor(tokens.colors.textSecondary)
+                    }
                 }
-            }
-        }
-        .frame(height: 140)
-        .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous))
-    }
-
-    // MARK: Interface Section
-
-    private var interfaceSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Interface").menuSectionHeaderStyle()
-
-            MenuGroupedSection {
-                NavigationLink {
-                    TitleBarCustomiserView()
-                } label: {
-                    SettingsRow(icon: "rectangle.topthird.inset.filled", title: "Title Bar & Layout",
-                                subtitle: titleBar.config.style.title)
-                }
-                .buttonStyle(PressableRowStyle())
             }
         }
     }
 
-    // MARK: Accent Theme Section
+    // MARK: 4. Connections
 
-    private var accentSection: some View {
+    private var connectionsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Theme").menuSectionHeaderStyle()
-
-            MenuGroupedSection {
-                NavigationLink {
-                    AccentThemeView()
-                } label: {
-                    SettingsRow(icon: "paintpalette.fill", title: "Accent Theme",
-                                subtitle: accentManager.current.name)
-                }
-                .buttonStyle(PressableRowStyle())
-            }
-        }
-    }
-
-    // MARK: Trakt Section
-
-    private var traktSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Trakt").menuSectionHeaderStyle()
+            sectionHeader("Connections", symbol: "link")
 
             MenuGroupedSection {
                 NavigationLink {
                     TraktSettingsView()
                 } label: {
                     SettingsRow(icon: "arrow.triangle.2.circlepath", title: "Trakt",
-                                subtitle: traktSubtitle)
+                                subtitle: traktSubtitle,
+                                value: trakt.isConnected ? "Connected" : nil)
                 }
                 .buttonStyle(PressableRowStyle())
+
+                MenuRowDivider()
+
+                NavigationLink {
+                    DriveSyncView(settingsStore: settingsStore) {
+                        nameDraft = settingsStore.userName
+                    }
+                } label: {
+                    SettingsRow(icon: "icloud.and.arrow.up", title: "Google Drive Sync",
+                                subtitle: "Bookmarks, history, profile & background")
+                }
+                .buttonStyle(PressableRowStyle())
+
+                MenuRowDivider()
+
+                SettingsToggleRow(
+                    icon: sync.busy ? "arrow.triangle.2.circlepath" : "icloud",
+                    title: "Auto Sync · 24 Hours",
+                    subtitle: autoSyncSubtitle,
+                    subtitleColor: sync.autoFailed ? tokens.colors.destructive : nil,
+                    isOn: Binding(get: { sync.autoSyncEnabled },
+                                  set: { sync.setAutoSync($0) })
+                )
             }
         }
     }
 
-    private var traktSubtitle: String {
-        guard trakt.isConnected else { return "Sync, watchlist & scrobbling" }
-        return trakt.user.map { "Connected · @\($0.username)" } ?? "Connected"
+    /// "Last sync: 5 minutes ago · 5 Nov 2026, 3:45 PM" — falls back to the engine's
+    /// own summary when nothing has synced yet, and shows it as-is when the last attempt failed.
+    private var autoSyncSubtitle: String {
+        if sync.autoFailed || lastAutoSyncAt <= 0 { return sync.autoSummary }
+        let date = Date(timeIntervalSince1970: lastAutoSyncAt)
+        let rel = RelativeDateTimeFormatter()
+        rel.unitsStyle = .full
+        let ago = rel.localizedString(for: date, relativeTo: Date())
+        return "Last sync: \(ago) · \(date.formatted(date: .abbreviated, time: .shortened))"
     }
 
-    // MARK: Import & Export Section
+    private var traktSubtitle: String {
+        guard trakt.isConnected else { return "Sync, watchlist & scrobbling" }
+        return trakt.user.map { "@\($0.username)" } ?? "Sync, watchlist & scrobbling"
+    }
 
-    private var transferSection: some View {
+    // MARK: 5. Data
+
+    private var dataSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Backup").menuSectionHeaderStyle()
+            sectionHeader("Data", symbol: "externaldrive.fill")
 
             MenuGroupedSection {
                 NavigationLink {
@@ -392,31 +490,11 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Google Drive Sync Section
+    // MARK: 6. About
 
-    private var driveSyncSection: some View {
+    private var aboutSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Cloud").menuSectionHeaderStyle()
-
-            MenuGroupedSection {
-                NavigationLink {
-                    DriveSyncView(settingsStore: settingsStore) {
-                        nameDraft = settingsStore.userName
-                    }
-                } label: {
-                    SettingsRow(icon: "icloud.and.arrow.up", title: "Google Drive Sync",
-                                subtitle: "Bookmarks, history, profile & background")
-                }
-                .buttonStyle(PressableRowStyle())
-            }
-        }
-    }
-
-    // MARK: Updates Section
-
-    private var updateSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Updates").menuSectionHeaderStyle()
+            sectionHeader("About", symbol: "info.circle.fill")
 
             MenuGroupedSection {
                 Button {
@@ -450,13 +528,18 @@ struct SettingsView: View {
     }
 
     private var versionFooter: some View {
-        VStack(spacing: 3) {
-            Text(appDisplayName)
-                .font(tokens.typography.subtitle.weight(.semibold))
+        VStack(spacing: 4) {
+            Text(appDisplayName.uppercased())
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .tracking(2.5)
+                .foregroundStyle(
+                    LinearGradient(colors: tokens.colors.eyebrowGradient,
+                                   startPoint: .leading, endPoint: .trailing)
+                )
             Text(appVersionText)
                 .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.textSecondary)
         }
-        .foregroundColor(tokens.colors.textSecondary)
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
     }
@@ -561,24 +644,46 @@ private struct ImportAlerts: ViewModifier {
 }
 
 
-// MARK: - Shared Row
 
+// MARK: - Shared Rows
+// Icon badges follow the Accent Theme (AccentTheme.swift), so changing the theme
+// recolors every settings row live.
+
+struct SettingsIconBadge: View {
+    @Environment(\.menuTokens) private var tokens
+    @ObservedObject private var accent = AccentThemeManager.shared
+    let icon: String
+
+    var body: some View {
+        let theme = accent.current
+        ZStack {
+            RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous)
+                .fill(
+                    LinearGradient(colors: [theme.tile, theme.tile.opacity(0.65)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                )
+            RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous)
+                .stroke(theme.soft.opacity(0.22), lineWidth: 0.8)
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(theme.soft)
+        }
+        .frame(width: 34, height: 34)
+    }
+}
+
+/// Navigation / button row. `value` is a short status shown on the right (e.g. the current theme name).
 struct SettingsRow: View {
     @Environment(\.menuTokens) private var tokens
+    @ObservedObject private var accent = AccentThemeManager.shared
     let icon: String
     let title: String
     let subtitle: String
+    var value: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous)
-                    .fill(tokens.colors.accents.blue.background)
-                    .frame(width: 32, height: 32)
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(tokens.colors.accents.blue.foreground)
-            }
+            SettingsIconBadge(icon: icon)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
@@ -587,9 +692,17 @@ struct SettingsRow: View {
                 Text(subtitle)
                     .font(tokens.typography.subtitle)
                     .foregroundColor(tokens.colors.textSecondary)
+                    .lineLimit(2)
             }
 
-            Spacer()
+            Spacer(minLength: 6)
+
+            if let value, !value.isEmpty {
+                Text(value)
+                    .font(tokens.typography.subtitle.weight(.semibold))
+                    .foregroundColor(accent.current.soft)
+                    .lineLimit(1)
+            }
 
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
@@ -600,6 +713,43 @@ struct SettingsRow: View {
         .contentShape(Rectangle())
     }
 }
+
+/// Same look as `SettingsRow`, with a switch instead of the chevron.
+struct SettingsToggleRow: View {
+    @Environment(\.menuTokens) private var tokens
+    @ObservedObject private var accent = AccentThemeManager.shared
+    let icon: String
+    let title: String
+    let subtitle: String
+    var subtitleColor: Color? = nil
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(icon: icon)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(tokens.typography.title)
+                    .foregroundColor(tokens.colors.textPrimary)
+                Text(subtitle)
+                    .font(tokens.typography.subtitle)
+                    .foregroundColor(subtitleColor ?? tokens.colors.textSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 6)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .tint(accent.current.accent)
+        }
+        .padding(.vertical, tokens.spacing.rowVerticalPadding)
+        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .onChange(of: isOn) { _, _ in UISelectionFeedbackGenerator().selectionChanged() }
+    }
+}
+
 
 // MARK: - Import & Export Screen
 
@@ -685,8 +835,17 @@ struct SettingsTransferView: View {
     }
 
     private var optionsSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            restoreGroup
+            backUpGroup
+        }
+        .disabled(isWorking)
+    }
+
+    /// Everything that brings data INTO the app.
+    private var restoreGroup: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Options").menuSectionHeaderStyle()
+            Text("Restore").menuSectionHeaderStyle()
 
             MenuGroupedSection {
                 Button {
@@ -711,6 +870,24 @@ struct SettingsTransferView: View {
 
                 MenuRowDivider()
 
+                Button {
+                    importsEverything = true
+                    showFileImporter = true
+                } label: {
+                    SettingsRow(icon: "arrow.triangle.2.circlepath.circle", title: "Import Everything",
+                                subtitle: "Restore a full app backup zip")
+                }
+                .buttonStyle(PressableRowStyle())
+            }
+        }
+    }
+
+    /// Everything that takes data OUT of the app.
+    private var backUpGroup: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Back Up").menuSectionHeaderStyle()
+
+            MenuGroupedSection {
                 Button(action: exportTapped) {
                     SettingsRow(icon: "square.and.arrow.up", title: "Export Settings",
                                 subtitle: "Zip with settings, profile & background")
@@ -732,19 +909,14 @@ struct SettingsTransferView: View {
                                 subtitle: "Everything: data, history, bookmarks & settings")
                 }
                 .buttonStyle(PressableRowStyle())
-
-                MenuRowDivider()
-
-                Button {
-                    importsEverything = true
-                    showFileImporter = true
-                } label: {
-                    SettingsRow(icon: "arrow.triangle.2.circlepath.circle", title: "Import Everything",
-                                subtitle: "Restore a full app backup zip")
-                }
-                .buttonStyle(PressableRowStyle())
             }
-            .disabled(isWorking)
+
+            Text("Export Settings only covers preferences. Full App Backup also includes your data, history and bookmarks.")
+                .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

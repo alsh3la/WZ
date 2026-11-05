@@ -4,11 +4,13 @@
 //
 //  Menu tab: entry point for app tools & settings.
 //
-//  Redesign highlights
-//  • Time-aware greeting header with an accent-ringed avatar
-//  • Live search (Return opens the result when only one matches)
-//  • Quick Access strip: long-press any tool to pin / unpin it
-//  • List ⇄ Grid layout toggle (remembered)
+//  Redesign
+//  • Glowing header: greeting, big title, stat chips, ringed avatar
+//  • Search bar + list/grid toggle share one row
+//  • Quick Access "dock": long-press any tool to pin / unpin it
+//  • Tools grouped into shelves (Assistants, Media, Connect & Transfer,
+//    Utilities), each collapsible; Assistants are large feature cards
+//  • Settings as a profile card at the bottom
 //  • Staggered reveal, spring press feedback, haptics
 //  • Follows the Accent Theme chosen in Settings (AccentTheme.swift)
 //
@@ -111,21 +113,85 @@ private struct MenuScaleButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Row Model
+// MARK: - Categories & Row Model
+
+/// Tools are grouped so the screen reads as a few labelled shelves instead of one long list.
+private enum MenuCategory: String, CaseIterable, Identifiable {
+    case assistants, media, network, utilities
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .assistants: return "Assistants"
+        case .media:      return "Media"
+        case .network:    return "Connect & Transfer"
+        case .utilities:  return "Utilities"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .assistants: return "sparkles"
+        case .media:      return "play.fill"
+        case .network:    return "antenna.radiowaves.left.and.right"
+        case .utilities:  return "wrench.and.screwdriver.fill"
+        }
+    }
+
+    var accent: KeyPath<MenuAccentPalette, MenuAccentColors> {
+        switch self {
+        case .assistants: return \.blue
+        case .media:      return \.coral
+        case .network:    return \.teal
+        case .utilities:  return \.amber
+        }
+    }
+
+    /// Featured shelves render as large gradient cards (in both list and grid layouts).
+    var isFeatured: Bool { self == .assistants }
+}
 
 /// One tool row's static content. Kept as data (rather than one bespoke
-/// view per row) so list, grid and Quick Access all render from one source.
+/// view per row) so list, grid, featured and Quick Access all render from one source.
 private struct MenuToolRow: Identifiable {
     let id: MenuRoute
     let icon: String
     let title: String
     let subtitle: String
     let accent: KeyPath<MenuAccentPalette, MenuAccentColors>
+    var category: MenuCategory = .utilities
 }
 
 private enum MenuLayoutStyle: String {
     case list
     case grid
+}
+
+// MARK: - Shared Badge
+
+/// Gradient icon badge with a soft glow, used by every row / tile / card.
+private struct MenuBadge: View {
+    let icon: String
+    let colors: MenuAccentColors
+    var size: CGFloat = 36
+    var iconSize: CGFloat = 16
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+        ZStack {
+            shape.fill(
+                LinearGradient(colors: [colors.background, colors.background.opacity(0.55)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            )
+            shape.strokeBorder(colors.foreground.opacity(0.22), lineWidth: 0.8)
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundColor(colors.foreground)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: colors.foreground.opacity(0.18), radius: 6, y: 2)
+    }
 }
 
 // MARK: - Menu View
@@ -140,11 +206,11 @@ struct MenuView: View {
     @StateObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var accentManager = AccentThemeManager.shared
 
-    @AppStorage("Menu.toolsCollapsed") private var toolsCollapsed = false
-    @AppStorage("Menu.generalCollapsed") private var generalCollapsed = false
     @AppStorage("Menu.layout") private var layoutRaw = MenuLayoutStyle.list.rawValue
     /// Comma-separated `MenuRoute` raw values, in the order they were pinned.
     @AppStorage("Menu.pinned") private var pinnedRaw = ""
+    /// Comma-separated `MenuCategory` raw values that are collapsed.
+    @AppStorage("Menu.collapsedCategories") private var collapsedRaw = ""
 
     @State private var query = ""
     @State private var appeared = false
@@ -152,34 +218,37 @@ struct MenuView: View {
 
     private let toolRows: [MenuToolRow] = [
         .init(id: .gemini, icon: "sparkles", title: "Gemini",
-              subtitle: "AI assistant with your documents", accent: \.blue),
+              subtitle: "AI assistant with your documents", accent: \.blue, category: .assistants),
         .init(id: .freeAI, icon: "bolt.circle", title: "Free.ai",
-              subtitle: "Free AI chat · 575 models", accent: \.teal),
+              subtitle: "Free AI chat · 575 models", accent: \.teal, category: .assistants),
+
         .init(id: .lyricsCorrector, icon: "waveform", title: "Lyrics Timestamp Corrector",
-              subtitle: "Upload & correct synced lyrics", accent: \.purple),
-        .init(id: .tineyeSearch, icon: "arrow.2.squarepath", title: "Reverse Search",
-              subtitle: "Reverse image search with save", accent: \.teal),
-        .init(id: .ADM, icon: "arrow.down.circle", title: "ADM",
-              subtitle: "Advanced download manager", accent: \.blue),
-        .init(id: .rsChat, icon: "bubble.left.and.bubble.right", title: "RS Chat",
-              subtitle: "Local-network chat & file sharing", accent: \.teal),
-        .init(id: .photoExport, icon: "photo.on.rectangle.angled", title: "Export Photos",
-              subtitle: "Back up your library to a ZIP", accent: \.coral),
-        .init(id: .videoManager, icon: "play.rectangle.on.rectangle", title: "Video Cleaner",
-              subtitle: "Clean Local Videos", accent: \.amber),
+              subtitle: "Upload & correct synced lyrics", accent: \.purple, category: .media),
         .init(id: .subDLTester, icon: "captions.bubble", title: "Subtitles",
-              subtitle: "Search & download via SubDL", accent: \.teal),
+              subtitle: "Search & download via SubDL", accent: \.teal, category: .media),
+        .init(id: .videoManager, icon: "play.rectangle.on.rectangle", title: "Video Cleaner",
+              subtitle: "Clean Local Videos", accent: \.amber, category: .media),
+        .init(id: .photoExport, icon: "photo.on.rectangle.angled", title: "Export Photos",
+              subtitle: "Back up your library to a ZIP", accent: \.coral, category: .media),
+
+        .init(id: .ADM, icon: "arrow.down.circle", title: "ADM",
+              subtitle: "Advanced download manager", accent: \.blue, category: .network),
+        .init(id: .rsChat, icon: "bubble.left.and.bubble.right", title: "RS Chat",
+              subtitle: "Local-network chat & file sharing", accent: \.teal, category: .network),
+
+        .init(id: .tineyeSearch, icon: "arrow.2.squarepath", title: "Reverse Search",
+              subtitle: "Reverse image search with save", accent: \.teal, category: .utilities),
         .init(id: .github, icon: "arrow.up.to.line", title: "RS GitHub",
-              subtitle: "Releases, clones & update Gist", accent: \.purple),
+              subtitle: "Releases, clones & update Gist", accent: \.purple, category: .utilities),
         .init(id: .countdowns, icon: "timer", title: "Countdowns",
-              subtitle: "Live timers & calendar import", accent: \.pink),
+              subtitle: "Live timers & calendar import", accent: \.pink, category: .utilities),
         .init(id: .bookmarks, icon: "bookmark", title: "Bookmarks",
-              subtitle: "Temporary links from the share sheet", accent: \.amber),
+              subtitle: "Temporary links from the share sheet", accent: \.amber, category: .utilities),
     ]
 
     private let generalRows: [MenuToolRow] = [
         .init(id: .settings, icon: "gearshape", title: "Settings",
-              subtitle: "Profile picture & background", accent: \.neutral),
+              subtitle: "Profile, theme, sync & backup", accent: \.neutral),
     ]
 
     private let gridColumns = [
@@ -216,6 +285,29 @@ struct MenuView: View {
     private var filteredTools: [MenuToolRow] { toolRows.filter(matches) }
     private var filteredGeneral: [MenuToolRow] { generalRows.filter(matches) }
 
+    private func toolsIn(_ category: MenuCategory) -> [MenuToolRow] {
+        toolRows.filter { $0.category == category && matches($0) }
+    }
+
+    private var visibleCategories: [MenuCategory] {
+        MenuCategory.allCases.filter { !toolsIn($0).isEmpty }
+    }
+
+    private var collapsedSet: Set<String> {
+        Set(collapsedRaw.split(separator: ",").map(String.init))
+    }
+
+    /// Searching always expands, so matches are never hidden.
+    private func isCollapsed(_ category: MenuCategory) -> Bool {
+        collapsedSet.contains(category.rawValue) && !isSearching
+    }
+
+    private func toggleCollapsed(_ category: MenuCategory) {
+        var set = collapsedSet
+        if set.contains(category.rawValue) { set.remove(category.rawValue) } else { set.insert(category.rawValue) }
+        collapsedRaw = set.sorted().joined(separator: ",")
+    }
+
     private var accent: Color { accentManager.current.accent }
 
     // MARK: Body
@@ -225,7 +317,11 @@ struct MenuView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
                     header
-                    searchField
+
+                    HStack(spacing: 10) {
+                        searchField
+                        layoutToggle
+                    }
 
                     if !isSearching {
                         quickAccessSection
@@ -235,8 +331,8 @@ struct MenuView: View {
                         emptyState
                     }
 
-                    if !filteredTools.isEmpty {
-                        toolsSection
+                    ForEach(Array(visibleCategories.enumerated()), id: \.element.id) { offset, category in
+                        categorySection(category, order: offset)
                     }
 
                     if !filteredGeneral.isEmpty {
@@ -285,17 +381,11 @@ struct MenuView: View {
         return (name.isEmpty ? greeting : "\(greeting), \(name)").uppercased()
     }
 
-    private var headerSummary: String {
-        let tools = "\(toolRows.count) tools"
-        let pinned = pinnedRows.count
-        return pinned > 0 ? "\(tools) · \(pinned) pinned" : tools
-    }
-
-    /// Greeting eyebrow + big "Menu" title, with the profile avatar as the
-    /// shortcut into Settings.
+    /// Greeting eyebrow + big "Menu" title + quick stats, with a soft accent glow
+    /// behind the profile avatar (the shortcut into Settings).
     private var header: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(eyebrowText)
                     .font(tokens.typography.eyebrow)
                     .tracking(tokens.typography.eyebrowTracking)
@@ -311,10 +401,14 @@ struct MenuView: View {
                 Text("Menu")
                     .font(tokens.typography.largeTitle)
                     .foregroundColor(tokens.colors.textPrimary)
-                Text(headerSummary)
-                    .font(tokens.typography.subtitle)
-                    .foregroundColor(tokens.colors.textSecondary)
-                    .contentTransition(.numericText())
+
+                HStack(spacing: 6) {
+                    statChip(icon: "square.grid.2x2.fill", text: "\(toolRows.count) tools")
+                    if !pinnedRows.isEmpty {
+                        statChip(icon: "pin.fill", text: "\(pinnedRows.count) pinned")
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
             }
 
             Spacer(minLength: 8)
@@ -325,6 +419,31 @@ struct MenuView: View {
             .buttonStyle(MenuScaleButtonStyle(scale: 0.9))
         }
         .padding(.top, 4)
+        .background(alignment: .topTrailing) {
+            RadialGradient(
+                colors: [accent.opacity(0.30), accent.opacity(0)],
+                center: .center,
+                startRadius: 2,
+                endRadius: 150
+            )
+            .frame(width: 300, height: 300)
+            .offset(x: 70, y: -90)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func statChip(icon: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 9, weight: .bold))
+            Text(text)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+        }
+        .foregroundColor(accentManager.current.soft)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(accent.opacity(0.14)))
+        .overlay(Capsule().strokeBorder(accent.opacity(0.28), lineWidth: 0.5))
     }
 
     private var headerAvatar: some View {
@@ -343,17 +462,18 @@ struct MenuView: View {
                 ZStack {
                     Circle().fill(tokens.colors.groupBackground)
                     Image(systemName: "person.fill")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.system(size: 22, weight: .medium))
                         .foregroundColor(tokens.colors.textSecondary)
                 }
             }
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 56, height: 56)
         .clipShape(Circle())
         .padding(3)
         .background(
-            Circle().strokeBorder(AngularGradient(colors: ringColors, center: .center), lineWidth: 2)
+            Circle().strokeBorder(AngularGradient(colors: ringColors, center: .center), lineWidth: 2.5)
         )
+        .shadow(color: accent.opacity(0.35), radius: 12, y: 4)
         .contentShape(Circle())
     }
 
@@ -391,7 +511,11 @@ struct MenuView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .frame(height: 44)
+        .background(
+            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
         .background(
             RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
                 .fill(tokens.colors.groupBackground)
@@ -415,26 +539,41 @@ struct MenuView: View {
         path.append(only.id)
     }
 
+    private var layoutToggle: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
+                layoutRaw = (layout == .list ? MenuLayoutStyle.grid : .list).rawValue
+            }
+        } label: {
+            Image(systemName: layout == .list ? "square.grid.2x2.fill" : "list.bullet")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(accent)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 44, height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
+                        .fill(accent.opacity(0.14))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
+                        .strokeBorder(accent.opacity(0.3), lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(MenuScaleButtonStyle(scale: 0.9))
+        .accessibilityLabel(layout == .list ? "Switch to grid" : "Switch to list")
+    }
+
     // MARK: Quick Access
 
     private var quickAccessSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(accent)
-                Text("Quick Access")
-                    .font(tokens.typography.sectionHeader)
-                    .foregroundColor(tokens.colors.textSecondary)
-                    .textCase(.uppercase)
-                    .tracking(0.4)
-            }
-            .padding(.horizontal, 4)
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel(icon: "pin.fill", title: "Quick Access", colors: nil)
 
             if pinnedRows.isEmpty {
                 pinHint
             } else {
-                // Bleeds to the screen edges so the strip scrolls under the margins.
+                // Bleeds to the screen edges so the dock scrolls under the margins.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(pinnedRows) { row in
@@ -443,10 +582,29 @@ struct MenuView: View {
                         }
                     }
                     .padding(.horizontal, tokens.spacing.horizontalPadding)
+                    .padding(.vertical, 4)
                 }
                 .padding(.horizontal, -tokens.spacing.horizontalPadding)
             }
         }
+    }
+
+    private func sectionLabel(icon: String, title: String, colors: MenuAccentColors?) -> some View {
+        HStack(spacing: 8) {
+            if let colors {
+                MenuBadge(icon: icon, colors: colors, size: 22, iconSize: 10)
+            } else {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(accent)
+            }
+            Text(title)
+                .font(tokens.typography.sectionHeader)
+                .foregroundColor(tokens.colors.textSecondary)
+                .textCase(.uppercase)
+                .tracking(0.4)
+        }
+        .padding(.horizontal, 4)
     }
 
     private var pinHint: some View {
@@ -467,104 +625,100 @@ struct MenuView: View {
         )
     }
 
+    /// Dock-style pinned tile: big glowing icon, label underneath.
     private func pinnedCard(_ row: MenuToolRow) -> some View {
         let colors = tokens.colors.accents[keyPath: row.accent]
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
         return NavigationLink(value: row.id) {
-            VStack(alignment: .leading, spacing: 10) {
-                badge(icon: row.icon, colors: colors, size: 38, iconSize: 17)
+            VStack(spacing: 8) {
+                MenuBadge(icon: row.icon, colors: colors, size: 50, iconSize: 22)
 
                 Text(row.title)
-                    .font(tokens.typography.title)
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(tokens.colors.textPrimary)
                     .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
             }
-            .frame(width: 118, alignment: .leading)
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [colors.background.opacity(0.55), tokens.colors.groupBackground],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                    .strokeBorder(tokens.colors.divider, lineWidth: 0.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous))
+            .frame(width: 80)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 6)
+            .background(shape.fill(tokens.colors.groupBackground))
+            .overlay(shape.strokeBorder(tokens.colors.divider, lineWidth: 0.5))
+            .contentShape(shape)
         }
         .buttonStyle(MenuScaleButtonStyle())
         .contextMenu { pinMenu(for: row) }
     }
 
-    // MARK: Tools Section
+    // MARK: Category Shelves
 
-    private var toolsSection: some View {
-        collapsibleSection(
-            "Tools",
-            count: filteredTools.count,
-            collapsed: $toolsCollapsed
-        ) {
-            layoutToggle
-        } content: {
-            switch layout {
-            case .list:
-                MenuGroupedSection {
-                    ForEach(Array(filteredTools.enumerated()), id: \.element.id) { index, row in
-                        listRow(row, index: index)
-                        if index < filteredTools.count - 1 {
-                            MenuRowDivider()
-                        }
-                    }
-                }
-            case .grid:
-                LazyVGrid(columns: gridColumns, spacing: 12) {
-                    ForEach(Array(filteredTools.enumerated()), id: \.element.id) { index, row in
-                        gridTile(row, index: index)
-                    }
-                }
+    private func categorySection(_ category: MenuCategory, order: Int) -> some View {
+        let rows = toolsIn(category)
+        let collapsed = isCollapsed(category)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            categoryHeader(category, count: rows.count, collapsed: collapsed)
+
+            if !collapsed {
+                categoryContent(category, rows: rows, order: order)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
 
-    private var layoutToggle: some View {
+    private func categoryHeader(_ category: MenuCategory, count: Int, collapsed: Bool) -> some View {
         Button {
             UISelectionFeedbackGenerator().selectionChanged()
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
-                layoutRaw = (layout == .list ? MenuLayoutStyle.grid : .list).rawValue
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                toggleCollapsed(category)
             }
         } label: {
-            Image(systemName: layout == .list ? "square.grid.2x2.fill" : "list.bullet")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(accent)
-                .frame(width: 30, height: 26)
-                .background(Capsule().fill(accent.opacity(0.15)))
-                .contentTransition(.symbolEffect(.replace))
+            HStack(spacing: 8) {
+                sectionLabel(icon: category.icon, title: category.title,
+                             colors: tokens.colors.accents[keyPath: category.accent])
+
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundColor(tokens.colors.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(tokens.colors.groupBackground))
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(tokens.colors.textSecondary)
+                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+                    .padding(.trailing, 4)
+            }
+            .contentShape(Rectangle())
         }
-        .buttonStyle(MenuScaleButtonStyle(scale: 0.88))
-        .accessibilityLabel(layout == .list ? "Switch to grid" : "Switch to list")
+        .buttonStyle(.plain)
     }
 
-    // MARK: General Section
-
-    private var generalSection: some View {
-        collapsibleSection(
-            "General",
-            count: filteredGeneral.count,
-            collapsed: $generalCollapsed
-        ) {
-            EmptyView()
-        } content: {
+    @ViewBuilder
+    private func categoryContent(_ category: MenuCategory, rows: [MenuToolRow], order: Int) -> some View {
+        if category.isFeatured {
+            LazyVGrid(columns: gridColumns, spacing: 12) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    featureTile(row, index: index + order)
+                }
+            }
+        } else if layout == .grid {
+            LazyVGrid(columns: gridColumns, spacing: 12) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    gridTile(row, index: index + order)
+                }
+            }
+        } else {
             MenuGroupedSection {
-                ForEach(Array(filteredGeneral.enumerated()), id: \.element.id) { index, row in
-                    listRow(row, index: index)
-                    if index < filteredGeneral.count - 1 {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    listRow(row, index: index + order)
+                    if index < rows.count - 1 {
                         MenuRowDivider()
                     }
                 }
@@ -572,60 +726,84 @@ struct MenuView: View {
         }
     }
 
-    // MARK: Collapsible Section
+    // MARK: General (Settings) Card
 
-    private func collapsibleSection<Accessory: View, Content: View>(
-        _ title: String,
-        count: Int,
-        collapsed: Binding<Bool>,
-        @ViewBuilder accessory: () -> Accessory,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        // Searching always expands, so matches are never hidden.
-        let isCollapsed = collapsed.wrappedValue && !isSearching
+    private var generalSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel(icon: "gearshape.fill", title: "General",
+                         colors: tokens.colors.accents.neutral)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                        collapsed.wrappedValue.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(title)
-                            .font(tokens.typography.sectionHeader)
-                            .foregroundColor(tokens.colors.textSecondary)
-                            .textCase(.uppercase)
-                            .tracking(0.4)
-
-                        Text("\(count)")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundColor(tokens.colors.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(tokens.colors.groupBackground))
-
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(tokens.colors.textSecondary)
-                            .rotationEffect(.degrees(isCollapsed ? -90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
-
-                accessory()
-            }
-            .padding(.horizontal, 4)
-
-            if !isCollapsed {
-                content()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            ForEach(Array(filteredGeneral.enumerated()), id: \.element.id) { index, row in
+                settingsCard(row, index: index)
             }
         }
+    }
+
+    private func settingsCard(_ row: MenuToolRow, index: Int) -> some View {
+        let shape = RoundedRectangle(cornerRadius: tokens.radii.group + 4, style: .continuous)
+
+        return staggered(
+            NavigationLink(value: row.id) {
+                HStack(spacing: 14) {
+                    Group {
+                        if let image = settingsStore.profileImage {
+                            Color.clear.overlay {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .allowsHitTesting(false)
+                            }
+                        } else {
+                            ZStack {
+                                Circle().fill(tokens.colors.accents.neutral.background)
+                                Image(systemName: row.icon)
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundColor(tokens.colors.accents.neutral.foreground)
+                            }
+                        }
+                    }
+                    .frame(width: 46, height: 46)
+                    .clipShape(Circle())
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title)
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundColor(tokens.colors.textPrimary)
+                        Text(row.subtitle)
+                            .font(tokens.typography.subtitle)
+                            .foregroundColor(tokens.colors.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if pinnedIDs.contains(row.id) {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(accent)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(tokens.colors.chevron)
+                }
+                .padding(14)
+                .background(
+                    shape.fill(
+                        LinearGradient(
+                            colors: [accent.opacity(0.14), tokens.colors.groupBackground],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                )
+                .overlay(shape.strokeBorder(tokens.colors.divider, lineWidth: 0.5))
+                .contentShape(shape)
+            }
+            .buttonStyle(MenuScaleButtonStyle(scale: 0.98))
+            .contextMenu { pinMenu(for: row) },
+            index: index + visibleCategories.count
+        )
     }
 
     // MARK: Row / Tile Builders
@@ -676,15 +854,22 @@ struct MenuView: View {
         )
     }
 
-    private func badge(icon: String, colors: MenuAccentColors, size: CGFloat, iconSize: CGFloat) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: tokens.radii.iconBadge + 2, style: .continuous)
-                .fill(colors.background)
-                .frame(width: size, height: size)
-            Image(systemName: icon)
-                .font(.system(size: iconSize, weight: .medium))
-                .foregroundColor(colors.foreground)
-        }
+    private func featureTile(_ row: MenuToolRow, index: Int) -> some View {
+        staggered(
+            NavigationLink(value: row.id) {
+                MenuFeatureTile(
+                    icon: row.icon,
+                    title: row.title,
+                    subtitle: row.subtitle,
+                    accent: row.accent,
+                    isPinned: pinnedIDs.contains(row.id),
+                    pinTint: accent
+                )
+            }
+            .buttonStyle(MenuScaleButtonStyle())
+            .contextMenu { pinMenu(for: row) },
+            index: index
+        )
     }
 
     // MARK: Pinning
@@ -862,24 +1047,18 @@ private struct MenuRow: View {
         let accentColors = tokens.colors.accents[keyPath: accent]
 
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: tokens.radii.iconBadge, style: .continuous)
-                    .fill(accentColors.background)
-                    .frame(width: 32, height: 32)
-
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(accentColors.foreground)
-            }
+            MenuBadge(icon: icon, colors: accentColors, size: 34, iconSize: 16)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(tokens.typography.title)
                     .foregroundColor(tokens.colors.textPrimary)
+                    .lineLimit(1)
 
                 Text(subtitle)
                     .font(tokens.typography.subtitle)
                     .foregroundColor(tokens.colors.textSecondary)
+                    .lineLimit(1)
             }
 
             Spacer()
@@ -914,17 +1093,11 @@ private struct MenuTile: View {
 
     var body: some View {
         let colors = tokens.colors.accents[keyPath: accent]
+        let shape = RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: tokens.radii.iconBadge + 2, style: .continuous)
-                        .fill(colors.background)
-                        .frame(width: 38, height: 38)
-                    Image(systemName: icon)
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundColor(colors.foreground)
-                }
+                MenuBadge(icon: icon, colors: colors, size: 38, iconSize: 17)
 
                 Spacer(minLength: 0)
 
@@ -954,19 +1127,88 @@ private struct MenuTile: View {
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 128, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .fill(
+            shape.fill(
+                LinearGradient(
+                    colors: [colors.background.opacity(0.4), tokens.colors.groupBackground],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        )
+        .overlay(shape.strokeBorder(tokens.colors.divider, lineWidth: 0.5))
+        .contentShape(shape)
+    }
+}
+
+// MARK: - Feature Tile (large gradient card)
+
+private struct MenuFeatureTile: View {
+    @Environment(\.menuTokens) private var tokens
+    let icon: String
+    let title: String
+    let subtitle: String
+    let accent: KeyPath<MenuAccentPalette, MenuAccentColors>
+    var isPinned: Bool = false
+    var pinTint: Color = .accentColor
+
+    var body: some View {
+        let colors = tokens.colors.accents[keyPath: accent]
+        let shape = RoundedRectangle(cornerRadius: tokens.radii.group + 6, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                MenuBadge(icon: icon, colors: colors, size: 44, iconSize: 20)
+
+                Spacer(minLength: 0)
+
+                if isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(pinTint)
+                        .transition(.scale.combined(with: .opacity))
+                } else {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(colors.foreground.opacity(0.8))
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(colors.foreground.opacity(0.14)))
+                }
+            }
+
+            Spacer(minLength: 18)
+
+            Text(title)
+                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .foregroundColor(tokens.colors.textPrimary)
+                .lineLimit(1)
+
+            Text(subtitle)
+                .font(tokens.typography.subtitle)
+                .foregroundColor(tokens.colors.textSecondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .padding(.top, 2)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+        .background {
+            ZStack(alignment: .topTrailing) {
+                shape.fill(
                     LinearGradient(
-                        colors: [colors.background.opacity(0.4), tokens.colors.groupBackground],
+                        colors: [colors.background, tokens.colors.groupBackground],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .strokeBorder(tokens.colors.divider, lineWidth: 0.5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous))
+                Image(systemName: icon)
+                    .font(.system(size: 92, weight: .bold))
+                    .foregroundColor(colors.foreground.opacity(0.07))
+                    .rotationEffect(.degrees(-12))
+                    .offset(x: 22, y: 34)
+            }
+            .clipShape(shape)
+        }
+        .overlay(shape.strokeBorder(colors.foreground.opacity(0.2), lineWidth: 0.6))
+        .contentShape(shape)
     }
 }

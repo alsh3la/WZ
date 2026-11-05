@@ -18,6 +18,7 @@ struct TitleBarCustomiserView: View {
                 TitleBarLivePreview()
                 styleSection
                 iconsSection
+                swapIconSection
                 titleBarSection
                 tabBarSection
                 pagesSection
@@ -82,6 +83,48 @@ struct TitleBarCustomiserView: View {
                 MenuRowDivider()
                 NavigationLink { TabIconEditorView() } label: { customiseTabsRow }
                     .buttonStyle(PressableRowStyle())
+            }
+        }
+    }
+
+    private var swapIconSection: some View {
+        let current = settings.config.swapIcon
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Centre Button").menuSectionHeaderStyle()
+            MenuGroupedSection {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(SwapIcon.allCases) { icon in
+                        let selected = icon == current
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            withAnimation(.snappy) { settings.update { $0.swapIcon = icon } }
+                        } label: {
+                            VStack(spacing: 6) {
+                                SwapGlyph(icon: icon, page: .primary, size: 22, weight: .medium)
+                                    .foregroundStyle(selected ? tokens.colors.accent : tokens.colors.textPrimary)
+                                    .frame(height: 28)
+                                Text(icon.title)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(tokens.colors.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 68)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color.white.opacity(selected ? 0.12 : 0.06))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(selected ? tokens.colors.accent : .clear, lineWidth: 1.5)
+                            )
+                        }
+                        .buttonStyle(TabPressStyle())
+                        .accessibilityLabel(icon.title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, tokens.spacing.rowVerticalPadding)
+                .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
             }
         }
     }
