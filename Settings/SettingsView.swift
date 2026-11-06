@@ -30,6 +30,8 @@ struct SettingsView: View {
     /// Read by the File Manager (FileManager.swift) through the same key.
     @AppStorage("settings.showBackgroundOnFileManager") private var showBackgroundOnFileManager = true
     @ObservedObject private var accentManager = AccentThemeManager.shared
+    /// Read by MenuView through the same key.
+    @AppStorage("settings.showBackgroundOnMenu") private var showBackgroundOnMenu = true
     private let titleBar = TitleBarSettings.shared  // Title Bar customiser (TitleBarCustomiserView.swift)
     private let trakt = TraktAuthManager.shared     // Trakt row (TraktSettingsView.swift)
 
@@ -326,10 +328,18 @@ struct SettingsView: View {
                         subtitle: "Wallpaper behind your files",
                         isOn: $showBackgroundOnFileManager
                     )
+                    MenuRowDivider()
+
+                    SettingsToggleRow(
+                        icon: "line.3.horizontal",
+                        title: "Show on Menu",
+                        subtitle: "Wallpaper behind the Menu screen",
+                        isOn: $showBackgroundOnMenu
+                    )
                 }
             }
 
-            sectionFooter("The Menu screen always uses your custom background. Turn it on or off for the other screens above.")
+            sectionFooter("Choose which screens show your custom background. Turn it on or off for each one above.")
         }
     }
 

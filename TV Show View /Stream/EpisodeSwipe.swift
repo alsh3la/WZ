@@ -23,6 +23,8 @@ struct EpisodeSwipe: ViewModifier {
     @State private var dx: CGFloat = 0
     @State private var engaged = false
     @State private var armed = false
+    /// Goes back to false by itself when the system cancels the drag (scroll took over, call, etc.).
+    @GestureState private var dragging = false
 
     private let threshold: CGFloat = 80
     private let maxPull: CGFloat = 130
@@ -38,6 +40,9 @@ struct EpisodeSwipe: ViewModifier {
                 }
                 .clipped()
                 .simultaneousGesture(drag)
+                .onChange(of: dragging) { _, isDragging in
+                    if !isDragging { recoverIfCancelled() }
+                }
         } else {
             content
         }
@@ -62,8 +67,22 @@ struct EpisodeSwipe: ViewModifier {
         .allowsHitTesting(false)
     }
 
+    /// A cancelled drag never calls `onEnded`, which used to leave `blockTap` stuck on and every row ignoring taps.
+    /// If the drag is over and the swipe is still engaged after a moment, `onEnded` didn't run: clean up here.
+    private func recoverIfCancelled() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !dragging, engaged else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dx = 0 }
+            engaged = false
+            armed = false
+            blockTap = false
+        }
+    }
+
     private var drag: some Gesture {
         DragGesture(minimumDistance: 18, coordinateSpace: .global)
+            .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
                 let w = v.translation.width
                 if !engaged {

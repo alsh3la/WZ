@@ -2,49 +2,41 @@
 //  DetailActionDock.swift
 //  Grim
 //
-//  Created by rs on 17/10/2026.
+//  Your original dock design, polished, now laid out UNDER the poster at full width.
 //
-
-
-//  DetailActionDock.swift
-//  Standalone, interactive action area for the title page. Deliberately NOT tied to
-//  AccentTheme / BS: it has its own black + cyan palette and knows nothing about the hub.
+//  • ResumeHeroButton – the dark Play / Resume card with the accent ring around the play icon.
+//                       The Restart button now lives inside the card (trailing), since it belongs to Resume.
+//  • Chip row         – Favorite · Customize · Cast · IMDb as four equal tiles (icon over label), one clean row.
+//  • FavoritePill     – heart that pops and bursts when you add a title. `.inline` (icon + label in a capsule)
+//                       is still the default, so the title page's loading fallback works unchanged.
+//  • Fold button      – "Less / More" under the chips, remembered between titles.
 //
-//  • ResumeHeroButton – black card with a cyan glow, progress ring around the play orb,
-//                       animated light sweep (resuming) or pulse (fresh play).
-//  • FavoritePill     – heart that pops and bursts particles when you add a title.
-//  • RestartButton    – small round button that spins when tapped (only while resuming).
-//  • CustomizerButton – opens the Customizer sheet (next to the favorite pill; also holds Backdrop).
-//  • CastCrewButton   – opens the TVMaze cast & crew sheet (under Customizer).
-//  • IMDbButton       – opens the title's IMDb page (next to Cast & Crew).
-//  • DetailActionDock – all of them laid out together.
+//  The public inputs of DetailActionDock are unchanged.
 //
 
 import SwiftUI
 import UIKit
 
-// MARK: - Palette
+// MARK: - Metrics
 
-private enum Noir {
-    static let cyan = Color(red: 0.25, green: 0.70, blue: 0.78)
-    static let deepCyan = Color(red: 0.12, green: 0.46, blue: 0.56)
-    static let ink = Color(red: 0.015, green: 0.02, blue: 0.025)
-    static let teal = Color(red: 0.035, green: 0.12, blue: 0.15)
-
-    /// Cyan accents: ring, heart, outlines.
-    static var accent: LinearGradient {
-        LinearGradient(colors: [cyan, deepCyan], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-
-    /// The hero card: black fading into a deep teal corner.
-    static var card: LinearGradient {
-        LinearGradient(colors: [ink, ink, teal], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
+private enum DockMetrics {
+    static let inlineHeight: CGFloat = 42
+    static let stackedHeight: CGFloat = 58
+    static let gap: CGFloat = 10
+    static let cardRadius: CGFloat = 20
+    static let chipRadiusCap: CGFloat = 18
 }
 
-/// Shared width of the compact side buttons (Customizer, IMDb) so they line up and match.
-private enum DockMetrics {
-    static let sideWidth: CGFloat = 148
+/// How a chip lays out its icon and title.
+enum DockChipLayout {
+    /// Icon and title side by side, capsule shaped.
+    case inline
+    /// Icon above title, for a row of equal tiles.
+    case stacked
+
+    fileprivate var height: CGFloat {
+        self == .inline ? DockMetrics.inlineHeight : DockMetrics.stackedHeight
+    }
 }
 
 /// Springy press: shrinks slightly and dims while held.
@@ -52,8 +44,73 @@ struct DockPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .brightness(configuration.isPressed ? -0.06 : 0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.65), value: configuration.isPressed)
+    }
+}
+
+/// The one chip look: continuous corners, no outline. Idle chips have no background; `active` tints with the accent.
+/// `filled` brings back the card fill. The whole chip area stays tappable either way.
+private struct ChipSurface: ViewModifier {
+    var active = false
+    var filled = false
+    var height: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: min(height / 2, DockMetrics.chipRadiusCap), style: .continuous)
+        content
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(shape.fill(active ? BS.link.opacity(0.14) : (filled ? BS.cardFill : Color.clear)))
+            .clipShape(shape)
+            .contentShape(shape)
+    }
+}
+
+private extension View {
+    func chipSurface(active: Bool = false, filled: Bool = false, layout: DockChipLayout) -> some View {
+        modifier(ChipSurface(active: active, filled: filled, height: layout.height))
+    }
+}
+
+/// Icon + short title used by the plain chips.
+private struct DockChipLabel: View {
+    let symbol: String
+    let title: String
+    var layout: DockChipLayout = .inline
+
+    var body: some View {
+        Group {
+            switch layout {
+            case .inline:
+                HStack(spacing: 6) {
+                    icon(size: 13)
+                    label(size: 13)
+                }
+                .padding(.horizontal, 10)
+            case .stacked:
+                VStack(spacing: 5) {
+                    icon(size: 17)
+                    label(size: 11)
+                }
+                .padding(.horizontal, 4)
+            }
+        }
+        .chipSurface(layout: layout)
+    }
+
+    private func icon(size: CGFloat) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: size, weight: .bold))
+            .foregroundColor(BS.link)
+    }
+
+    private func label(size: CGFloat) -> some View {
+        Text(title)
+            .font(.system(size: size, weight: .semibold, design: .rounded))
+            .foregroundColor(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 }
 
@@ -62,99 +119,92 @@ struct DockPressStyle: ButtonStyle {
 struct ResumeHeroButton: View {
     let resuming: Bool
     let headline: String
+    /// Episode title. Always its own line: it can be Arabic, and mixing it with Latin text scrambles the order.
     let subline: String?
+    /// "91 min left", also on its own line.
+    var timeLeft: String? = nil
     /// 0...1, shown as the ring around the play icon while resuming.
     let ratio: Double
+    /// When set (only while resuming), a round restart button sits at the trailing edge of the card.
+    var onRestart: (() -> Void)? = nil
     let action: () -> Void
 
-    @State private var sweep = false
-    @State private var pulse = false
-
     var body: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            action()
-        } label: {
-            HStack(spacing: 14) {
-                orb
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(resuming ? "RESUME" : "PLAY")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .tracking(2.4)
-                        .foregroundColor(Noir.cyan)
-                    Text(headline)
-                        .font(.system(size: 22, weight: .heavy, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    if let subline, !subline.isEmpty {
-                        Text(subline)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.7))
-                            .lineLimit(1)
-                    }
+        let shape = RoundedRectangle(cornerRadius: DockMetrics.cardRadius, style: .continuous)
+        HStack(spacing: 10) {
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                action()
+            } label: {
+                HStack(spacing: 14) {
+                    orb
+                    texts
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(.black)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Noir.cyan))
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .stroke(Noir.cyan.opacity(0.28), lineWidth: 1)
-            )
-            .shadow(color: Noir.cyan.opacity(0.12), radius: 16, y: 8)
+            .buttonStyle(DockPressStyle())
+            .accessibilityLabel(resuming ? "Resume. \(headline)" : "Play. \(headline)")
+
+            if let onRestart {
+                RestartButton(action: onRestart)
+                    .transition(.scale.combined(with: .opacity))
+            }
         }
-        .buttonStyle(DockPressStyle())
-        .onAppear {
-            withAnimation(.linear(duration: 5).repeatForever(autoreverses: false)) { sweep = true }
-            withAnimation(.easeOut(duration: 2.6).repeatForever(autoreverses: false)) { pulse = true }
+        .padding(.leading, 14)
+        .padding(.trailing, onRestart == nil ? 14 : 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black.opacity(0.45))
+        .background(BS.cardFill)
+        .clipShape(shape)
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(resuming ? "RESUME" : "PLAY")
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .tracking(1.8)
+                .foregroundColor(BS.link)
+            Text(headline)
+                .font(.system(size: 20, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            if let subline, !subline.isEmpty {
+                Text(subline)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(BS.secondary)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let timeLeft {
+                Text(timeLeft)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(BS.tertiary)
+                    .lineLimit(1)
+            }
         }
     }
 
     private var orb: some View {
         ZStack {
-            Circle().fill(Color.black.opacity(0.55))
+            Circle().fill(BS.link.opacity(0.12))
+            Circle().stroke(BS.link.opacity(resuming ? 0.25 : 0.55), lineWidth: 3)
             if resuming {
-                Circle().stroke(Noir.cyan.opacity(0.22), lineWidth: 4)
                 Circle()
-                    .trim(from: 0, to: max(min(ratio, 1), 0.02))
-                    .stroke(Noir.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .trim(from: 0, to: max(min(ratio, 1), 0.03))
+                    .stroke(BS.link, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .shadow(color: Noir.cyan.opacity(0.3), radius: 3)
                     .animation(.easeOut(duration: 0.6), value: ratio)
-            } else {
-                Circle()
-                    .stroke(Noir.cyan.opacity(0.6), lineWidth: 2)
-                    .scaleEffect(pulse ? 1.35 : 1)
-                    .opacity(pulse ? 0 : 0.5)
-                Circle().stroke(Noir.cyan.opacity(0.25), lineWidth: 2)
             }
             Image(systemName: "play.fill")
-                .font(.system(size: 19, weight: .bold))
-                .foregroundColor(Noir.cyan)
-                .offset(x: 1.5)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(BS.link)
+                .offset(x: 1)
         }
-        .frame(width: 56, height: 56)
-    }
-
-    private var cardBackground: some View {
-        ZStack {
-            Noir.card
-            // Faint gloss on the top half.
-            LinearGradient(colors: [Color.white.opacity(0.05), .clear], startPoint: .top, endPoint: .center)
-            // Cyan light sweep (subtle).
-            LinearGradient(colors: [.clear, Noir.cyan.opacity(0.07), .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: 120)
-                .rotationEffect(.degrees(18))
-                .offset(x: sweep ? 420 : -420)
-        }
+        .frame(width: 50, height: 50)
     }
 }
 
@@ -162,6 +212,7 @@ struct ResumeHeroButton: View {
 
 struct FavoritePill: View {
     let isOn: Bool
+    var layout: DockChipLayout = .inline
     let action: () -> Void
 
     @State private var burst: CGFloat = 0
@@ -169,32 +220,35 @@ struct FavoritePill: View {
 
     var body: some View {
         Button(action: tapped) {
-            HStack(spacing: 10) {
-                heart
-                Text(isOn ? "In Favorites" : "Add To Favorite")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
-                    .contentTransition(.opacity)
-                Spacer(minLength: 0)
+            Group {
+                switch layout {
+                case .inline:
+                    HStack(spacing: 6) {
+                        heart
+                        title(size: 13)
+                    }
+                    .padding(.horizontal, 10)
+                case .stacked:
+                    VStack(spacing: 5) {
+                        heart
+                        title(size: 11)
+                    }
+                    .padding(.horizontal, 4)
+                }
             }
-            .padding(.horizontal, 16)
-            .frame(height: 54)
-            .background(background)
-            .overlay(Capsule().stroke(isOn ? AnyShapeStyle(Noir.accent) : AnyShapeStyle(Color.white.opacity(0.14)),
-                                      lineWidth: isOn ? 1.5 : 1))
-            .clipShape(Capsule())
+            .chipSurface(active: isOn, layout: layout)
         }
         .buttonStyle(DockPressStyle())
         .animation(.easeInOut(duration: 0.25), value: isOn)
         .accessibilityLabel(isOn ? "Remove from favorites" : "Add to favorites")
     }
 
-    private var background: some View {
-        ZStack {
-            Noir.ink
-            Color.white.opacity(0.04)
-            if isOn { Noir.cyan.opacity(0.09) }
-        }
+    private func title(size: CGFloat) -> some View {
+        Text(isOn ? "Saved" : "Favorite")
+            .font(.system(size: size, weight: .semibold, design: .rounded))
+            .foregroundColor(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 
     private var heart: some View {
@@ -202,18 +256,18 @@ struct FavoritePill: View {
             ForEach(0..<8, id: \.self) { i in
                 let angle = Double(i) / 8 * 2 * .pi
                 Circle()
-                    .fill(i.isMultiple(of: 2) ? Noir.cyan : Color.white)
-                    .frame(width: 5, height: 5)
-                    .offset(x: CGFloat(cos(angle)) * 24 * burst, y: CGFloat(sin(angle)) * 24 * burst)
+                    .fill(BS.link)
+                    .frame(width: 4, height: 4)
+                    .offset(x: CGFloat(cos(angle)) * 20 * burst, y: CGFloat(sin(angle)) * 20 * burst)
                     .opacity(burst == 0 ? 0 : Double(1 - burst))
                     .scaleEffect(1 - burst * 0.5)
             }
             Image(systemName: isOn ? "heart.fill" : "heart")
-                .font(.system(size: 21, weight: .bold))
-                .foregroundStyle(isOn ? AnyShapeStyle(Noir.accent) : AnyShapeStyle(Color.white.opacity(0.85)))
+                .font(.system(size: layout == .stacked ? 17 : 14, weight: .bold))
+                .foregroundColor(isOn ? BS.link : BS.secondary)
                 .scaleEffect(pop ? 1.4 : 1)
         }
-        .frame(width: 30, height: 30)
+        .frame(width: 20, height: 20)
     }
 
     private func tapped() {
@@ -236,6 +290,7 @@ struct FavoritePill: View {
 
 // MARK: - Restart
 
+/// Round button, spins when tapped. Sits inside the Resume card.
 struct RestartButton: View {
     let action: () -> Void
     @State private var turns = 0.0
@@ -247,22 +302,21 @@ struct RestartButton: View {
             action()
         } label: {
             Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundColor(Noir.cyan)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(BS.link)
                 .rotationEffect(.degrees(turns * 360))
-                .frame(width: 54, height: 54)
-                .background(Circle().fill(Noir.ink))
-                .overlay(Circle().stroke(Noir.cyan.opacity(0.25), lineWidth: 1))
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(Color.white.opacity(0.06)))
         }
         .buttonStyle(DockPressStyle())
         .accessibilityLabel("Start from the beginning")
     }
 }
 
-// MARK: - Customizer
+// MARK: - Customizer, Cast, IMDb
 
-/// Opens the Customizer sheet (thumbnails, season layout). Sits next to the favorite pill.
 struct CustomizerButton: View {
+    var layout: DockChipLayout = .inline
     let action: () -> Void
 
     var body: some View {
@@ -270,30 +324,15 @@ struct CustomizerButton: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Noir.accent)
-                Text("Customizer")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 16)
-            .frame(width: DockMetrics.sideWidth, height: 54)
-            .background(Noir.ink)
-            .overlay(Capsule().stroke(Noir.cyan.opacity(0.28), lineWidth: 1))
-            .clipShape(Capsule())
+            DockChipLabel(symbol: "slider.horizontal.3", title: "Customize", layout: layout)
         }
         .buttonStyle(DockPressStyle())
         .accessibilityLabel("Customizer")
     }
 }
 
-// MARK: - Cast & Crew
-
-/// Opens the TVMaze cast & crew sheet. Sits under the Customizer row.
 struct CastCrewButton: View {
+    var layout: DockChipLayout = .inline
     let action: () -> Void
 
     var body: some View {
@@ -301,31 +340,15 @@ struct CastCrewButton: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "person.2.fill")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Noir.accent)
-                Text("Cast & Crew")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 54)
-            .background(Noir.ink)
-            .overlay(Capsule().stroke(Noir.cyan.opacity(0.28), lineWidth: 1))
-            .clipShape(Capsule())
+            DockChipLabel(symbol: "person.2.fill", title: "Cast", layout: layout)
         }
         .buttonStyle(DockPressStyle())
         .accessibilityLabel("Cast and crew")
     }
 }
 
-// MARK: - IMDb
-
-/// Opens the title's general IMDb page (movie or TV show). Sits next to Cast & Crew.
 struct IMDbButton: View {
+    var layout: DockChipLayout = .inline
     let action: () -> Void
 
     var body: some View {
@@ -333,20 +356,7 @@ struct IMDbButton: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.up.right.square")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Noir.accent)
-                Text("IMDb")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 16)
-            .frame(width: DockMetrics.sideWidth, height: 54)
-            .background(Noir.ink)
-            .overlay(Capsule().stroke(Noir.cyan.opacity(0.28), lineWidth: 1))
-            .clipShape(Capsule())
+            DockChipLabel(symbol: "arrow.up.right.square", title: "IMDb", layout: layout)
         }
         .buttonStyle(DockPressStyle())
         .accessibilityLabel("Open in IMDb")
@@ -355,35 +365,75 @@ struct IMDbButton: View {
 
 // MARK: - Dock
 
+/// Full-width column that sits under the poster: Play card, a row of four tiles, and a fold toggle.
 struct DetailActionDock: View {
     let resuming: Bool
     let headline: String
     let subline: String?
+    var timeLeft: String? = nil
     let ratio: Double
     let isFavorite: Bool
     let onPlay: () -> Void
     let onRestart: () -> Void
     let onToggleFavorite: () -> Void
-    /// Cast & Crew comes from TVMaze (series only).
+    /// Cast & Crew sheet (series: TVMaze, movies: TMDB).
     let showCast: Bool
     let onCustomize: () -> Void
     let onCast: () -> Void
     /// nil hides the IMDb button (no IMDb id known).
     let onIMDb: (() -> Void)?
 
+    /// Remembered between titles: the chips can be folded away under the Play card.
+    @AppStorage("qrmzi.dock.expanded") private var expanded = true
+
     var body: some View {
-        VStack(spacing: 12) {
-            ResumeHeroButton(resuming: resuming, headline: headline, subline: subline, ratio: ratio, action: onPlay)
-            HStack(spacing: 10) {
-                FavoritePill(isOn: isFavorite, action: onToggleFavorite)
-                CustomizerButton(action: onCustomize)
+        VStack(spacing: DockMetrics.gap) {
+            ResumeHeroButton(resuming: resuming, headline: headline, subline: subline,
+                             timeLeft: timeLeft, ratio: ratio,
+                             onRestart: resuming ? onRestart : nil,
+                             action: onPlay)
+
+            if expanded {
+                HStack(spacing: DockMetrics.gap) {
+                    FavoritePill(isOn: isFavorite, layout: .stacked, action: onToggleFavorite)
+                    CustomizerButton(layout: .stacked, action: onCustomize)
+                    if showCast { CastCrewButton(layout: .stacked, action: onCast) }
+                    if let onIMDb { IMDbButton(layout: .stacked, action: onIMDb) }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            HStack(spacing: 10) {
-                if showCast { CastCrewButton(action: onCast) }
-                if !showCast { Spacer(minLength: 0) }
-                if let onIMDb { IMDbButton(action: onIMDb) }
-                if resuming { RestartButton(action: onRestart).transition(.scale.combined(with: .opacity)) }
-            }
+
+            foldButton
         }
+        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: expanded)
+        .animation(.easeInOut(duration: 0.2), value: resuming)
+    }
+
+    /// Folds / unfolds the chips. While folded, a heart reminds you the title is saved.
+    private var foldButton: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            expanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                if !expanded && isFavorite {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(BS.link)
+                        .transition(.opacity)
+                }
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .heavy))
+                    .rotationEffect(.degrees(expanded ? 0 : 180))
+                Text(expanded ? "Less" : "More")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+            }
+            .foregroundColor(BS.tertiary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Hide extra actions" : "Show extra actions")
     }
 }

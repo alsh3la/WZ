@@ -3,12 +3,13 @@
 //  Grim
 //
 //  Created by rs on 17/10/2026.
+//  Rebuilt title page.
 //
-
-
-//  MediaDetailView.swift
-//  Title page: backdrop, meta, action dock (Resume / Favorite / Restart), overview,
-//  season picker, episodes, related titles. The dock itself lives in DetailActionDock.swift.
+//  Structure: ONE scroll view. The backdrop is the top of the scrolled content (it scrolls away with the page,
+//  nothing fixed behind the episode list). Inside the hero: title + action dock on the left, poster on the right.
+//  Below it: overview (collapsible), trailers, episodes card, related titles.
+//
+//  MediaDetailView: the title page. The dock itself lives in DetailActionDock.swift.
 //
 
 import SwiftUI
@@ -34,7 +35,6 @@ final class DetailModel {
 
 struct MediaDetailView: View {
     let item: CatalogItem
-    @Environment(\.dismiss) private var dismiss
     @Environment(StreamingHub.self) private var hub
     @Environment(\.openURL) private var openURL
     @Environment(\.streamBottomInset) private var bottomInset   // floating tab bar height
@@ -50,7 +50,23 @@ struct MediaDetailView: View {
     @State private var layoutVersion = 0
     @State private var showNoSource = false
     @State private var swipeActive = false   // a row swipe is in progress: ignore the row's tap
+    @State private var overviewExpanded = false
     @State private var scrollTracker = ScrollTracker()
+    @State private var pendingPlay: Task<Void, Never>?
+    @State private var pendingEpisodeID: String?
+
+    /// Poster on the right of the hero; the title sits to its left, the dock runs full width underneath.
+    private static let posterWidth: CGFloat = 128
+    /// Clear backdrop above the poster, so the picture breathes before the poster starts.
+    private static let heroTopSpace: CGFloat = 250
+    /// Ends about where the poster ends, so the poster sits on the fade rather than hanging off it.
+    private static let backdropHeight: CGFloat = 450
+    /// Space between the poster / title row and the dock under it.
+    private static let dockGap: CGFloat = 18
+    /// Scroll distance at which the compact title bar takes over (the hero title has scrolled away).
+    private static let titleBarRevealAt: CGFloat = 300
+    /// A tap on an episode starts it after this short pause, so a brush while scrolling doesn't launch the player.
+    private static let playDelayMS = 220
 
     private var rawDetail: MediaDetail? {
         if case .loaded(let d) = model.phase { return d }
@@ -68,34 +84,36 @@ struct MediaDetailView: View {
     var body: some View {
         ZStack(alignment: .top) {
             AppHeaderTheme.backgroundView()
-            backdrop
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Color.clear.frame(height: 190).background(ScrollOffsetReader())
-                    titleBlock
-                    // Until the dock is available (it needs the episode list), the heart is still reachable.
-                    if detail == nil { favoritePill }
-                    switch model.phase {
-                    case .loading: ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 30)
-                    case .failed(let message): failure(message)
-                    case .loaded: if let d = detail { loaded(d).transition(.opacity) }
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).background(ScrollOffsetReader())
+                    hero
+                    VStack(alignment: .leading, spacing: 22) {
+                        switch model.phase {
+                        case .loading: ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 30)
+                        case .failed(let message): failure(message)
+                        case .loaded: if let d = detail { loaded(d).transition(.opacity) }
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 40 + bottomInset)   // last episode must scroll clear of the tab bar
+                    .animation(.easeOut(duration: 0.3), value: rawDetail != nil)   // content fades in when the detail arrives
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 40 + bottomInset)   // last episode must scroll clear of the tab bar
-                .animation(.easeOut(duration: 0.3), value: rawDetail != nil)   // content fades in when the detail arrives
             }
+            .ignoresSafeArea(.container, edges: .top)   // the hero starts at the very top of the screen
             .scrollIndicators(.hidden)
             .coordinateSpace(.named("detailScroll"))
             .onPreferenceChange(ScrollOffsetKey.self) { scrollTracker.update($0) }
+            statusScrim
             titleBar
-            backButton
             markBar
         }
         .animation(.easeInOut(duration: 0.2), value: selectedIDs.isEmpty)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .swipeBack()
+        .onDisappear { pendingPlay?.cancel(); pendingEpisodeID = nil }
         .sheet(isPresented: $showCustomizer) {
             if let d = detail {
                 CustomizerSheet(item: item, detail: d, onLayoutChanged: { afterLayoutChange() })
@@ -125,44 +143,83 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: Pieces
+    // MARK: Chrome (status scrim, title bar). No back button: swipe from the left edge to go back.
 
-    private var backdrop: some View {
-        ParallaxBackdrop(tracker: scrollTracker,
-                         url: hub.backdrops.url(for: item.id) ?? detail?.background ?? detail?.poster ?? item.poster,
-                         title: item.name)
+    /// Keeps the clock and battery readable over the backdrop and over content scrolling underneath.
+    private var statusScrim: some View {
+        LinearGradient(colors: [Color.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom)
+            .frame(height: 96)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
     }
 
     private var titleBar: some View {
-        ScrolledTitleBar(tracker: scrollTracker, title: detail?.name ?? item.name)
+        ScrolledTitleBar(tracker: scrollTracker, title: detail?.name ?? item.name, revealAt: Self.titleBarRevealAt)
     }
 
-    private var backButton: some View {
-        HStack {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(BS.cardStroke, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            Spacer()
+    // MARK: Hero: backdrop behind, title + dock on the left, poster on the right
+
+    private var backdropURL: URL? {
+        hub.backdrops.url(for: item.id) ?? detail?.background ?? detail?.poster ?? item.poster
+    }
+
+    private var hero: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: Self.heroTopSpace)
+            headerRow
+                .padding(.horizontal, 16)
+                .padding(.bottom, 22)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(alignment: .top) {
+            HeroBackdrop(url: backdropURL, title: item.name)
+                .frame(height: Self.backdropHeight)
+        }
+    }
+
+    /// Row 1: title block (bottom-aligned, so it sits right above the dock) next to the poster.
+    /// Row 2: the dock at full width.
+    private var headerRow: some View {
+        VStack(alignment: .leading, spacing: Self.dockGap) {
+            HStack(alignment: .bottom, spacing: 16) {
+                titleBlock
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 2)
+                posterView
+            }
+            // Until the dock is available (it needs the episode list), the heart is still reachable.
+            if let d = detail { actionDock(d) } else { favoritePill }
+        }
+    }
+
+    private var posterURL: URL? {
+        hub.posters.url(for: item.id) ?? detail?.poster ?? item.poster
+    }
+
+    private var posterView: some View {
+        PosterImage(url: posterURL, title: item.name)
+            .frame(width: Self.posterWidth, height: Self.posterWidth * 1.5)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .shadow(color: .black.opacity(0.6), radius: 18, y: 10)
+            .accessibilityHidden(true)
     }
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(detail?.name ?? item.name)
-                .font(.system(size: 32, weight: .heavy, design: .rounded))
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
-            let bits = [item.type.capitalized, detail?.releaseInfo] + (detail?.genres.prefix(3).map { Optional($0) } ?? [])
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+            let bits = [item.type.capitalized, detail?.releaseInfo] + (detail?.genres.prefix(2).map { Optional($0) } ?? [])
             Text(bits.compactMap { $0 }.joined(separator: " · "))
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundColor(BS.secondary)
+                .lineLimit(2)
         }
     }
 
@@ -183,6 +240,7 @@ struct MediaDetailView: View {
 
     private var favoritePill: some View {
         FavoritePill(isOn: hub.favorites.contains(item.id), action: toggleFavorite)
+            .frame(height: 42)
     }
 
     private func failure(_ message: String) -> some View {
@@ -197,19 +255,12 @@ struct MediaDetailView: View {
 
     @ViewBuilder
     private func loaded(_ d: MediaDetail) -> some View {
-        let _ = hub.progressVersion   // refresh Resume after the player closes
         if d.itemID != item.itemID {   // the add-on answered for a different id than we asked for
             Text("The add-on returned “\(d.itemID)” for the requested “\(item.itemID)”.")
                 .font(.system(size: 12))
                 .foregroundColor(.orange)
         }
-        actionDock(d)
-        if !d.overview.isEmpty {
-            Text(d.overview)
-                .font(.system(size: 15))
-                .foregroundColor(BS.secondary)
-                .lineSpacing(3)
-        }
+        if !d.overview.isEmpty { overview(d.overview) }
         // Trailers: above Episodes for series, above More Like This for movies. Hidden when there are none.
         if !trailerHits.isEmpty { TrailerRail(hits: trailerHits, title: d.name) }
         if d.episodes.count > 1 { episodes(d) }
@@ -219,9 +270,37 @@ struct MediaDetailView: View {
             .padding(.top, 4)
     }
 
+    /// Four lines, then a More / Less toggle (only when the text is long enough to need it).
+    private func overview(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text)
+                .font(.system(size: 15))
+                .foregroundColor(BS.secondary)
+                .lineSpacing(4)
+                .lineLimit(overviewExpanded ? nil : 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if text.count > 200 {
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeInOut(duration: 0.25)) { overviewExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(overviewExpanded ? "Less" : "More")
+                        Image(systemName: "chevron.down")
+                            .rotationEffect(.degrees(overviewExpanded ? 180 : 0))
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(BS.link)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     // MARK: Action dock
 
     private func actionDock(_ d: MediaDetail) -> some View {
+        let _ = hub.progressVersion   // refresh Resume after the player closes
         let target = hub.target(for: d)
         let ep = target.episode
         let entry = hub.engine.progress.entry(for: pk(ep.id, d))
@@ -231,19 +310,21 @@ struct MediaDetailView: View {
         if target.resuming, let e = entry, e.duration > 0 { ratio = min(e.position / e.duration, 1) }
 
         let headline = single
-            ? (target.resuming ? "Pick up where you left off" : "Watch now")
+            ? (target.resuming ? "Continue" : "Watch now")
             : "S\(ep.season) · E\(ep.number)"
 
-        var bits: [String] = []
-        if !single { bits.append(ep.title) }
+        // Kept as two separate strings: the episode title can be Arabic, the time left is Latin, and mixing
+        // them in one line scrambles the order.
+        var timeLeft: String?
         if target.resuming, let e = entry, e.duration > e.position {
-            bits.append("\(max(Int((e.duration - e.position) / 60), 1)) min left")
+            timeLeft = "\(max(Int((e.duration - e.position) / 60), 1)) min left"
         }
 
         return DetailActionDock(
             resuming: target.resuming,
             headline: headline,
-            subline: bits.isEmpty ? nil : bits.joined(separator: " · "),
+            subline: single ? nil : ep.title,
+            timeLeft: timeLeft,
             ratio: ratio,
             isFavorite: hub.favorites.contains(item.id),
             onPlay: { hub.play(ep, in: d) },
@@ -258,6 +339,8 @@ struct MediaDetailView: View {
             onIMDb: imdbShowID(d).map { id in { openIMDb(id) } }
         )
     }
+
+    // MARK: Episodes
 
     private func episodes(_ d: MediaDetail) -> some View {
         let seasons = Array(Set(d.episodes.map(\.season))).sorted { ($0 == 0 ? Int.max : $0) < ($1 == 0 ? Int.max : $1) }
@@ -284,18 +367,18 @@ struct MediaDetailView: View {
                     }
                 }
             }
-            seasonSummary(watched: watchedCount, total: real.count)
-            BSCard {
+            SeasonSummaryBar(watched: watchedCount, total: real.count)
+            episodeCard {
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, ep in
-                    if index > 0 { BSDivider() }
-                    EpisodeRow(episode: ep, selectionMode: selecting, isSelected: selectedIDs.contains(ep.id), showTitle: d.name,
+                    if index > 0 { EpisodeDivider() }
+                    EpisodeRow(episode: ep, selectionMode: selecting, isSelected: selectedIDs.contains(ep.id), isPending: pendingEpisodeID == ep.id, showTitle: d.name,
                                fallbackImage: hub.backdrops.url(for: item.id) ?? d.background ?? d.poster ?? item.poster,
                                badge: ep.id == target.episode.id && !store.isWatched(pk(ep.id, d)) ? (target.resuming ? "RESUME" : "UP NEXT") : nil,
                                addonID: d.addonID) {
                         if swipeActive { return }   // the finger was swiping, not tapping
                         if selecting { toggleSelection(ep.id) }
                         else if !ep.canTryPlay { showNoSource = true }
-                        else { hub.play(ep, in: d) }
+                        else { schedulePlay(ep, in: d) }
                     }
                     .modifier(EpisodeSwipe(
                         enabled: !selecting && !ep.isFiller,
@@ -331,6 +414,14 @@ struct MediaDetailView: View {
         }
     }
 
+    /// No card: the rows sit straight on the page. Pulled 12pt past the page margin (the rows pad themselves by
+    /// 12), so the episode numbers line up with the "Episodes" heading and the current-row highlight has room.
+    private func episodeCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .padding(.horizontal, -EpisodeRow.rowPadding)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
     // MARK: Trailers
 
     private func loadTrailers() async {
@@ -361,68 +452,87 @@ struct MediaDetailView: View {
         if let url = URL(string: "https://www.imdb.com/title/\(imdb)/") { openURL(url) }
     }
 
+    // MARK: Delayed play
+
+    /// Starts the episode after a short pause. The start is dropped if a swipe begins, the list scrolls,
+    /// or the page closes in that window. A second tap on the same row while waiting is ignored (no double start).
+    private func schedulePlay(_ ep: Episode, in d: MediaDetail) {
+        guard pendingEpisodeID != ep.id else { return }
+        pendingPlay?.cancel()
+        pendingEpisodeID = ep.id
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let startOffset = scrollTracker.offset
+        pendingPlay = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Self.playDelayMS))
+            let stillValid = !Task.isCancelled && !swipeActive && abs(scrollTracker.offset - startOffset) < 6
+            pendingEpisodeID = nil
+            if stillValid { hub.play(ep, in: d) }
+        }
+    }
+
     // MARK: Select & mark watched
 
-    /// "5 of 12 watched" with a thin progress line, for the season on screen.
+    /// "9 of 26 watched" and "17 left" on one line, with a thin accent progress line under it.
     @ViewBuilder private func seasonSummary(watched: Int, total: Int) -> some View {
         if total > 0 {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(watched == total ? "All \(total) watched" : "\(watched) of \(total) watched · \(total - watched) left")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(BS.tertiary)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(watched == total ? "All \(total) watched" : "\(watched) of \(total) watched")
+                    Spacer()
+                    if watched != total { Text("\(total - watched) left") }
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(BS.tertiary)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.08))
-                        Capsule().fill(watched == total ? Color.green : BS.link)
+                        Capsule().fill(BS.link)
                             .frame(width: geo.size.width * CGFloat(watched) / CGFloat(max(total, 1)))
                     }
                 }
                 .frame(height: 3)
             }
-            .padding(.horizontal, 4)
         }
     }
 
     private func selectionHeader(_ list: [Episode], in d: MediaDetail) -> some View {
         let allSelected = !list.isEmpty && list.allSatisfy { selectedIDs.contains($0.id) }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 14) {
-                Text(selecting ? (selectedIDs.isEmpty ? "Select episodes" : "\(selectedIDs.count) selected") : "Episodes")
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
-                Spacer()
-                if selecting {
-                    Button(allSelected ? "None" : "All") {
-                        if allSelected { list.forEach { selectedIDs.remove($0.id) } }
-                        else { list.forEach { selectedIDs.insert($0.id) } }
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(BS.link)
-                }
-                if !selecting {
-                    let real = list.filter { !$0.isFiller }.map(\.id)
-                    Menu {
-                        Button { setWatched(real, true, in: d) } label: {
-                            Label("Mark Season as Watched", systemImage: "checkmark.circle")
-                        }
-                        Button { setWatched(real, false, in: d) } label: {
-                            Label("Mark Season as Unwatched", systemImage: "eye.slash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(BS.link)
-                    }
-                    .disabled(real.isEmpty)
-                }
-                Button(selecting ? "Done" : "Select") {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation { selecting.toggle() }
-                    if !selecting { selectedIDs = [] }
+        return HStack(spacing: 14) {
+            Text(selecting ? (selectedIDs.isEmpty ? "Select episodes" : "\(selectedIDs.count) selected") : "Episodes")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+            Spacer()
+            if selecting {
+                Button(allSelected ? "None" : "All") {
+                    if allSelected { list.forEach { selectedIDs.remove($0.id) } }
+                    else { list.forEach { selectedIDs.insert($0.id) } }
                 }
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(BS.link)
             }
+            if !selecting {
+                let real = list.filter { !$0.isFiller }.map(\.id)
+                Menu {
+                    Button { setWatched(real, true, in: d) } label: {
+                        Label("Mark Season as Watched", systemImage: "checkmark.circle")
+                    }
+                    Button { setWatched(real, false, in: d) } label: {
+                        Label("Mark Season as Unwatched", systemImage: "eye.slash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(BS.link)
+                }
+                .disabled(real.isEmpty)
+            }
+            Button(selecting ? "Done" : "Select") {
+                UISelectionFeedbackGenerator().selectionChanged()
+                withAnimation { selecting.toggle() }
+                if !selecting { selectedIDs = [] }
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(BS.link)
         }
     }
 
@@ -492,10 +602,10 @@ struct MediaDetailView: View {
 }
 
 
-// MARK: - Title page scroll polish
+// MARK: - Title page scroll helpers
 
-/// Scroll position of the title page, shared with the backdrop and the title bar only. Views that don't read
-/// `offset` (the episode list) are not re-rendered while scrolling.
+/// Scroll position of the title page, read only by the title bar. Views that don't read `offset`
+/// (the episode list) are not re-rendered while scrolling.
 @Observable
 final class ScrollTracker: @unchecked Sendable {
     /// 0 at rest, positive when scrolled up, negative when pulled down.
@@ -523,39 +633,41 @@ private struct ScrollOffsetReader: View {
     }
 }
 
-/// Backdrop that drifts slower than the content (parallax), fades as you scroll, and stretches when you pull down.
-private struct ParallaxBackdrop: View {
-    let tracker: ScrollTracker
+/// The backdrop picture, fading into the page colour at the bottom. It lives inside the scrolled content,
+/// so it scrolls away with the hero instead of staying behind the episode list.
+private struct HeroBackdrop: View {
     let url: URL?
     let title: String
 
     var body: some View {
-        let y = tracker.offset
-        let pull = min(max(-y, 0), 240)
-        let scrolled = max(y, 0)
         PosterImage(url: url, title: title)
-            .frame(height: 360 + pull)
-            .opacity(0.85 - min(scrolled / 360, 1) * 0.5)
-            .overlay(LinearGradient(colors: [.clear, AppHeaderTheme.backgroundGradient[1]],
-                                    startPoint: .center, endPoint: .bottom))
-            .offset(y: -scrolled * 0.35)
-            .ignoresSafeArea(edges: .top)
+            .overlay(
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: AppHeaderTheme.backgroundGradient[1].opacity(0.6), location: 0.6),
+                    .init(color: AppHeaderTheme.backgroundGradient[1], location: 1.0)
+                ], startPoint: .top, endPoint: .bottom)
+            )
+            .clipped()
+            .allowsHitTesting(false)
     }
 }
 
-/// Blurred bar with the title that fades in once the header has scrolled away.
+/// Blurred bar with the title that fades in once the hero's title has scrolled away.
 private struct ScrolledTitleBar: View {
     let tracker: ScrollTracker
     let title: String
+    /// Scroll offset at which the bar starts to fade in.
+    let revealAt: CGFloat
 
     var body: some View {
-        let o = min(max((tracker.offset - 150) / 70, 0), 1)
+        let o = min(max((tracker.offset - revealAt) / 60, 0), 1)
         VStack(spacing: 0) {
             Text(title)
                 .font(.system(size: 16, weight: .bold, design: .rounded))
                 .foregroundColor(.white)
                 .lineLimit(1)
-                .padding(.horizontal, 64)   // clear of the back button
+                .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity)
                 .frame(height: 52)
                 .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
