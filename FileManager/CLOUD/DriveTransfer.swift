@@ -25,7 +25,7 @@ final class DriveTransfer: ObservableObject, Identifiable {
     @Published private(set) var done: Int64 = 0
     @Published private(set) var cancelling = false
     var task: Task<Void, Never>?
-    /// Card outline / glow colour (cloud blue for Drive, the accent for local work).
+    /// Card icon / accent colour (cloud blue for Drive, the accent for local work).
     var tint: Color = LibraryCloudTheme.tint
 
     init(verb: String = "Uploading", count: Int) {
@@ -191,6 +191,13 @@ struct DriveTransferCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(t.tint.opacity(0.16))
+                    Image(systemName: t.verb == "Downloading" ? "arrow.down.to.line" : "arrow.up.to.line")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(t.tint)
+                }
+                .frame(width: 38, height: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(heading)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
@@ -239,8 +246,7 @@ struct DriveTransferCard: View {
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(LibraryTheme.bar))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .stroke(t.tint.opacity(0.5), lineWidth: 1))
-        .shadow(color: t.tint.opacity(0.25), radius: 14)
+            .stroke(LibraryTheme.stroke, lineWidth: 1))
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }

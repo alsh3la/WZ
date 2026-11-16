@@ -253,7 +253,7 @@ struct AddonsManagerView: View {
                 logo(item, isPlugin: isPlugin)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Circle().fill(item.isLoaded ? Color.green : Color.orange).frame(width: 7, height: 7)
+                        Circle().fill(statusColor(item)).frame(width: 7, height: 7)
                         Text(item.name)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white)
@@ -332,6 +332,21 @@ struct AddonsManagerView: View {
                     copyLink(item, stremio: false)
                 }
 
+                if !isPlugin, let idx = model.addons.firstIndex(where: { $0.manifestURL == item.manifestURL }) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await model.move(item, by: -1) }
+                    } label: { actionLabel("", symbol: "arrow.up") }
+                        .buttonStyle(.plain).disabled(idx == 0).opacity(idx == 0 ? 0.35 : 1)
+                        .accessibilityLabel("Move up")
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await model.move(item, by: 1) }
+                    } label: { actionLabel("", symbol: "arrow.down") }
+                        .buttonStyle(.plain).disabled(idx == model.addons.count - 1).opacity(idx == model.addons.count - 1 ? 0.35 : 1)
+                        .accessibilityLabel("Move down")
+                }
+
                 Spacer(minLength: 0)
 
                 if let note {
@@ -377,6 +392,15 @@ struct AddonsManagerView: View {
         Task {
             try? await Task.sleep(for: .seconds(1.6))
             if copied == url { withAnimation { copied = nil } }
+        }
+    }
+
+    private func statusColor(_ item: AddonInfo) -> Color {
+        guard item.isLoaded else { return .red }
+        switch item.status {
+        case .unreachable: return .red
+        case .slow: return .yellow
+        case .ok, .unknown: return .green
         }
     }
 

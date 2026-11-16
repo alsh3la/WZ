@@ -41,9 +41,12 @@ struct DiscoverView: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            .refreshable {   // pull down: re-check add-on manifests, then reload every rail
-                _ = await hub.client.refreshAddons()
-                await discover.load(force: true)
+            .refreshable {   // pull down: reload rails now; manifests re-check in the background
+                let client = hub.client
+                Task { @MainActor in
+                    if !(await client.refreshAddons()).isEmpty { hub.catalogVersion += 1 }
+                }
+                await discover.refresh()   // returns when the first rail has content, not when the slowest add-on answers
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -78,19 +81,14 @@ struct DiscoverView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add-ons")
 
-                // Trakt: sync, watchlist, history and scrobbling. Tinted once an account is connected.
-                Button { showTrakt = true } label: {
-                    headerIcon("arrow.triangle.2.circlepath", tinted: TraktAuthManager.shared.isConnected)
+                // Trakt and API keys share one menu. Tinted once a Trakt account is connected.
+                Menu {
+                    Button { showTrakt = true } label: { Label("Trakt", systemImage: "arrow.triangle.2.circlepath") }
+                    Button { showAPIs = true } label: { Label("API Keys", systemImage: "key.fill") }
+                } label: {
+                    headerIcon("gearshape.fill", tinted: TraktAuthManager.shared.isConnected)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Trakt")
-
-                // Same sheet PosterView.swift uses for its API key setup (OMDB, TMDB, TVMaze).
-                Button { showAPIs = true } label: {
-                    headerIcon("key.fill", tinted: false)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("API Keys")
+                .accessibilityLabel("Settings")
             }
         }
         .padding(.horizontal, 16)
@@ -137,8 +135,31 @@ struct DiscoverView: View {
         } else if discover.rows.isEmpty {
             ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 60)
         } else {
-            ForEach(discover.rows) { CatalogRail(row: $0) }
+            if !discover.unreachable.isEmpty { offlineBanner }
+            ForEach(discover.rows) { row in
+                CatalogRail(row: row) { Task { await discover.retry(row.id) } }
+            }
         }
+    }
+
+    private var offlineBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi.exclamationmark").foregroundColor(.orange)
+            Text(discover.unreachable.count == 1
+                 ? "\(discover.unreachable[0]) didn't respond"
+                 : "\(discover.unreachable.count) add-ons didn't respond")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer()
+            Button("Retry") { Task { await discover.refresh() } }
+                .font(.system(size: 13, weight: .semibold))
+            Button("Manage") { showAddons = true }
+                .font(.system(size: 13, weight: .semibold))
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BS.cardFill))
+        .padding(.horizontal, 16)
     }
 
     private var emptyState: some View {

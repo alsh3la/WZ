@@ -9,6 +9,7 @@
 import SwiftUI
 import UserNotifications
 import EventKit
+import WidgetKit
 
 // MARK: - Model
 
@@ -29,6 +30,9 @@ struct CountdownEvent: Identifiable, Codable {
     static let legacyAccent = "#7B6FFF"
 
     var accentColor: Color { cdAccentColor(accentHex) }
+
+    /// Typed view of `emoji` (which now stores CountdownIcon's raw string — plain emoji still valid).
+    var icon: CountdownIcon { CountdownIcon(raw: emoji) }
 
     var isPast: Bool { targetDate < Date() }
 
@@ -84,7 +88,7 @@ enum NotificationManager {
         guard event.targetDate > Date() else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = "\(event.emoji)  \(event.title)"
+        content.title = "\(event.icon.glyph)  \(event.title)"
         content.body  = "Your countdown has reached zero!"
         content.sound = .default
 
@@ -478,10 +482,15 @@ struct CountdownView: View {
 
     // MARK: Persistence
     private static let storageKey = "CountdownEvents"
+    /// Must match the App Group enabled on BOTH the app and the widget target (and `appGroup` in CountdownWidget.swift).
+    static let appGroup = "group.RS.Grim"
+    private static var shared: UserDefaults { UserDefaults(suiteName: appGroup) ?? .standard }
 
     static func saveEvents(_ events: [CountdownEvent]) {
         if let data = try? JSONEncoder().encode(events) {
             UserDefaults.standard.set(data, forKey: storageKey)
+            shared.set(data, forKey: storageKey)            // the widget reads this copy
+            WidgetCenter.shared.reloadAllTimelines()
         }
     }
 
@@ -489,6 +498,12 @@ struct CountdownView: View {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
               let events = try? JSONDecoder().decode([CountdownEvent].self, from: data)
         else { return [] }
+
+        // First launch after adding the widget: copy existing events into the shared container once.
+        if shared.data(forKey: storageKey) == nil {
+            shared.set(data, forKey: storageKey)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
 
         // Migrate old events that were saved with the legacy violet default
         // so they follow the theme accent like new events do.
@@ -644,8 +659,7 @@ private struct EventCard: View {
                             )
                             .frame(width: 38, height: 38)
 
-                        Text(event.emoji)
-                            .font(.system(size: 18))
+                        CountdownIconView(raw: event.emoji, accent: accent, size: 18)
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -878,7 +892,6 @@ private struct AddEventSheet: View {
         ("#3B82F6", "Cobalt"),
     ]
 
-    private let emojiOptions = ["🎉","🎂","✈️","🏆","🎓","💍","🎄","🏖️","🚀","🎸","🎯","🔥"]
 
     var body: some View {
         NavigationView {
@@ -928,39 +941,9 @@ private struct AddEventSheet: View {
                         }
 
                         FormSection(title: "ICON") {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 10) {
-                                    ForEach(emojiOptions, id: \.self) { e in
-                                        Button {
-                                            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
-                                                emoji = e
-                                            }
-                                        } label: {
-                                            Text(e)
-                                                .font(.system(size: 22))
-                                                .frame(width: 44, height: 44)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 10)
-                                                        .fill(emoji == e
-                                                              ? cdAccentColor(accentHex).opacity(0.18)
-                                                              : Color.cdBgElevated)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 10)
-                                                                .strokeBorder(
-                                                                    emoji == e
-                                                                    ? cdAccentColor(accentHex).opacity(0.5)
-                                                                    : Color.cdBorder,
-                                                                    lineWidth: 1
-                                                                )
-                                                        )
-                                                )
-                                                .scaleEffect(emoji == e ? 1.08 : 1.0)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 13)
-                            }
+                            CountdownIconPicker(raw: $emoji, title: title,
+                                                accent: cdAccentColor(accentHex),
+                                                autoPick: true)
                         }
 
                         FormSection(title: "DATE & TIME") {
@@ -1275,7 +1258,6 @@ private struct CustomizeImportedEventSheet: View {
         ("#3B82F6", "Cobalt"),
     ]
 
-    private let emojiOptions = ["📅","🎉","🎂","✈️","🏆","🎓","💍","🎄","🏖️","🚀","🎸","🎯","🔥"]
 
     var body: some View {
         NavigationView {
@@ -1355,39 +1337,9 @@ private struct CustomizeImportedEventSheet: View {
                         }
 
                         FormSection(title: "ICON") {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 10) {
-                                    ForEach(emojiOptions, id: \.self) { e in
-                                        Button {
-                                            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
-                                                emoji = e
-                                            }
-                                        } label: {
-                                            Text(e)
-                                                .font(.system(size: 22))
-                                                .frame(width: 44, height: 44)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 10)
-                                                        .fill(emoji == e
-                                                              ? cdAccentColor(accentHex).opacity(0.18)
-                                                              : Color.cdBgElevated)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 10)
-                                                                .strokeBorder(
-                                                                    emoji == e
-                                                                    ? cdAccentColor(accentHex).opacity(0.5)
-                                                                    : Color.cdBorder,
-                                                                    lineWidth: 1
-                                                                )
-                                                        )
-                                                )
-                                                .scaleEffect(emoji == e ? 1.08 : 1.0)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 13)
-                            }
+                            CountdownIconPicker(raw: $emoji, title: title,
+                                                accent: cdAccentColor(accentHex),
+                                                autoPick: true)
                         }
 
                         FormSection(title: "DATE & TIME") {
@@ -1509,7 +1461,6 @@ private struct EditEventSheet: View {
         ("#3B82F6", "Cobalt"),
     ]
 
-    private let emojiOptions = ["🎉","🎂","✈️","🏆","🎓","💍","🎄","🏖️","🚀","🎸","🎯","🔥"]
 
     var body: some View {
         NavigationView {
@@ -1559,39 +1510,9 @@ private struct EditEventSheet: View {
                         }
 
                         FormSection(title: "ICON") {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 10) {
-                                    ForEach(emojiOptions, id: \.self) { e in
-                                        Button {
-                                            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
-                                                emoji = e
-                                            }
-                                        } label: {
-                                            Text(e)
-                                                .font(.system(size: 22))
-                                                .frame(width: 44, height: 44)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 10)
-                                                        .fill(emoji == e
-                                                              ? cdAccentColor(accentHex).opacity(0.18)
-                                                              : Color.cdBgElevated)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 10)
-                                                                .strokeBorder(
-                                                                    emoji == e
-                                                                    ? cdAccentColor(accentHex).opacity(0.5)
-                                                                    : Color.cdBorder,
-                                                                    lineWidth: 1
-                                                                )
-                                                        )
-                                                )
-                                                .scaleEffect(emoji == e ? 1.08 : 1.0)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 13)
-                            }
+                            CountdownIconPicker(raw: $emoji, title: title,
+                                                accent: cdAccentColor(accentHex),
+                                                autoPick: false)
                         }
 
                         FormSection(title: "CATEGORY") {

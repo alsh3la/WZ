@@ -22,7 +22,7 @@ import SwiftUI
 /// being moved (and therefore their descendants) are hidden so a folder can't
 /// be moved into itself.
 struct LibraryMovePicker: View {
-    enum Mode { case move, copy }
+    enum Mode { case move, copy, extract }
 
     let items: [URL]
     let mode: Mode
@@ -52,7 +52,7 @@ struct LibraryMovePicker: View {
 
     /// Disabled when every item already lives in the folder being viewed.
     private var canMoveHere: Bool {
-        mode == .copy || items.contains { !Self.same($0.deletingLastPathComponent(), current) }
+        mode != .move || items.contains { !Self.same($0.deletingLastPathComponent(), current) }
     }
 
     var body: some View {
@@ -108,7 +108,8 @@ struct LibraryMovePicker: View {
                     onMove(items, current)
                     dismiss()
                 } label: {
-                    Text("\(mode == .copy ? "Copy" : "Move") \(items.count == 1 ? "Item" : "\(items.count) Items") Here")
+                    Text(mode == .extract ? "Extract Here"
+                         : "\(mode == .copy ? "Copy" : "Move") \(items.count == 1 ? "Item" : "\(items.count) Items") Here")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)

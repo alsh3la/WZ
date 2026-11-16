@@ -9,6 +9,8 @@ public actor AddonClient {
     private let requestTimeout: TimeInterval
     private let streamTimeout: TimeInterval
     private var cachedManifest: AddonManifest?
+    /// True while `cachedManifest` came from disk and hasn't been revalidated against the network yet.
+    private var staleFromDisk = false
     private var failure: (at: Date, error: Error)?   // short back-off so a dead add-on can't stall every call
     private var catalogCache = TTLCache<[CatalogItem]>(ttl: 600)
     private var detailCache = TTLCache<MediaDetail>(ttl: 900)
@@ -23,17 +25,36 @@ public actor AddonClient {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
+        // Last good manifest from the previous run: available instantly (revalidated in the background on first use).
+        if let data = AddonDiskCache.read(manifestURL, "manifest.json"),
+           let m = try? JSONDecoder().decode(AddonManifest.self, from: data) {
+            self.cachedManifest = m
+            self.staleFromDisk = true
+        }
     }
 
     // MARK: Manifest
 
     public func manifest(refresh: Bool = false) async throws -> AddonManifest {
-        if !refresh, let cachedManifest { return cachedManifest }
+        if !refresh, let cachedManifest {
+            if staleFromDisk {   // stale-while-revalidate: answer now, refresh quietly (fails keep the disk copy)
+                staleFromDisk = false
+                Task { _ = try? await self.manifest(refresh: true) }
+            }
+            return cachedManifest
+        }
         if !refresh, let failure, Date().timeIntervalSince(failure.at) < 30 { throw failure.error }
+        return try await coalesced("manifest") { try await self.loadManifest() }
+    }
+
+    private func loadManifest() async throws -> AddonManifest {
         do {
-            let m: AddonManifest = try await fetch(manifestURL, timeout: requestTimeout, retries: 1)
+            let data = try await fetchData(manifestURL, timeout: requestTimeout, retries: 1)
+            let m = try JSONDecoder().decode(AddonManifest.self, from: data)
             cachedManifest = m
+            staleFromDisk = false
             failure = nil
+            AddonDiskCache.write(manifestURL, "manifest.json", data)
             return m
         } catch is CancellationError {
             throw CancellationError()
@@ -48,14 +69,80 @@ public actor AddonClient {
         }
     }
 
+    // MARK: In-flight sharing
+
+    private struct Flight<T: Sendable> { let task: Task<T, Error> }
+    private struct FlightEntry { let id: UUID; let flight: Any }
+    private var flights: [String: FlightEntry] = [:]
+
+    /// Identical concurrent requests (same key) share ONE network fetch instead of each hitting the network
+    /// (actor reentrancy lets them all start before the first one has cached anything).
+    /// A waiter that gets cancelled cancels the shared fetch, so it still stops promptly (deadlines, typing);
+    /// a waiter that was NOT cancelled but sees the shared fetch cancelled by someone else starts a fresh one, once.
+    private func coalesced<T: Sendable>(_ key: String, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        var retried = false
+        while true {
+            let flight: Flight<T>
+            if let entry = flights[key], let existing = entry.flight as? Flight<T> {
+                flight = existing
+            } else {
+                let id = UUID()
+                let task = Task<T, Error> {
+                    defer { self.endFlight(key, id) }
+                    return try await work()
+                }
+                flight = Flight(task: task)
+                flights[key] = FlightEntry(id: id, flight: flight)
+            }
+            do {
+                return try await withTaskCancellationHandler {
+                    try await flight.task.value
+                } onCancel: {
+                    flight.task.cancel()
+                }
+            } catch {
+                if !retried, !Task.isCancelled, Self.isCancellation(error) { retried = true; continue }
+                throw error
+            }
+        }
+    }
+
+    private func endFlight(_ key: String, _ id: UUID) {
+        if flights[key]?.id == id { flights[key] = nil }
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
     // MARK: Catalog
 
     /// `skip` is an item offset; `search`/`genre` only work on catalogs that declare them.
-    public func catalog(type: String, id: String, skip: Int = 0, search: String? = nil, genre: String? = nil) async throws -> [CatalogItem] {
+    /// `bypassCache` skips the 10-minute memory cache (pull-to-refresh); the fresh result still refills it.
+    public func catalog(type: String, id: String, skip: Int = 0, search: String? = nil, genre: String? = nil,
+                        bypassCache: Bool = false) async throws -> [CatalogItem] {
         let m = try await manifest()
         let path = Self.catalogPath(type: type, id: id, skip: skip, search: search, genre: genre)
-        if let hit = catalogCache.get(path) { return hit }
+        if !bypassCache, let hit = catalogCache.get(path) { return hit }
+        let firstPage = skip == 0 && (search?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && (genre ?? "").isEmpty
+        return try await coalesced("catalog/\(path)") {
+            try await self.loadCatalog(path: path, type: type, id: id, manifest: m, persist: firstPage)
+        }
+    }
 
+    /// The first page of this catalog as saved by the previous run (nil if none). Never fills the memory cache,
+    /// so it can't make a later fresh request look "already cached".
+    func cachedFirstPage(type: String, id: String) -> [CatalogItem]? {
+        let path = Self.catalogPath(type: type, id: id, skip: 0, search: nil, genre: nil)
+        guard let data = AddonDiskCache.read(manifestURL, Self.diskName(path)),
+              let list = try? JSONDecoder().decode([CachedItem].self, from: data) else { return nil }
+        let items = list.map(\.item)
+        return items.isEmpty ? nil : items
+    }
+
+    private static func diskName(_ path: String) -> String { "catalog-\(AddonDiskCache.fnv(path)).json" }
+
+    private func loadCatalog(path: String, type: String, id: String, manifest m: AddonManifest, persist: Bool) async throws -> [CatalogItem] {
         let dto: CatalogDTO = try await fetch(url(path), timeout: requestTimeout, retries: 1)
         let catalogName = m.catalogs?.first { $0.type == type && $0.id == id }?.name
         let items = (dto.metas ?? []).compactMap { m2 -> CatalogItem? in
@@ -65,16 +152,22 @@ public actor AddonClient {
                                catalogName: catalogName)
         }
         catalogCache.set(path, items)
+        if persist, !items.isEmpty, let data = try? JSONEncoder().encode(items.map(CachedItem.init)) {
+            AddonDiskCache.write(manifestURL, Self.diskName(path), data)
+        }
         return items
     }
 
     // MARK: Detail
 
     public func detail(type: String, id: String) async throws -> MediaDetail {
-        let m = try await manifest()
+        _ = try await manifest()
         let key = "\(type)/\(id)"
         if let hit = detailCache.get(key) { return hit }
+        return try await coalesced("detail/\(key)") { try await self.loadDetail(type: type, id: id, key: key) }
+    }
 
+    private func loadDetail(type: String, id: String, key: String) async throws -> MediaDetail {
         let dto: MetaDTO = try await fetch(url("meta/\(Self.seg(type))/\(Self.seg(id)).json"), timeout: requestTimeout, retries: 1)
         guard let meta = dto.meta else { throw AddonError.notFound }
         let mediaType = meta.type ?? type
@@ -139,7 +232,10 @@ public actor AddonClient {
         let m = try await manifest()
         let key = "\(type)/\(id)"
         if let hit = streamCache.get(key) { return hit }
+        return try await coalesced("stream/\(key)") { try await self.loadStreams(type: type, id: id, key: key, manifest: m) }
+    }
 
+    private func loadStreams(type: String, id: String, key: String, manifest m: AddonManifest) async throws -> StreamFetch {
         let dto: StreamsDTO = try await fetch(url("stream/\(Self.seg(type))/\(Self.seg(id)).json"), timeout: streamTimeout, retries: 0)
         var sources: [StreamSource] = []
         var unsupported = 0, external = 0
@@ -166,7 +262,10 @@ public actor AddonClient {
         _ = try await manifest()
         let key = "\(type)/\(id)"
         if let hit = subtitleCache.get(key) { return hit }
+        return try await coalesced("subs/\(key)") { try await self.loadSubtitles(type: type, id: id, key: key) }
+    }
 
+    private func loadSubtitles(type: String, id: String, key: String) async throws -> [Subtitle] {
         let dto: SubtitlesDTO = try await fetch(url("subtitles/\(Self.seg(type))/\(Self.seg(id)).json"), timeout: requestTimeout, retries: 0)
         var seen = Set<String>()
         let list = (dto.subtitles ?? []).compactMap(\.value).compactMap { s -> Subtitle? in
@@ -210,6 +309,35 @@ public actor AddonClient {
     // MARK: Transport
 
     private func fetch<T: Decodable>(_ url: URL, timeout: TimeInterval, retries: Int) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await fetchData(url, timeout: timeout, retries: retries))
+    }
+
+    private var lastLatency: TimeInterval?
+    private var lastFetchFailed = false
+
+    /// Based on the most recent request: failed -> unreachable, over 2.5s -> slow, else ok.
+    public func status() -> AddonStatus {
+        if lastFetchFailed { return .unreachable }
+        guard let l = lastLatency else { return cachedManifest == nil ? .unknown : .ok }
+        return l > 2.5 ? .slow : .ok
+    }
+
+    private func fetchData(_ url: URL, timeout: TimeInterval, retries: Int) async throws -> Data {
+        let t0 = Date()
+        do {
+            let data = try await fetchDataRaw(url, timeout: timeout, retries: retries)
+            lastLatency = Date().timeIntervalSince(t0)
+            lastFetchFailed = false
+            return data
+        } catch {
+            // Only transport failures and 5xx count against the add-on (a 404 for one title doesn't).
+            if let e = error as? URLError, e.code != .cancelled { lastFetchFailed = true }
+            else if case AddonError.http(let code) = error, code >= 500 { lastFetchFailed = true }
+            throw error
+        }
+    }
+
+    private func fetchDataRaw(_ url: URL, timeout: TimeInterval, retries: Int) async throws -> Data {
         var attempt = 0
         while true {
             do {
@@ -219,7 +347,7 @@ public actor AddonClient {
                 if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     throw AddonError.http(http.statusCode)
                 }
-                return try JSONDecoder().decode(T.self, from: data)
+                return data
             } catch let error as URLError where attempt < retries
                 && [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
                 attempt += 1
@@ -386,4 +514,67 @@ struct TTLCache<Value> {
 
     mutating func set(_ key: String, _ value: Value) { store[key] = (Date(), value) }
     mutating func remove(_ key: String) { store[key] = nil }
+}
+
+// MARK: - Disk cache (last good manifests and first catalog pages)
+
+/// Lives in Caches/ (the system may purge it, which only costs one slow launch). Files are keyed by a stable hash
+/// of the manifest URL; removing an add-on deletes its folder.
+enum AddonDiskCache {
+    private static let root: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("AddonCache.v1", isDirectory: true)
+    }()
+
+    private static func dir(_ manifestURL: URL) -> URL {
+        root.appendingPathComponent(fnv(manifestURL.absoluteString), isDirectory: true)
+    }
+
+    /// FNV-1a 64-bit. `String.hashValue` is randomised per launch, so it can't name files.
+    static func fnv(_ s: String) -> String {
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in s.utf8 { h ^= UInt64(b); h = h &* 0x100000001b3 }
+        return String(h, radix: 16)
+    }
+
+    static func read(_ manifestURL: URL, _ name: String) -> Data? {
+        try? Data(contentsOf: dir(manifestURL).appendingPathComponent(name))
+    }
+
+    /// Written off the caller's thread; a failed write just means no cache next launch.
+    static func write(_ manifestURL: URL, _ name: String, _ data: Data) {
+        let d = dir(manifestURL)
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            try? data.write(to: d.appendingPathComponent(name), options: .atomic)
+        }
+    }
+
+    static func remove(_ manifestURL: URL) {
+        let d = dir(manifestURL)
+        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: d) }
+    }
+}
+
+/// On-disk form of `CatalogItem` (which isn't Codable).
+fileprivate struct CachedItem: Codable {
+    var itemID: String
+    var type: String
+    var name: String
+    var poster: String?
+    var addonID: String
+    var addonName: String
+    var catalogName: String?
+}
+
+fileprivate extension CachedItem {
+    init(_ i: CatalogItem) {
+        self.init(itemID: i.itemID, type: i.type, name: i.name, poster: i.poster?.absoluteString,
+                  addonID: i.addonID, addonName: i.addonName, catalogName: i.catalogName)
+    }
+
+    var item: CatalogItem {
+        CatalogItem(itemID: itemID, type: type, name: name, poster: .lenient(poster),
+                    addonID: addonID, addonName: addonName, catalogName: catalogName)
+    }
 }

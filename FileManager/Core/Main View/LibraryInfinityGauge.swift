@@ -1,9 +1,12 @@
 //
 //  LibraryInfinityGauge.swift
-//  ∞ storage gauge + source switch at the top of the Library root.
+//  Grim
+//
+//  ∞ Infinity badge (Orbit redesign).
 //  Left loop = this device (arc = Library footprint), right loop = Google Drive (arc = Drive usage).
-//  Tapping a side switches the Library between Device and Cloud; a comet runs through the
-//  crossing from one loop to the other while the loops swap emphasis.
+//  Layout: Local column · ∞ · Cloud column. Each column mirrors its loop and is the switch itself.
+//  Tapping a loop or a segment switches source; a comet runs through the crossing to the other loop.
+//  Public API is unchanged (same init as before), so LibraryView's call site keeps working.
 //
 
 import SwiftUI
@@ -67,7 +70,7 @@ struct LibraryInfinityGauge: View {
 
     private var target: CGFloat { CGFloat(max(0.1, min(usedFraction, 1))) }
     private var cloudTarget: CGFloat { cloudFraction.map { CGFloat(max(0.06, min($0, 1))) } ?? 0 }
-    private let line: CGFloat = 8
+    private let line: CGFloat = 7
 
     /// Amber under 10% free, red under 5%. nil = plenty of space.
     private var warn: Color? {
@@ -76,28 +79,17 @@ struct LibraryInfinityGauge: View {
     }
     private var deviceAccent: Color { warn ?? LibraryTheme.accent }
     private var deviceSoft: Color { warn ?? LibraryTheme.accentSoft }
+    private var cloud: Bool { source == .cloud }
+    private var activeTint: Color { cloud ? LibraryCloudTheme.tint : deviceAccent }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button { onSelect(.device) } label: {
-                sourceLabel(symbol: warn != nil ? "exclamationmark.triangle.fill" : "internaldrive.fill",
-                            title: "Device", detail: warn != nil ? "\(freeText) free" : "\(usedText) used",
-                            tint: deviceSoft, on: source == .device)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(source == .device ? .isSelected : [])
-
-            loops
-
-            Button { onSelect(.cloud) } label: {
-                sourceLabel(symbol: "icloud.fill", title: "Cloud", detail: cloudDetail,
-                            tint: LibraryCloudTheme.tint, on: source == .cloud)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(source == .cloud ? .isSelected : [])
+        HStack(alignment: .center, spacing: 10) {
+            column(.device)
+            badge.frame(width: 104)
+            column(.cloud)
         }
-        .padding(.horizontal, 12).padding(.vertical, 12)
-        .libraryCard(corner: 28)
+        .padding(.vertical, 6)
+        .animation(.smooth(duration: 0.5), value: source)
         .sensoryFeedback(.impact(weight: .light), trigger: source)
         .onAppear {
             withAnimation(.easeOut(duration: 1.4)) { drawn = target; cloudDrawn = cloudTarget }
@@ -114,8 +106,9 @@ struct LibraryInfinityGauge: View {
         .onChange(of: source) { _, new in fireComet(toCloud: new == .cloud) }
     }
 
-    private var loops: some View {
-        let cloud = source == .cloud
+    // MARK: ∞ badge
+
+    private var badge: some View {
         let round = StrokeStyle(lineWidth: line, lineCap: .round)
         return ZStack {
             LibraryLoop(left: true)
@@ -125,35 +118,121 @@ struct LibraryInfinityGauge: View {
 
             LibraryLoop(left: true)
                 .trim(from: 0, to: drawn)
-                .stroke(deviceAccent, style: round)
-                .shadow(color: deviceAccent.opacity(cloud ? 0 : 0.6), radius: 6)
+                .stroke(LinearGradient(colors: [deviceSoft, deviceAccent], startPoint: .leading, endPoint: .trailing),
+                        style: round)
+                .shadow(color: deviceAccent.opacity(cloud ? 0 : 0.7), radius: 7)
                 .opacity(cloud ? 0.3 : 1)
 
             LibraryLoop(left: false)
                 .trim(from: 0, to: cloudDrawn)
                 .stroke(LibraryCloudTheme.tint, style: round)
-                .shadow(color: LibraryCloudTheme.tint.opacity(cloud ? 0.6 : 0), radius: 6)
+                .shadow(color: LibraryCloudTheme.tint.opacity(cloud ? 0.7 : 0), radius: 7)
                 .opacity(cloudFraction == nil ? 0 : (cloud ? 1 : 0.3))
 
             if !reduceMotion {
                 LibraryInfinity()
                     .trim(from: phase, to: min(phase + 0.025, 1))
                     .stroke(cloud ? LibraryCloudTheme.tint : deviceSoft,
-                            style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
                 // the switch comet: runs through the centre crossing to the other loop
                 LibraryInfinity()
                     .trim(from: comet, to: min(comet + 0.12, 1))
-                    .stroke(Color.white, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                    .shadow(color: cloud ? LibraryCloudTheme.tint : deviceAccent, radius: 8)
+                    .stroke(Color.white, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                    .shadow(color: activeTint, radius: 8)
                     .opacity(cometOpacity)
             }
+
+            // the crossing: a small glowing core
+            Circle()
+                .fill(Color.white)
+                .frame(width: 6, height: 6)
+                .shadow(color: activeTint, radius: 6)
         }
-        .animation(.smooth(duration: 0.5), value: cloud)
         .aspectRatio(120.0 / 70.0, contentMode: .fit)
-        .frame(maxWidth: .infinity, maxHeight: 84)
-        .padding(.vertical, 4)
+        .overlay {
+            // each loop is its own hit area
+            HStack(spacing: 0) {
+                Color.clear.contentShape(Rectangle()).onTapGesture { onSelect(.device) }
+                Color.clear.contentShape(Rectangle()).onTapGesture { onSelect(.cloud) }
+            }
+        }
         .accessibilityElement()
-        .accessibilityLabel("Storage. \(warn != nil ? "Low storage. " : "")\(usedText) used on this device, \(freeText) free. \(source == .cloud ? "Showing Google Drive." : "Showing this device.")")
+        .accessibilityLabel("Storage. \(warn != nil ? "Low storage. " : "")\(usedText) used on this device, \(freeText) free. \(cloud ? "Showing Google Drive." : "Showing this device.")")
+    }
+
+    // MARK: Local · ∞ · Cloud columns
+    // Each column mirrors its loop: Local on the left, Cloud on the right. The whole column is the switch.
+
+    private var cloudHeadline: String {
+        switch cloudDetail {
+        case "Sign in": return "Connect"
+        case "Browse":  return "—"
+        default:        return cloudDetail.replacingOccurrences(of: " used", with: "")
+        }
+    }
+
+    private func caption(_ s: LibrarySource) -> String {
+        if s == .cloud {
+            if let f = cloudFraction { return "\(Int((f * 100).rounded()))% of quota" }
+            return cloudDetail == "Sign in" ? "Google Drive" : "Loading…"
+        }
+        return warn != nil ? "Only \(freeText) free" : "\(freeText) free"
+    }
+
+    private func column(_ s: LibrarySource) -> some View {
+        let on = source == s
+        let isCloud = s == .cloud
+        let tint = isCloud ? LibraryCloudTheme.tint : deviceAccent
+        let symbol = isCloud ? "icloud.fill" : (warn != nil ? "exclamationmark.triangle.fill" : "iphone")
+        return Button { onSelect(s) } label: {
+            VStack(alignment: isCloud ? .trailing : .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: symbol).font(.system(size: 11, weight: .bold))
+                    Text(isCloud ? "CLOUD" : "LOCAL").font(.system(size: 11, weight: .heavy)).tracking(1.2)
+                    if on && !isCloud {
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .heavy))
+                    }
+                }
+                .foregroundColor(on ? tint : LibraryTheme.secondary)
+
+                Text(isCloud ? cloudHeadline : usedText)
+                    .font(.system(size: 21, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .contentTransition(.numericText())
+
+                // both bars grow away from the ∞
+                meter(isCloud ? (cloudFraction ?? 0) : usedFraction, tint: tint)
+                    .scaleEffect(x: isCloud ? -1 : 1)
+
+                Text(caption(s))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(LibraryTheme.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, alignment: isCloud ? .trailing : .leading)
+            .opacity(on ? 1 : 0.42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(OrbitPressStyle())
+        .animation(.smooth(duration: 0.35), value: on)
+        .accessibilityLabel("\(isCloud ? "Cloud" : "Local"), \(isCloud ? cloudHeadline : usedText), \(caption(s))")
+        .accessibilityHint(on && !isCloud ? "Opens storage details" : "Switches the Library to this storage")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func meter(_ f: Double, tint: Color) -> some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(LinearGradient(colors: [tint.opacity(0.6), tint], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(5, g.size.width * CGFloat(min(max(f, 0), 1))))
+                    .shadow(color: tint.opacity(0.6), radius: 4)
+            }
+        }
+        .frame(height: 5)
+        .accessibilityHidden(true)
     }
 
     /// Path order of `LibraryInfinity`: 0–0.5 = left loop, 0.5–1 = right loop.
@@ -169,31 +248,6 @@ struct LibraryInfinityGauge: View {
             try? await Task.sleep(for: .milliseconds(600))
             withAnimation(.easeOut(duration: 0.3)) { cometOpacity = 0 }
         }
-    }
-
-    private func sourceLabel(symbol: String, title: String, detail: String, tint: Color, on: Bool) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(on ? tint : LibraryTheme.secondary)
-                .frame(width: 34, height: 34)
-                .background(on ? LibraryTheme.tile : LibraryTheme.bar,
-                            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .stroke(on ? tint.opacity(0.6) : Color.clear, lineWidth: 1)
-                )
-                .scaleEffect(on ? 1.08 : 0.94)
-            VStack(spacing: 1) {
-                Text(title).font(.system(size: 14, weight: .bold))
-                    .foregroundColor(on ? .white : Color.white.opacity(0.7))
-                Text(detail).font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            }
-        }
-        .frame(width: 82, height: 84)
-        .contentShape(Rectangle())
-        .animation(.spring(duration: 0.5, bounce: 0.35), value: on)
     }
 }
 

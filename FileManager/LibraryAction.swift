@@ -107,10 +107,19 @@ private struct LibraryActionsModifier: ViewModifier {
         content
             .overlay {
                 ZStack {
+                    // Full-screen dim: outside the FAB's padding, so it reaches every edge.
+                    if open && !hidden {
+                        Color.black.opacity(0.6)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { withAnimation(.spring(duration: 0.3)) { open = false } }
+                            .transition(.opacity)
+                    }
                     if !hidden {
                         LibraryActionsFAB(open: $open,
                                           actions: cloud ? [.newFolder, .importFiles] : LibraryAction.allCases,
-                                          perform: perform)
+                                          perform: perform,
+                                          showsScrim: false)
                             .padding(.trailing, 20)
                             .padding(.bottom, 16 + bottomInset)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -118,6 +127,7 @@ private struct LibraryActionsModifier: ViewModifier {
                     }
                 }
                 .animation(.spring(duration: 0.28), value: hidden)
+                .animation(.spring(duration: 0.3), value: open)
             }
             .onChange(of: hidden) { _, isHidden in
                 if isHidden { open = false }
@@ -198,10 +208,12 @@ struct LibraryActionsFAB: View {
     @Binding var open: Bool
     let actions: [LibraryAction]
     let perform: (LibraryAction) -> Void
+    /// false when the host draws a full-screen dim itself (LibraryActionsModifier).
+    var showsScrim = true
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            if open {
+            if open && showsScrim {
                 Color.black.opacity(0.6)
                     .ignoresSafeArea()
                     .onTapGesture { withAnimation(.spring(duration: 0.3)) { open = false } }

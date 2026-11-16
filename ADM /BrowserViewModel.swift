@@ -60,6 +60,11 @@ enum WebKitOnlyHosts {
     }
 }
 
+extension Notification.Name {
+    /// Posted by the Current Downloads sheet ("Show in Folder"). MainAppView switches to the Library tab.
+    static let showDownloadsFolder = Notification.Name("showDownloadsFolder")
+}
+
 // MARK: - Background media
 
 enum BackgroundMedia {
@@ -158,7 +163,7 @@ final class BrowserViewModel: ObservableObject {
     /// Site icon of the active tab, shown in the address bar when idle.
     var activeFavicon: UIImage? { activeTabIndex.flatMap { tabs[$0].favicon } }
 
-    init(engine: MultipartDownloadEngine, startURL: String = "https://Google.com") {
+    init(engine: MultipartDownloadEngine, startURL: String = "") {
         self.engine = engine
         self.addressText = startURL
 
@@ -274,7 +279,39 @@ final class BrowserViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    func open(_ url: URL) { webView?.load(URLRequest(url: url)) }
+    /// Loads `url` in the active tab. Setting the address text first dismisses the Home Screen
+    /// at once (Favorites, History, Bookmarks, ...) instead of waiting for the navigation to commit.
+    func open(_ url: URL) {
+        addressText = url.absoluteString
+        webView?.load(URLRequest(url: url))
+    }
+
+    /// Shows the Home Screen in the active tab ("Open Home Screen"). The page stays in the
+    /// back list, so Back returns to it. Same blank-page mechanism a fresh tab uses.
+    @MainActor
+    func showHomeScreen() {
+        guard let idx = activeTabIndex else { return }
+        isEditingAddress = false
+        autofillAvailable = false
+        autofillChoices = []
+        currentURL = nil
+        addressText = ""
+        tabs[idx].url = nil
+        tabs[idx].addressText = ""
+        tabs[idx].snapshot = nil
+        tabs[idx].favicon = nil
+        BrowserTabStore.remove(id: tabs[idx].id)   // stale thumbnail / icon of the page we left
+        persistSession()
+        if let webView {
+            webView.stopLoading()
+            webView.load(URLRequest(url: URL(string: "about:blank")!))
+        }
+    }
+
+    /// True on an empty tab: the Home Screen (BrowserHomeView) is shown instead of a page.
+    var showsHome: Bool {
+        currentURL == nil && addressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     // MARK: Background playback
 
@@ -479,7 +516,7 @@ final class BrowserViewModel: ObservableObject {
         return (tabs, tabs[min(max(saved.activeIndex, 0), tabs.count - 1)].id)
     }
 
-    func newTab(startURL: String = "https://Google.com", incognito: Bool = false) {
+    func newTab(startURL: String = "", incognito: Bool = false) {
         let tab = BrowserTab(addressText: startURL, isIncognito: incognito)
         tabs.append(tab)
         switchTo(tab.id)
@@ -558,6 +595,9 @@ final class BrowserViewModel: ObservableObject {
                 webView.interactionState = state
             } else if let url = tab.url {
                 webView.load(URLRequest(url: url))
+            } else if tab.addressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Empty tab: clear the old page that would otherwise sit behind the Home Screen.
+                webView.load(URLRequest(url: URL(string: "about:blank")!))
             } else {
                 submitAddress()
             }
@@ -577,7 +617,8 @@ final class BrowserViewModel: ObservableObject {
 
     /// Renders the active tab's visible page into a small in-memory thumbnail.
     func captureActiveSnapshot() {
-        guard let webView = webView, let id = activeTabID, webView.url != nil else { return }
+        guard let webView = webView, let id = activeTabID,
+              webView.url?.scheme?.hasPrefix("http") == true else { return }
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 320   // points; keeps each thumbnail small
         webView.takeSnapshot(with: config) { [weak self] image, _ in
@@ -913,7 +954,7 @@ struct WebView: UIViewRepresentable {
             viewModel.attachInspector(to: webView)   // after AdBlocker.apply, which clears user scripts
             if let state = viewModel.restoreDataForActiveTab() {
                 webView.interactionState = state
-            } else if let url = URL(string: normalized) {
+            } else if !initialText.isEmpty, let url = URL(string: normalized) {
                 webView.load(URLRequest(url: url))
             }
         }
@@ -1155,6 +1196,12 @@ struct WebView: UIViewRepresentable {
             guard let webView else { return }
             viewModel.canGoBack = webView.canGoBack
             viewModel.canGoForward = webView.canGoForward
+            // Back to the blank page = back to the Home Screen.
+            if webView.url?.absoluteString == "about:blank" {
+                if viewModel.currentURL != nil { viewModel.currentURL = nil }
+                if !viewModel.isEditingAddress { viewModel.addressText = "" }
+                return
+            }
             guard let url = webView.url, url.scheme?.hasPrefix("http") == true else { return }
             if viewModel.currentURL != url { viewModel.currentURL = url }
             if !viewModel.isEditingAddress, viewModel.addressText != url.absoluteString {
@@ -1254,9 +1301,10 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             viewModel.isLoading = false
-            viewModel.currentURL = webView.url
-            if let urlString = webView.url?.absoluteString {
-                viewModel.addressText = urlString
+            // The blank page behind the Home Screen (about:blank) must not become the current page.
+            if let live = webView.url, live.scheme?.hasPrefix("http") == true {
+                viewModel.currentURL = live
+                viewModel.addressText = live.absoluteString
             }
             viewModel.canGoBack = webView.canGoBack
             viewModel.canGoForward = webView.canGoForward
@@ -1475,6 +1523,9 @@ struct BrowserDownloadView: View {
     @State private var committed: Bool = false
     @State private var showSettings: Bool = false
     @ObservedObject private var settings = BrowserSettingsStore.shared
+    /// Chosen in Browser Settings > Top Bar (BrowserTopBarStyles.swift).
+    @AppStorage(BrowserTopBarStyle.storageKey) private var topBarStyleRaw = BrowserTopBarStyle.classic.rawValue
+    private var topBarStyle: BrowserTopBarStyle { BrowserTopBarStyle(rawValue: topBarStyleRaw) ?? .classic }
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1491,7 +1542,7 @@ struct BrowserDownloadView: View {
     /// in the main queue too. Omit it to run the browser standalone.
     init(
         engine: MultipartDownloadEngine = MultipartDownloadEngine(partCount: 4),
-        startURL: String = "https://Google.com",
+        startURL: String = "",
         bottomInset: CGFloat = 0,
         onExit: (() -> Void)? = nil
     ) {
@@ -1508,7 +1559,7 @@ struct BrowserDownloadView: View {
             VStack(spacing: 0) {
                 addressBar
 
-                if browserVM.isLoading {
+                if browserVM.isLoading && !topBarStyle.drawsOwnProgress {
                     GeometryReader { geo in
                         Capsule()
                             .fill(BrowserDesign.signatureGradient)
@@ -1573,6 +1624,22 @@ struct BrowserDownloadView: View {
             .scaleEffect(showTabs ? 0.9 : 1)
             .opacity(showTabs ? 0 : 1)
             .blur(radius: showTabs ? 6 : 0)
+
+            // New Home Screen (wallpaper, search, recent searches) on empty tabs.
+            // Covers the address bar and the page; the web view stays alive underneath.
+            if browserVM.showsHome {
+                BrowserHomeView(
+                    viewModel: browserVM,
+                    bottomInset: bottomInset,
+                    onShowTabs: { browserVM.captureActiveSnapshot(); showTabs = true },
+                    onShowFavorites: { showBookmarks = true },
+                    onShowDownloads: { showDownloads = true },
+                    onShowSettings: { showSettings = true }
+                )
+                .scaleEffect(showTabs ? 0.9 : 1)
+                .opacity(showTabs ? 0 : 1)
+                .blur(radius: showTabs ? 6 : 0)
+            }
         }
         .onDisappear {
             browserVM.dismissInspector()
@@ -1706,6 +1773,22 @@ struct BrowserDownloadView: View {
         }
     }
 
+    /// Adds the active page (title + favicon + URL) to the Home Screen favorites.
+    @MainActor
+    private func addCurrentToHomeFavorites() {
+        guard let url = sendableTabURL else { return }
+        let store = HomeFavoritesStore.shared
+        if store.contains(url) {
+            showSendToast("Already in Home favorites", icon: "star.fill", ok: true)
+        } else if store.isFull {
+            showSendToast("Home favorites are full", icon: "exclamationmark.triangle.fill", ok: false)
+        } else {
+            store.add(title: browserVM.webView?.title ?? "", url: url, icon: browserVM.activeFavicon)
+            showSendToast("Added to Home favorites", icon: "star.fill", ok: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
     @MainActor
     private func showSendToast(_ text: String, icon: String, ok: Bool) {
         withAnimation { sendToast = (text, icon, ok) }
@@ -1723,8 +1806,9 @@ struct BrowserDownloadView: View {
         }.count
     }
 
-    private var moreMenu: some View {
-        Menu {
+    /// Items of the "…" menu. The top bar (BrowserTopBarStyles.swift) draws the button itself.
+    @ViewBuilder
+    private var moreMenuItems: some View {
             Button { sendCurrentTab() } label: {
                 Label("Send Current Tab", systemImage: "desktopcomputer.and.arrow.down")
             }
@@ -1737,24 +1821,14 @@ struct BrowserDownloadView: View {
                 Label("Mark as Ad", systemImage: "eye.slash")
             }
             .disabled(browserVM.currentURL?.scheme?.hasPrefix("http") != true)
+            Button { addCurrentToHomeFavorites() } label: {
+                Label("Add to Home Favorites", systemImage: "star")
+            }
+            .disabled(sendableTabURL == nil)
             Divider()
             Button(role: .destructive) { exit() } label: {
                 Label("Close Browser", systemImage: "xmark.circle")
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(BrowserDesign.textSecondary)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(BrowserDesign.cardFill))
-                .overlay(Circle().stroke(BrowserDesign.cardStroke, lineWidth: 1))
-                .contentShape(Circle())
-                .overlay(alignment: .topTrailing) {
-                    if activeDownloadCount > 0 {
-                        Circle().fill(BrowserDesign.cyan).frame(width: 7, height: 7)
-                    }
-                }
-        }
     }
 
     // MARK: Suggestions
@@ -1854,109 +1928,27 @@ struct BrowserDownloadView: View {
     }
 
     private var addressBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 9) {
-                addressLeadingIcon
-                    .frame(width: 18)
-
-                ZStack(alignment: .leading) {
-                    TextField("Search or enter address", text: $browserVM.addressText)
-                        .focused($addressFocused)
-                        .font(.system(size: 14, design: .monospaced))
-                        .foregroundColor(BrowserDesign.textPrimary)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.webSearch)
-                        .submitLabel(.go)
-                        .onSubmit { commitTyped() }
-                        .opacity(addressFocused ? 1 : 0)
-                        .allowsHitTesting(addressFocused)   // idle taps are handled by the pill below
-
-                    // Idle state: clean host + dimmed path instead of the raw URL.
-                    // Touches fall through to the field underneath, which takes focus.
-                    if !addressFocused {
-                        HStack(spacing: 0) {
-                            Text(idleParts.host)
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                .foregroundColor(BrowserDesign.textPrimary)
-                                .layoutPriority(1)
-                            if !idleParts.rest.isEmpty {
-                                Text(idleParts.rest)
-                                    .font(.system(size: 12, design: .rounded))
-                                    .foregroundColor(BrowserDesign.textTertiary)
-                                    .truncationMode(.tail)
-                            }
-                        }
-                        .lineLimit(1)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if addressFocused && !browserVM.addressText.isEmpty {
-                    Button { browserVM.addressText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundColor(BrowserDesign.textTertiary)
-                    }
-                    .transition(.scale.combined(with: .opacity))
-                } else if !addressFocused && isPrivateTab {
-                    Text("PRIVATE")
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundColor(BrowserDesign.sky)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(BrowserDesign.sky.opacity(0.14))
-                        .clipShape(Capsule())
-                }
+        BrowserTopBar(
+            style: topBarStyle,
+            text: $browserVM.addressText,
+            focused: $addressFocused,
+            pageTitle: browserVM.webView?.title ?? "",
+            host: idleParts.host,
+            rest: idleParts.rest,
+            favicon: browserVM.activeFavicon,
+            isPrivate: isPrivateTab,
+            isInsecure: isInsecure,
+            isLoading: browserVM.isLoading,
+            progress: browserVM.loadingProgress,
+            hasDownloads: activeDownloadCount > 0,
+            onSubmit: { commitTyped() },
+            onReload: {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if browserVM.isLoading { browserVM.stopLoading() } else { browserVM.reload() }
             }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .background(BrowserDesign.cardFill)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule().stroke(
-                    addressFocused
-                        ? AnyShapeStyle(BrowserDesign.signatureGradient)
-                        : (isPrivateTab ? AnyShapeStyle(BrowserDesign.sky.opacity(0.35))
-                                        : AnyShapeStyle(BrowserDesign.cardStroke)),
-                    lineWidth: addressFocused ? 1.5 : 1)
-            )
-            .shadow(color: BrowserDesign.cyan.opacity(addressFocused ? 0.22 : 0), radius: 10, y: 2)
-            // The whole pill is the tap target: one tap anywhere on it starts editing.
-            .contentShape(Capsule())
-            .onTapGesture {
-                if !addressFocused { addressFocused = true }
-            }
-
-            if addressFocused {
-                Button("Cancel") { addressFocused = false }
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundColor(BrowserDesign.cyan)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-            } else {
-                HStack(spacing: 8) {
-                    barButton(browserVM.isLoading ? "xmark" : "arrow.clockwise") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        if browserVM.isLoading { browserVM.stopLoading() } else { browserVM.reload() }
-                    }
-                    moreMenu
-                }
-                .transition(.opacity)
-            }
+        ) {
+            moreMenuItems
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        // Solid black so it blends with the status bar; a hairline separates it from the page.
-        .background(Color.black)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
-        }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: addressFocused)
-        .animation(.easeInOut(duration: 0.2), value: browserVM.isLoading)
     }
 
     // MARK: Bottom Toolbar
@@ -2014,6 +2006,9 @@ struct BrowserDownloadView: View {
                 }
                 Button { browserVM.newTab(incognito: true) } label: {
                     Label("New Private Tab", systemImage: "eyeglasses")
+                }
+                Button { browserVM.showHomeScreen() } label: {
+                    Label("Open Home Screen", systemImage: "house")
                 }
                 Divider()
                 Button(role: .destructive) {
@@ -2279,6 +2274,33 @@ private struct BrowserCurrentDownloadsSheet: View {
         }
     }
 
+    /// Closes the sheet, then asks the app to open the Library tab where the Downloads folder lives.
+    private func showInFolder() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            NotificationCenter.default.post(name: .showDownloadsFolder, object: nil)
+        }
+    }
+
+    private var showInFolderBar: some View {
+        Button(action: showInFolder) {
+            Label("Show in Folder", systemImage: "folder.fill")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(BrowserDesign.textPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(BrowserDesign.cardFill)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(BrowserDesign.cardStroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .padding(.top, 6)
+        .background(Color.black)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -2332,6 +2354,7 @@ private struct BrowserCurrentDownloadsSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) { showInFolderBar }
         .preferredColorScheme(.dark)
     }
 }

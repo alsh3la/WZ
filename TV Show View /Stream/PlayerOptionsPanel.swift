@@ -34,7 +34,7 @@ struct PlayerOptionsPanel: View {
     @State private var tab: Tab
     @State private var season: Int?
     @State private var logos: [String: URL] = [:]       // addonID (manifest URL) -> logo
-    @State private var penalties: [String: Int] = [:]   // server -> failure strikes this session
+    @State private var penalties: [String: Int] = [:]   // healthKey (add-on + server) -> failure strikes this session
     @State private var qualityFilter: QualityFilter = .all
     @State private var addonFilter: String?              // addonID
     @State private var hideFailing = false
@@ -114,7 +114,7 @@ struct PlayerOptionsPanel: View {
         .onChange(of: engine.episode?.id) { _, _ in resetSourceFilters() }
         .task(id: engine.sources.map(\.id)) {
             var out: [String: Int] = [:]
-            for s in engine.sources { out[s.server] = await engine.healthPenalty(s.server) }
+            for s in engine.sources { out[s.healthKey] = await engine.healthPenalty(s.healthKey) }
             penalties = out
         }
     }
@@ -380,7 +380,7 @@ struct PlayerOptionsPanel: View {
 
     /// Restarts the stream that is playing now (same server, same position). Does not change the pinned server.
     @ViewBuilder private var reconnectButton: some View {
-        if engine.source != nil {
+        if engine.episode != nil {   // also after a failed start, when there is no source yet
             BSCard {
                 Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -431,7 +431,7 @@ struct PlayerOptionsPanel: View {
         baseSources.filter { s in
             qualityFilter.matches(s.quality)
                 && (activeAddonFilter == nil || s.addonID == activeAddonFilter)
-                && !(hideFailing && (penalties[s.server] ?? 0) >= 2)
+                && !(hideFailing && (penalties[s.healthKey] ?? 0) >= 2)
         }
     }
 
@@ -458,7 +458,7 @@ struct PlayerOptionsPanel: View {
         let all = baseSources
         let qualities = QualityFilter.allCases.filter { f in f == .all || all.contains { f.matches($0.quality) } }
         let addons = addonOptions
-        let hasFailing = all.contains { (penalties[$0.server] ?? 0) >= 2 }
+        let hasFailing = all.contains { (penalties[$0.healthKey] ?? 0) >= 2 }
         if qualities.count > 2 || addons.count > 1 || hasFailing || hasPlugins {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -868,7 +868,7 @@ struct PlayerOptionsPanel: View {
 
     private func sourceRow(_ s: StreamSource) -> some View {
         let selected = s.id == engine.source?.id
-        let penalty = penalties[s.server] ?? 0
+        let penalty = penalties[s.healthKey] ?? 0
         let detail = sourceDetail(s)
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()

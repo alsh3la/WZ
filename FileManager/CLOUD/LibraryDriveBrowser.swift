@@ -981,6 +981,11 @@ struct DriveTile: View {
     @State private var thumb: UIImage?
 
     var body: some View {
+        if item.isFolder { folderBody } else { fileBody }
+    }
+
+    /// Drive folders draw the same Orbit folder icon as local ones, plus the small cloud badge.
+    private var folderBody: some View {
         Group {
             if let side {
                 Color.clear.frame(width: side, height: side)
@@ -989,10 +994,51 @@ struct DriveTile: View {
             }
         }
         .overlay {
-            ZStack {
-                Rectangle().fill(item.tileGradient)
-                if let thumb {
-                    Image(uiImage: thumb).resizable().scaledToFill()
+            GeometryReader { g in
+                OrbitFolderIcon(tint: item.tint,
+                                symbol: item.symbol == LibraryKind.folder.icon ? nil : item.symbol,
+                                side: min(g.size.width, g.size.height))
+                    .frame(width: g.size.width, height: g.size.height)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Image(systemName: "icloud.fill")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundColor(LibraryCloudTheme.tint)
+                .padding(3)
+                .background(Color.black.opacity(0.45), in: Circle())
+        }
+    }
+
+    /// Type from the file name; falls back to the MIME type (Google Docs, extension-less files).
+    private var driveFileType: LibraryFileType {
+        let t = LibraryFileType.quick(URL(fileURLWithPath: "/" + item.name))
+        if t != .binary { return t }
+        if item.isGoogleDoc { return .document }
+        switch item.libraryKind {
+        case .video: return .video
+        case .audio: return .audio
+        case .image: return .image
+        case .archive: return .archive
+        case .text: return .text
+        default: return item.mimeType == "application/pdf" ? .pdf : .binary
+        }
+    }
+
+    private var fileBody: some View {
+        Group {
+            if let side {
+                Color.clear.frame(width: side, height: side)
+            } else {
+                Color.clear.aspectRatio(1, contentMode: .fit)
+            }
+        }
+        .overlay {
+            if let thumb {
+                ZStack {
+                    Color.clear
+                        .overlay { Image(uiImage: thumb).resizable().scaledToFill() }
+                        .clipped()
                         .transition(.opacity.combined(with: .scale(scale: 1.06)))
                     if item.libraryKind == .video {
                         Image(systemName: "play.fill")
@@ -1001,16 +1047,15 @@ struct DriveTile: View {
                             .padding(7)
                             .background(Color.black.opacity(0.45), in: Circle())
                     }
-                } else {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: iconSize, weight: .medium))
-                        .foregroundColor(item.tint)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            } else {
+                GeometryReader { g in
+                    OrbitTypeIcon(type: driveFileType, side: min(g.size.width, g.size.height))
+                        .frame(width: g.size.width, height: g.size.height)
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
-            .stroke(item.tint.opacity(0.22), lineWidth: 1))
         .overlay(alignment: .bottomTrailing) {
             // tiny cloud badge so Drive items are recognisable next to local ones
             Image(systemName: "icloud.fill")
@@ -1041,7 +1086,7 @@ struct DriveRow: View {
                     .foregroundColor(selected ? LibraryTheme.accent : LibraryTheme.secondary)
                     .transition(.scale.combined(with: .opacity))
             }
-            DriveTile(item: item, side: 46)
+            DriveTile(item: item, side: 50, iconSize: 20, corner: 15)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
                     .font(.system(size: 16, weight: .medium))
@@ -1075,6 +1120,9 @@ struct DriveGridCell: View {
             if item.hasPreview {
                 DriveTile(item: item, side: nil, iconSize: 34, corner: 14)
                     .padding(.bottom, 10)
+            } else if item.isFolder {
+                DriveTile(item: item, side: 56)
+                Spacer(minLength: 10)
             } else {
                 DriveTile(item: item, side: 40, iconSize: 18, corner: 12)
                 Spacer(minLength: 16)
@@ -1103,15 +1151,6 @@ struct DriveGridCell: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(LibraryTheme.accent, lineWidth: selected ? 2 : 0)
         )
-        .background(alignment: .topLeading) {
-            if item.isFolder {
-                UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8)
-                    .fill(item.tint.opacity(0.28))
-                    .frame(width: 56, height: 10)
-                    .padding(.leading, 16)
-                    .offset(y: -7)
-            }
-        }
         .contentShape(Rectangle())
     }
 }
@@ -1408,11 +1447,12 @@ struct LibraryDriveRows: View {
                 Button { ui.tap(item, open: onOpen) } label: {
                     DriveRow(item: item, selecting: ui.selecting, selected: ui.isSelected(item.id))
                 }
-                    .buttonStyle(.plain)
+                    .buttonStyle(OrbitPressStyle(scale: 0.98))
                     .libraryRowFX(fx, index: i)
-                    .listRowBackground(LibraryRowBackground().libraryRowFX(fx, index: i))
+                    .listRowBackground(OrbitRowSurface(selected: ui.selecting && ui.isSelected(item.id))
+                        .libraryRowFX(fx, index: i))
                     .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                    .listRowInsets(EdgeInsets(top: 11, leading: 28, bottom: 11, trailing: 28))
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) { ui.trashTarget = item } label: {
                             Label("Trash", systemImage: "trash")
@@ -1485,99 +1525,29 @@ struct DriveBreadcrumb: View {
     var onPop: ((Int) -> Void)?
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle().fill(LibraryCloudTheme.tint).frame(width: 8, height: 8)
-                .shadow(color: LibraryCloudTheme.tint, radius: 5)
-                .padding(.leading, 4)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        Image(systemName: "icloud.fill")
-                            .font(.system(size: 11)).foregroundColor(LibraryTheme.secondary)
-                            .padding(.trailing, 4)
-                        crumb("Drive", depth: 0)
-                        ForEach(Array(trail.enumerated()), id: \.offset) { i, c in
-                            Text("/").font(.system(size: 13, design: .monospaced)).foregroundColor(LibraryTheme.secondary)
-                            crumb(c.name, depth: i + 1)
-                        }
-                        Color.clear.frame(width: 1, height: 1).id("end")
-                    }
-                }
-                .onAppear { proxy.scrollTo("end", anchor: .trailing) }
-            }
-            Text("\(count) item\(count == 1 ? "" : "s")")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(LibraryTheme.secondary)
-                .fixedSize()
-                .padding(.trailing, 4)
-        }
-        .frame(height: 38)
-    }
-
-    private func crumb(_ name: String, depth: Int) -> some View {
-        let current = depth == trail.count
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onPop?(trail.count - depth)
-        } label: {
-            Text(name)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundColor(current ? LibraryCloudTheme.tint : LibraryTheme.secondary)
-                .padding(.horizontal, 6).frame(minHeight: 38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(current || onPop == nil)
-        .accessibilityLabel(current ? "Current folder \(name)" : "Go to \(name)")
+        OrbitPathBar(rootSymbol: "icloud.fill", rootTitle: "Drive",
+                     components: trail.map(\.name), count: count,
+                     tint: LibraryCloudTheme.tint, onPop: onPop)
     }
 }
 
+
 struct DriveSearchField: View {
     @Binding var query: String
+    @State private var focused = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundColor(LibraryTheme.secondary)
-            TextField("", text: $query, prompt: Text("Search Google Drive").foregroundColor(LibraryTheme.secondary))
-                .foregroundColor(.white)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundColor(LibraryTheme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 14)
-        .libraryCard(corner: 26)
+        OrbitSearchBar(query: $query, focused: $focused,
+                       prompt: "Search Google Drive", tint: LibraryCloudTheme.tint)
     }
 }
 
 struct LibraryFilterChips: View {
     @Binding var filter: LibraryFilter
+    var tint: Color = LibraryTheme.accent
 
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(LibraryFilter.allCases) { f in
-                    let on = filter == f
-                    Button { withAnimation(.easeOut(duration: 0.15)) { filter = f } } label: {
-                        Label(f.title, systemImage: f.icon)
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .foregroundColor(on ? LibraryTheme.accentSoft : LibraryTheme.secondary)
-                            .background(Capsule().fill(on ? LibraryTheme.tile : LibraryTheme.card))
-                            .overlay(Capsule().stroke(on ? LibraryTheme.accent.opacity(0.6) : LibraryTheme.stroke, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
+    var body: some View { OrbitFilterBar(filter: $filter, tint: tint) }
 }
-
 // MARK: - Toolbar menu
 
 struct DriveToolbarMenu: View {
@@ -1724,8 +1694,7 @@ private struct DriveStatusOverlay: ViewModifier {
                     }
                     .padding(.horizontal, 18).padding(.vertical, 12)
                     .background(Capsule().fill(LibraryTheme.bar))
-                    .overlay(Capsule().stroke(LibraryCloudTheme.tint.opacity(0.5), lineWidth: 1))
-                    .shadow(color: LibraryCloudTheme.tint.opacity(0.25), radius: 14)
+                    .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if let toast = ui.toast {
                     DriveToastCard(toast: toast) { ui.dismissToast() }
@@ -1883,29 +1852,17 @@ struct LibraryDriveFolderView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(auth.email ?? "Google Drive")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(LibraryTheme.secondary)
-                    .lineLimit(1)
-                Text(route.name)
-                    .font(.system(size: 36, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
-                    .lineLimit(1).minimumScaleFactor(0.5)
-                Text(store.summary(for: model, query: trimmedQuery, includeQuota: false))
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(LibraryTheme.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 14) {
+            OrbitHero(eyebrow: auth.email ?? "Google Drive",
+                      title: route.name,
+                      summary: store.summary(for: model, query: trimmedQuery, includeQuota: false),
+                      tint: LibraryCloudTheme.tint)
 
             DriveSearchField(query: $query)
 
             DriveBreadcrumb(trail: route.trail,
                             count: store.visibleCount(model: model, query: trimmedQuery, filter: filter),
                             onPop: onPop)
-
-            LibraryFilterChips(filter: $filter)
         }
     }
 }

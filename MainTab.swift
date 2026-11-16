@@ -301,6 +301,15 @@ struct MainAppView: View {
             guard let url = n.userInfo?["url"] as? URL else { return }
             openInMusicTab(url, queue: (n.userInfo?["queue"] as? [URL]) ?? [url])
         }
+        // "Show in Folder" in the browser's Current Downloads sheet: open Library (Documents) and
+        // push Documents/Downloads. LibraryView's path takes folder URLs.
+        .onReceive(NotificationCenter.default.publisher(for: .showDownloadsFolder)) { _ in
+            showLibrary()
+            let downloads = LibraryStore.documents.appendingPathComponent("Downloads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+            if !folderPath.isEmpty { folderPath.removeLast(folderPath.count) }
+            folderPath.append(downloads)
+        }
         .alert("Files Imported", isPresented: Binding(get: { importSummary != nil },
                                                       set: { if !$0 { importSummary = nil } })) {
             Button("Open Library") { showLibrary() }

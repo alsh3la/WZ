@@ -197,6 +197,7 @@ final class RSSFeedEngine: ObservableObject {
         // Deleting the source also clears its articles from the Inbox,
         // otherwise they linger and the delete looks like it did nothing.
         InboxStore.shared.removeRSSItems(feedID: feed.id, feedTitle: feed.title)
+        SiteFeedStore.shared.remove(feedURL: feed.url)
         // And the FeedFry copy, if this feed came from "Generate from Website".
         FeedStore.shared.savedFeeds.removeAll {
             $0.sourceURL.caseInsensitiveCompare(feed.url.absoluteString) == .orderedSame
@@ -321,14 +322,16 @@ final class RSSFeedEngine: ObservableObject {
     nonisolated static func candidates(for input: String) throws -> [URL] {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.lowercased().hasPrefix("feed://") { s = String(s.dropFirst(7)) }
-
+        
         let raw: [String] = s.contains("://") ? [s] : ["https://" + s, "http://" + s]
         let urls: [URL] = raw.compactMap { str in
             guard let url = URL(string: str),
-                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  let scheme = url.scheme?.lowercased(),
+                  ["http", "https", SiteFeedGenerator.scheme].contains(scheme),
                   url.host != nil else { return nil }
             return url
         }
+
         guard !urls.isEmpty else { throw RSSError.invalidURL }
         return urls
     }
@@ -339,6 +342,12 @@ final class RSSFeedEngine: ObservableObject {
     }
 
     nonisolated static func fetch(_ url: URL) async throws -> RSSParsedFeed {
+        // On-device generated feed: re-scrape the site, rewrite the XML, parse it like any feed.
+        if url.scheme?.lowercased() == SiteFeedGenerator.scheme {
+            let data = try await SiteFeedGenerator.regenerateXML(for: url)
+            guard let parsed = FeedXMLParser().parse(data), !parsed.articles.isEmpty else { throw RSSError.notAFeed }
+            return parsed
+        }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) RSSReader/1.0", forHTTPHeaderField: "User-Agent")
         req.setValue("application/rss+xml, application/atom+xml, application/xml, text/xml, */*", forHTTPHeaderField: "Accept")
@@ -775,6 +784,7 @@ struct RSSFeedsSheet: View {
     @State private var resultText: String?
     @AppStorage(RSSNotifier.enabledKey) private var notifyEnabled = true
     @State private var showFeedFry = false
+    @State private var showSiteBuilder = false
     @State private var feedToDelete: RSSFeed?
     @State private var feedToRename: RSSFeed?
     @State private var renameText = ""
@@ -800,7 +810,10 @@ struct RSSFeedsSheet: View {
             feedFryButton
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
-
+            siteBuilderButton
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            
             if let errorText {
                 Text(errorText)
                     .font(.system(size: 12))
@@ -819,6 +832,9 @@ struct RSSFeedsSheet: View {
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showFeedFry) {
             AddFeedView { feed in addFromFeedFry(feed) }
+        }
+        .sheet(isPresented: $showSiteBuilder) {
+            SiteFeedBuilderView { name in resultText = "Added \(name)" }
         }
         .alert(
             "Delete Feed?",
@@ -864,7 +880,36 @@ struct RSSFeedsSheet: View {
         }
         .buttonStyle(.plain)
     }
-
+    private var siteBuilderButton: some View {
+        Button {
+            showSiteBuilder = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "globe.badge.chevron.backward")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Theme.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Build from Website")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text("Detects articles on this device. No account or server.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.gray)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.gray.opacity(0.5))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+    }
     /// FeedFry produced a feed URL (native, autodiscovered, or feedfry.com/rss/…);
     /// subscribe the Inbox engine to it so articles flow into the Inbox.
     private func addFromFeedFry(_ feed: FeedFryFeed) {

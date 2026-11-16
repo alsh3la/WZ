@@ -114,6 +114,9 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - UI — top bar
     private let titleLabel     = UILabel()
+    private let eyebrowLabel   = UILabel()   // "NOW PLAYING"
+    private let episodeLabel   = UILabel()   // "S1 · E13" / year
+    private let centerControls = UIStackView()
     private let closeButton    = UIButton(type: .system)
     private let airplayBtn     = UIButton(type: .system)
     private let pipButton      = UIButton(type: .system)
@@ -126,6 +129,13 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - UI — bottom bar
     private let seekBar      = SeekSlider()
+    private let nextCapsule  = PlayerNextCapsule()
+    private var optionsCard: PlayerOptionsCardView?
+    // TMDB backdrop (shared with the stream player via TMDBArtwork)
+    private let backdropIV   = UIImageView()
+    private var backdropTask: Task<Void, Never>?
+    private var backdropHasImage = false
+    private var backdropWanted   = true   // true while loading / paused
     private let timeLabel    = UILabel()
     private let remainLabel  = UILabel()
     private let lockButton   = UIButton(type: .system)
@@ -299,6 +309,7 @@ final class VLCPlayerViewController: UIViewController {
         setupGestures()
         setupPiP()
         startPlayback()
+        loadBackdrop()
         registerAppLifecycleObservers()
     }
 
@@ -351,12 +362,46 @@ final class VLCPlayerViewController: UIViewController {
         view.addSubview(videoView)
         pin(videoView, to: view)
 
-        dimOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        dimOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.25)
         dimOverlay.alpha = 1
         dimOverlay.isUserInteractionEnabled = false
         dimOverlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(dimOverlay)
         pin(dimOverlay, to: view)
+
+        // Clear TMDB backdrop: shown while the file opens and whenever paused.
+        backdropIV.contentMode = .scaleAspectFill
+        backdropIV.clipsToBounds = true
+        backdropIV.backgroundColor = .black
+        backdropIV.alpha = 0
+        backdropIV.isUserInteractionEnabled = false
+        backdropIV.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(backdropIV, aboveSubview: dimOverlay)
+        pin(backdropIV, to: view)
+    }
+
+    // MARK: - TMDB backdrop
+    private func loadBackdrop() {
+        backdropTask?.cancel()
+        backdropIV.image = nil; backdropHasImage = false; backdropIV.alpha = 0
+        backdropWanted = true
+        let file = mediaURL
+        backdropTask = Task { @MainActor [weak self] in
+            guard let url = await TMDBArtwork.backdropURL(forFile: file),
+                  let img = await TMDBArtwork.image(at: url),
+                  !Task.isCancelled, let self, self.mediaURL == file else { return }
+            self.backdropIV.image = img
+            self.backdropHasImage = true
+            self.setBackdrop(visible: self.backdropWanted)
+        }
+    }
+
+    private func setBackdrop(visible: Bool) {
+        backdropWanted = visible
+        let target: CGFloat = (visible && backdropHasImage) ? 1 : 0
+        UIView.animate(withDuration: 0.35, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backdropIV.alpha = target
+        }
     }
 
     // MARK: - Gradients (soft vignette)
@@ -389,18 +434,25 @@ final class VLCPlayerViewController: UIViewController {
             topPanel.topAnchor.constraint(equalTo: view.topAnchor),
             topPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topPanel.heightAnchor.constraint(equalToConstant: 88),
+            topPanel.heightAnchor.constraint(equalToConstant: 100),
         ])
 
-        styleIconButton(closeButton, icon: "chevron.left", size: 20)
+        styleIconButton(closeButton, icon: "xmark", size: 20)
+        closeButton.tintColor = PlayerTheme.accent
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
 
-        titleLabel.text          = mediaURL.deletingPathExtension().lastPathComponent
-        titleLabel.font          = .systemFont(ofSize: 13, weight: .semibold)
+        // Stream-player header: NOW PLAYING / big title / episode line.
+        let kern: [NSAttributedString.Key: Any] = [.kern: 3.0, .foregroundColor: PlayerTheme.accent,
+                                                   .font: UIFont.systemFont(ofSize: 12, weight: .bold)]
+        eyebrowLabel.attributedText = NSAttributedString(string: "NOW PLAYING", attributes: kern)
+        titleLabel.font          = .systemFont(ofSize: 22, weight: .bold)
         titleLabel.textColor     = .white
-        titleLabel.textAlignment = .center
+        titleLabel.textAlignment = .natural
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        episodeLabel.font        = .systemFont(ofSize: 14, weight: .regular)
+        episodeLabel.textColor   = UIColor.white.withAlphaComponent(0.6)
+        episodeLabel.lineBreakMode = .byTruncatingTail
+        updateTitleLabels()
 
         styleIconButton(airplayBtn, icon: "airplayvideo", size: 17)
         // AVRoutePickerView is the only reliable way to trigger the AirPlay picker.
@@ -426,18 +478,35 @@ final class VLCPlayerViewController: UIViewController {
         styleIconButton(sleepBtn, icon: "moon.zzz", size: 17)
         sleepBtn.addTarget(self, action: #selector(showSleepTimer), for: .touchUpInside)
 
-        styleIconButton(settingsBtn, icon: "gearshape", size: 17)
-        settingsBtn.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        styleIconButton(settingsBtn, icon: "slider.horizontal.3", size: 17)
+        settingsBtn.addTarget(self, action: #selector(optionsTapped), for: .touchUpInside)
 
-        let iconCluster = UIStackView(arrangedSubviews: [airplayBtn, sleepBtn, settingsBtn, pipButton])
+        // Lock, subtitles and aspect moved up here from the old bottom row.
+        styleIconButton(lockButton, icon: "lock.open", size: 17)
+        lockButton.addTarget(self, action: #selector(toggleLock), for: .touchUpInside)
+        styleIconButton(subtitleBtn, icon: "captions.bubble", size: 17)
+        subtitleBtn.addTarget(self, action: #selector(subtitleBtnTapped), for: .touchUpInside)
+        aspectBtn.setTitle("Fit", for: .normal)
+        aspectBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        aspectBtn.setTitleColor(.white, for: .normal)
+        aspectBtn.translatesAutoresizingMaskIntoConstraints = false
+        aspectBtn.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        aspectBtn.addTarget(self, action: #selector(cycleAspect), for: .touchUpInside)
+        [airplayBtn, sleepBtn, lockButton, subtitleBtn, settingsBtn].forEach { $0.tintColor = PlayerTheme.accent }
+
+        let iconCluster = UIStackView(arrangedSubviews: [lockButton, subtitleBtn, aspectBtn, airplayBtn, sleepBtn, settingsBtn])
         iconCluster.axis      = .horizontal
         iconCluster.alignment = .center
-        iconCluster.spacing   = 18
+        iconCluster.spacing   = 10
 
-        let row = UIStackView(arrangedSubviews: [closeButton, titleLabel, iconCluster])
+        let titleStack = UIStackView(arrangedSubviews: [eyebrowLabel, titleLabel, episodeLabel])
+        titleStack.axis = .vertical; titleStack.spacing = 2; titleStack.alignment = .leading
+        titleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        iconCluster.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [closeButton, titleStack, UIView(), iconCluster])
         row.axis      = .horizontal
         row.alignment = .center
-        row.spacing   = 56
+        row.spacing   = 12
         row.translatesAutoresizingMaskIntoConstraints = false
         topPanel.contentView.addSubview(row)
 
@@ -445,25 +514,74 @@ final class VLCPlayerViewController: UIViewController {
             row.leadingAnchor.constraint(equalTo: topPanel.contentView.leadingAnchor, constant: 12),
             row.trailingAnchor.constraint(equalTo: topPanel.contentView.trailingAnchor, constant: -12),
             row.bottomAnchor.constraint(equalTo: topPanel.contentView.bottomAnchor, constant: -6),
-            row.heightAnchor.constraint(equalToConstant: 44),
+            row.heightAnchor.constraint(equalToConstant: 64),
         ])
     }
 
-    // MARK: - Transport controls (now merged directly into the bottom bar's single line)
-    private func setupCentreControls() {
-        // playGlass is no longer used as a container — kept only so allPanels'
-        // alpha-toggle loop doesn't need touching; it's never added to the view.
-        styleIconButton(skipBackButton, icon: "gobackward.10", size: 16, padding: 12)
-        skipBackButton.addTarget(self, action: #selector(skipBack), for: .touchUpInside)
-
-        styleIconButton(playButton, icon: "pause.fill", size: 18, padding: 14)
-        playButton.addTarget(self, action: #selector(togglePlay), for: .touchUpInside)
-
-        styleIconButton(skipFwdButton, icon: "goforward.10", size: 16, padding: 12)
-        skipFwdButton.addTarget(self, action: #selector(skipForward), for: .touchUpInside)
+    /// Splits the filename into a clean title + "S1 · E13" / year line (stream-player header).
+    private func updateTitleLabels() {
+        let p = SubtitleBestMatchQueryBuilder.parse(mediaURL)
+        titleLabel.text = p.title.isEmpty ? mediaURL.deletingPathExtension().lastPathComponent : p.title
+        if let sn = p.season, let ep = p.episode { episodeLabel.text = "S\(sn) · E\(ep)" }
+        else if let y = p.year { episodeLabel.text = String(y) }
+        else { episodeLabel.text = nil }
+        episodeLabel.isHidden = (episodeLabel.text == nil)
     }
 
-    private func applyButtonShadow(_ btn: UIButton) {
+    @objc private func optionsTapped() { impactLight.impactOccurred(); presentOptionsCard(tab: 0) }
+
+    // MARK: - Transport controls (now merged directly into the bottom bar's single line)
+    private func setupCentreControls() {
+        // Big gradient play/pause in the middle with ±10 s on either side (stream-player layout).
+        styleIconButton(skipBackButton, icon: "gobackward.10", size: 30, padding: 18)
+        skipBackButton.tintColor = PlayerTheme.accent
+        skipBackButton.addTarget(self, action: #selector(skipBack), for: .touchUpInside)
+
+        styleIconButton(playButton, icon: "pause.fill", size: 30, padding: 46)   // 76 × 76
+        playButton.tintColor = .white
+        playButton.backgroundColor = .clear
+        playButton.addTarget(self, action: #selector(togglePlay), for: .touchUpInside)
+
+        styleIconButton(skipFwdButton, icon: "goforward.10", size: 30, padding: 18)
+        skipFwdButton.tintColor = PlayerTheme.accent
+        skipFwdButton.addTarget(self, action: #selector(skipForward), for: .touchUpInside)
+
+        // Gradient disc sits BEHIND the button (a sublayer on the button covered its icon).
+        let playDisc = PlayerGradientView(colors: [PlayerTheme.accent, PlayerTheme.accentB])
+        playDisc.layer.cornerRadius = 38
+        playDisc.clipsToBounds = true
+        let playHolder = UIView()
+        playHolder.translatesAutoresizingMaskIntoConstraints = false
+        playDisc.translatesAutoresizingMaskIntoConstraints = false
+        playHolder.addSubview(playDisc)
+        playHolder.addSubview(playButton)
+        NSLayoutConstraint.activate([
+            playHolder.widthAnchor.constraint(equalToConstant: 76),
+            playHolder.heightAnchor.constraint(equalToConstant: 76),
+            playDisc.topAnchor.constraint(equalTo: playHolder.topAnchor),
+            playDisc.bottomAnchor.constraint(equalTo: playHolder.bottomAnchor),
+            playDisc.leadingAnchor.constraint(equalTo: playHolder.leadingAnchor),
+            playDisc.trailingAnchor.constraint(equalTo: playHolder.trailingAnchor),
+            playButton.centerXAnchor.constraint(equalTo: playHolder.centerXAnchor),
+            playButton.centerYAnchor.constraint(equalTo: playHolder.centerYAnchor),
+        ])
+        for b in [skipBackButton, skipFwdButton, playHolder] { applyButtonShadow(b) }
+
+        centerControls.axis = .horizontal
+        centerControls.alignment = .center
+        centerControls.spacing = 64
+        centerControls.addArrangedSubview(skipBackButton)
+        centerControls.addArrangedSubview(playHolder)
+        centerControls.addArrangedSubview(skipFwdButton)
+        centerControls.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(centerControls)
+        NSLayoutConstraint.activate([
+            centerControls.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            centerControls.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+    }
+
+    private func applyButtonShadow(_ btn: UIView) {
         btn.layer.shadowColor   = UIColor.black.cgColor
         btn.layer.shadowOpacity = 0.6
         btn.layer.shadowRadius  = 4
@@ -483,16 +601,14 @@ final class VLCPlayerViewController: UIViewController {
         ])
 
         for lbl in [timeLabel, remainLabel] {
-            lbl.font      = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            lbl.font      = .monospacedSystemFont(ofSize: 12, weight: .semibold)
             lbl.textColor = .white
         }
         timeLabel.text   = "0:00"
         remainLabel.text = "0:00"
 
         seekBar.minimumValue = 0; seekBar.maximumValue = 1; seekBar.value = 0
-        seekBar.minimumTrackTintColor = UIColor(hex: "#FF0000")
-        seekBar.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.3)
-        seekBar.setThumbImage(thumbImage(radius: 9), for: .normal)
+        PlayerTheme.style(seekBar, scrubbing: false)
         seekBar.addTarget(self, action: #selector(seekBegan),   for: .touchDown)
         seekBar.addTarget(self, action: #selector(seekChanged), for: .valueChanged)
         seekBar.addTarget(self, action: #selector(seekEnded),   for: [.touchUpInside, .touchUpOutside])
@@ -502,7 +618,7 @@ final class VLCPlayerViewController: UIViewController {
         seekTooltip.font            = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         seekTooltip.textColor       = .white
         seekTooltip.textAlignment   = .center
-        seekTooltip.backgroundColor = UIColor(hex: "#FF0000").withAlphaComponent(0.9)
+        seekTooltip.backgroundColor = PlayerTheme.accent.withAlphaComponent(0.9)
         seekTooltip.layer.cornerRadius = 8
         seekTooltip.clipsToBounds      = true
         seekTooltip.alpha              = 0
@@ -513,34 +629,15 @@ final class VLCPlayerViewController: UIViewController {
         seekTooltip.bounds = CGRect(origin: .zero, size: CGSize(width: 64, height: 24))
         view.addSubview(seekTooltip)
 
-        styleIconButton(lockButton, icon: "lock.open", size: 16, padding: 12)
-        lockButton.addTarget(self, action: #selector(toggleLock), for: .touchUpInside)
-
-        styleIconButton(subtitleBtn, icon: "captions.bubble", size: 16, padding: 12)
-        subtitleBtn.addTarget(self, action: #selector(subtitleBtnTapped), for: .touchUpInside)
-
-        aspectBtn.setTitle("Fit", for: .normal)
-        aspectBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        aspectBtn.setTitleColor(.white, for: .normal)
-        aspectBtn.translatesAutoresizingMaskIntoConstraints = false
-        aspectBtn.widthAnchor.constraint(equalToConstant: 38).isActive = true
-        aspectBtn.addTarget(self, action: #selector(cycleAspect), for: .touchUpInside)
-
         // sleepBtn / settingsBtn are now configured in setupTopPanel() and live in the top bar.
 
-        let timeRow = UIStackView(arrangedSubviews: [timeLabel, UIView(), remainLabel])
-        timeRow.axis = .horizontal
+        nextCapsule.addTarget(self, action: #selector(nextTapped), for: .touchUpInside)
+        nextCapsule.configure(title: nil)
+        let timeRow = UIStackView(arrangedSubviews: [timeLabel, UIView(), nextCapsule, UIView(), remainLabel])
+        timeRow.axis = .horizontal; timeRow.alignment = .center
 
-        let auxRow = UIStackView(arrangedSubviews: [
-            lockButton, subtitleBtn,
-            skipBackButton, playButton, skipFwdButton,
-            aspectBtn,
-        ])
-        auxRow.axis = .horizontal; auxRow.spacing = 8; auxRow.alignment = .center
-        auxRow.distribution = .equalSpacing
-
-        let stack = UIStackView(arrangedSubviews: [timeRow, seekBar, auxRow])
-        stack.axis = .vertical; stack.spacing = 10
+        let stack = UIStackView(arrangedSubviews: [seekBar, timeRow])
+        stack.axis = .vertical; stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         botPanel.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -553,7 +650,7 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - Seek-pan overlay
     private func setupSwipeSeekOverlay() {
-        seekPanOverlay.backgroundColor  = UIColor(white: 0.0, alpha: 0.70)
+        seekPanOverlay.backgroundColor  = .clear   // no pill background
         seekPanOverlay.layer.cornerRadius = 22
         seekPanOverlay.layer.cornerCurve  = .continuous
         seekPanOverlay.clipsToBounds      = true
@@ -562,7 +659,7 @@ final class VLCPlayerViewController: UIViewController {
         seekPanOverlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(seekPanOverlay)
 
-        seekPanTimeLabel.font          = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        seekPanTimeLabel.font          = .monospacedSystemFont(ofSize: 15, weight: .semibold)
         seekPanTimeLabel.textColor     = .white
         seekPanTimeLabel.textAlignment = .right
         seekPanTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -576,20 +673,35 @@ final class VLCPlayerViewController: UIViewController {
         seekPanDotLabel.setContentHuggingPriority(.required, for: .horizontal)
         seekPanDotLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        seekPanDeltaLabel.font          = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        seekPanDeltaLabel.font          = .monospacedSystemFont(ofSize: 15, weight: .semibold)
         seekPanDeltaLabel.textColor     = .white
         seekPanDeltaLabel.textAlignment = .left
         seekPanDeltaLabel.setContentHuggingPriority(.required, for: .horizontal)
         seekPanDeltaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         seekPanDeltaLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        seekPanProgressTrack.backgroundColor    = UIColor.white.withAlphaComponent(0.18)
+        for l in [seekPanTimeLabel, seekPanDotLabel, seekPanDeltaLabel] {
+            l.layer.shadowColor = UIColor.black.cgColor; l.layer.shadowOpacity = 0.9
+            l.layer.shadowRadius = 3; l.layer.shadowOffset = CGSize(width: 0, height: 1)
+            l.layer.masksToBounds = false
+        }
+        seekPanProgressTrack.backgroundColor    = UIColor.white.withAlphaComponent(0.35)
         seekPanProgressTrack.layer.cornerRadius = 1
         seekPanProgressTrack.clipsToBounds      = true
         seekPanProgressTrack.translatesAutoresizingMaskIntoConstraints = false
 
-        seekPanProgressFill.backgroundColor    = UIColor(hex: "#FF0000")
+        seekPanProgressFill.backgroundColor    = .clear
         seekPanProgressFill.layer.cornerRadius = 1
+        seekPanProgressFill.clipsToBounds      = true
+        let fillGrad = PlayerGradientView(colors: [PlayerTheme.accent, PlayerTheme.accentB])
+        fillGrad.translatesAutoresizingMaskIntoConstraints = false
+        seekPanProgressFill.addSubview(fillGrad)
+        NSLayoutConstraint.activate([
+            fillGrad.topAnchor.constraint(equalTo: seekPanProgressFill.topAnchor),
+            fillGrad.bottomAnchor.constraint(equalTo: seekPanProgressFill.bottomAnchor),
+            fillGrad.leadingAnchor.constraint(equalTo: seekPanProgressFill.leadingAnchor),
+            fillGrad.trailingAnchor.constraint(equalTo: seekPanProgressFill.trailingAnchor),
+        ])
         seekPanProgressFill.translatesAutoresizingMaskIntoConstraints = false
         seekPanProgressTrack.addSubview(seekPanProgressFill)
 
@@ -607,7 +719,7 @@ final class VLCPlayerViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             seekPanOverlay.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            seekPanOverlay.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 60),
+            seekPanOverlay.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -104),
             seekPanOverlay.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
             seekPanOverlay.heightAnchor.constraint(equalToConstant: 44),
 
@@ -725,7 +837,7 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - Controls overlay
     private var allPanels: [UIView] {
-        [dimOverlay, topPanel, playGlass, botPanel, topGradView, botGradView].compactMap { $0 }
+        [dimOverlay, topPanel, centerControls, botPanel, topGradView, botGradView].compactMap { $0 }
     }
 
      func showControls() {
@@ -793,6 +905,12 @@ final class VLCPlayerViewController: UIViewController {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.overrideUserInterfaceStyle = .dark
 
+        let optionsAction = UIAlertAction(title: "Options", style: .default) { [weak self] _ in
+            self?.presentOptionsCard(tab: 2)
+        }
+        optionsAction.setValue(UIImage(systemName: "slider.horizontal.3"), forKey: "image")
+        sheet.addAction(optionsAction)
+
         let openURLAction = UIAlertAction(title: "Open URL", style: .default) { [weak self] _ in
             self?.promptOpenURL()
         }
@@ -821,7 +939,7 @@ final class VLCPlayerViewController: UIViewController {
             sheet.addAction(handleAction)
         }
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        sheet.view.tintColor = UIColor(hex: "#FF0000")
+        sheet.view.tintColor = PlayerTheme.accent
         if let pop = sheet.popoverPresentationController {
             pop.sourceView = settingsBtn; pop.sourceRect = settingsBtn.bounds
         }
@@ -1059,8 +1177,9 @@ final class VLCPlayerViewController: UIViewController {
         activeInternalTrackIndex  = -1
         subtitleEngine.clear()
         subtitleOverlay.setText(nil)
-        titleLabel.text = url.deletingPathExtension().lastPathComponent
+        updateTitleLabels()
         mediaPlayer.stop()          // .stopped delegate will consume one pendingSwitchStops
+        loadBackdrop()
         let media = VLCMedia(url: url)
         mediaPlayer.media = media
         if let savedPath = UserDefaults.standard.string(forKey: subtitleKey) {
@@ -1203,6 +1322,7 @@ final class VLCPlayerViewController: UIViewController {
         let currentMs    = mediaPlayer.time.intValue
         seekBar.value    = mediaPlayer.position
         tickNextEpisodeOverlay()
+        nextCapsule.configure(title: nextEpisodeURL == nil ? nil : (nextEpisodeTitle ?? "Next Episode"))
         timeLabel.text   = formatTime(currentMs)
         remainLabel.text = "-" + formatTime(mediaPlayer.remainingTime?.intValue ?? 0)
         subtitleOverlay.setText(subtitleEngine.subtitle(at: currentMs))
@@ -1212,6 +1332,8 @@ final class VLCPlayerViewController: UIViewController {
 
     @objc private func closeTapped() {
         guard !isDismissing else { return }
+        if optionsCard != nil { dismissOptionsCard() }
+        backdropTask?.cancel()
         stopAutoSaveTimer()
         savePosition()                          // also fires onPlaybackProgress
         if mediaPlayer.position >= 0.90 {
@@ -1244,6 +1366,8 @@ final class VLCPlayerViewController: UIViewController {
         }
     }
 
+    @objc private func nextTapped() { advanceToNextEpisode(); showControls() }
+
     @objc private func togglePlay() {
         impactMedium.impactOccurred()
         mediaPlayer.isPlaying ? mediaPlayer.pause() : mediaPlayer.play()
@@ -1259,7 +1383,7 @@ final class VLCPlayerViewController: UIViewController {
         let icon = isLocked ? "lock.fill" : "lock.open"
         lockButton.setImage(UIImage(systemName: icon,
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)), for: .normal)
-        lockButton.tintColor = isLocked ? UIColor(hex: "#FF0000") : .white
+        lockButton.tintColor = PlayerTheme.accent; lockButton.alpha = isLocked ? 1 : 0.85
         let on = !isLocked
         [closeButton, playButton, skipBackButton, skipFwdButton,
          seekBar, subtitleBtn, airplayBtn, pipButton, aspectBtn, sleepBtn, settingsBtn
@@ -1274,8 +1398,10 @@ final class VLCPlayerViewController: UIViewController {
         showControls()
     }
 
-    @objc private func cycleAspect() {
-        aspectIndex = (aspectIndex + 1) % aspectRatios.count
+    @objc private func cycleAspect() { setAspect(index: (aspectIndex + 1) % aspectRatios.count) }
+
+    private func setAspect(index: Int) {
+        aspectIndex = index
         let ratio = aspectRatios[aspectIndex]
         aspectBtn.setTitle(ratio.label, for: .normal)
         if let val = ratio.vlcValue {
@@ -1290,7 +1416,7 @@ final class VLCPlayerViewController: UIViewController {
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.setSleepTimer(interval: t) })
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.view.tintColor = UIColor(hex: "#FF0000")
+        alert.view.tintColor = PlayerTheme.accent
         if let pop = alert.popoverPresentationController {
             pop.sourceView = sleepBtn
             pop.sourceRect = sleepBtn.bounds
@@ -1301,7 +1427,7 @@ final class VLCPlayerViewController: UIViewController {
     private func setSleepTimer(interval: TimeInterval) {
         sleepTimer?.invalidate(); sleepTimer = nil; sleepBtn.tintColor = .white
         guard interval > 0 else { return }
-        sleepBtn.tintColor = UIColor(hex: "#FF0000")
+        sleepBtn.tintColor = PlayerTheme.accent
         sleepTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             guard let self, !self.isDismissing else { return }
             self.stopAutoSaveTimer(); self.savePosition()
@@ -1313,67 +1439,100 @@ final class VLCPlayerViewController: UIViewController {
     // MARK: - Subtitle Actions
     @objc private func subtitleBtnTapped() {
         impactLight.impactOccurred()
-        let menu = SubtitleMenuSheetVC()
-        menu.loadedSubtitleName       = subtitleURL?.lastPathComponent
-        menu.internalTracks           = internalSubtitleTracks
-        menu.activeInternalTrackIndex = activeInternalTrackIndex
+        presentOptionsCard(tab: 0)
+    }
 
-        // Helper: unpin controls once any action fires so the hide timer resumes.
-        let unpin: () -> Void = { [weak self] in self?.controlsPinned = false }
+    private func promptSubtitleURL() {
+        let alert = UIAlertController(title: "Load Subtitle from URL",
+                                      message: "Enter a direct link to a .srt or .vtt file",
+                                      preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.placeholder = "https://example.com/subtitle.srt"
+            tf.keyboardType = .URL; tf.autocorrectionType = .no
+            tf.autocapitalizationType = .none; tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Load", style: .default) { [weak self] _ in
+            guard let self,
+                  let raw = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let remoteURL = URL(string: raw) else { return }
+            self.downloadAndLoadSubtitle(from: remoteURL)
+        })
+        present(alert, animated: true)
+    }
 
-        menu.onLoadFromFiles = { [weak self] in unpin(); self?.presentSubtitlePicker() }
-        menu.onLoadFromURL = { [weak self] in
-            unpin()
-            guard let self else { return }
-            let alert = UIAlertController(title: "Load Subtitle from URL",
-                                          message: "Enter a direct link to a .srt or .vtt file",
-                                          preferredStyle: .alert)
-            alert.addTextField { tf in
-                tf.placeholder = "https://example.com/subtitle.srt"
-                tf.keyboardType = .URL; tf.autocorrectionType = .no
-                tf.autocapitalizationType = .none; tf.clearButtonMode = .whileEditing
-            }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            alert.addAction(UIAlertAction(title: "Load", style: .default) { [weak self] _ in
-                guard let self,
-                      let raw = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      let remoteURL = URL(string: raw) else { return }
-                self.downloadAndLoadSubtitle(from: remoteURL)
-            })
-            self.present(alert, animated: true)
-        }
-        menu.onDownload = { [weak self] in
-            unpin()
-            guard let self else { return }
-            SubtitleDownloadBridge.present(from: self,
-                movieName: self.mediaURL.deletingPathExtension().lastPathComponent,
-                delegate: self)
-        }
-        menu.onSettings  = { [weak self] in unpin(); self?.showSubtitleSettings() }
-        menu.onDisable   = { [weak self] in unpin(); self?.loadSubtitleFile(nil) }
-        menu.onDismiss   = { unpin() }
-
-        menu.onSelectInternalTrack = { [weak self] index in
-            unpin()
-            self?.selectInternalSubtitleTrack(index)
-        }
-
-        menu.modalPresentationStyle = .pageSheet
-        if let sheet = menu.sheetPresentationController {
-            if #available(iOS 16.0, *) {
-                sheet.detents = [.custom { _ in 442 }, .large()]
-            } else {
-                sheet.detents = [.medium(), .large()]
-            }
-            sheet.prefersGrabberVisible  = true
-            sheet.preferredCornerRadius  = 28
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
-        }
-        // Pin controls for the duration of the sheet so the 3.5 s auto-hide
-        // timer doesn't fire while the user is reading the menu options.
+    // MARK: - Options card (stream-player style)
+    private func presentOptionsCard(tab: Int = 0) {
+        guard optionsCard == nil else { return }
+        let card = PlayerOptionsCardView(initialTab: tab)
+        card.provider = { [weak self] in self?.optionsTabs() ?? [] }
+        card.onClose  = { [weak self] in self?.dismissOptionsCard() }
+        optionsCard = card
         controlsPinned = true
-        present(menu, animated: true)
+        card.show(in: view)
         showControls()
+    }
+
+    private func dismissOptionsCard() {
+        optionsCard?.hide(); optionsCard = nil
+        controlsPinned = false
+        scheduleHideControls()
+    }
+
+    private func optionsTabs() -> [PlayerOptionsCardView.Tab] {
+        typealias R = PlayerOptionsCardView.Row
+
+        var sub: [R] = [
+            R(title: "Off", selected: subtitleURL == nil && activeInternalTrackIndex == -1) {
+                self.selectInternalSubtitleTrack(-1) }
+        ]
+        if let u = subtitleURL {
+            sub.append(R(title: u.lastPathComponent, detail: "Loaded file", selected: true) {})
+        }
+        for t in internalSubtitleTracks {
+            sub.append(R(title: t.name, detail: "Embedded in the video",
+                         selected: t.index == activeInternalTrackIndex) {
+                self.selectInternalSubtitleTrack(t.index) })
+        }
+        sub += [
+            R(title: "Load from Files", symbol: "folder.fill", closes: true) { self.presentSubtitlePicker() },
+            R(title: "Load from URL", symbol: "link", closes: true) { self.promptSubtitleURL() },
+            R(title: "Download Subtitle", symbol: "arrow.down.circle.fill", closes: true) {
+                SubtitleDownloadBridge.present(from: self,
+                    movieName: self.mediaURL.deletingPathExtension().lastPathComponent, delegate: self) },
+            R(title: "Subtitle style & position…", symbol: "slider.horizontal.3", closes: true) {
+                self.showSubtitleSettings() },
+        ]
+
+        var audio: [R] = []
+        if let names = mediaPlayer.audioTrackNames as? [String],
+           let idx = mediaPlayer.audioTrackIndexes as? [NSNumber] {
+            for (n, i) in zip(names, idx) {
+                audio.append(R(title: n, selected: i.int32Value == mediaPlayer.currentAudioTrackIndex) {
+                    self.mediaPlayer.currentAudioTrackIndex = i.int32Value })
+            }
+        }
+
+        var disp: [R] = aspectRatios.enumerated().map { i, a in
+            R(title: a.label, detail: "Aspect ratio", selected: i == aspectIndex) { self.setAspect(index: i) }
+        }
+        disp += playbackSpeeds.map { sp in
+            R(title: sp == 1 ? "1× Normal" : String(format: "%.2g×", sp), detail: "Speed",
+              selected: abs(mediaPlayer.rate - sp) < 0.01) { self.mediaPlayer.rate = sp }
+        }
+        disp.append(R(title: "Open URL", symbol: "link", closes: true) { self.promptOpenURL() })
+        if let pip = pipController {
+            disp.append(R(title: "Picture in Picture", symbol: "pip.enter", closes: true) { pip.startPictureInPicture() })
+        }
+        disp.append(R(title: isDragHandleHidden ? "Show Subtitle Handle" : "Hide Subtitle Handle",
+                      symbol: "arrow.up.and.down.and.arrow.left.and.right") { self.toggleDragHandleVisibility() })
+
+        return [
+            .init(title: "Subtitles" + (internalSubtitleTracks.isEmpty ? "" : " · \(internalSubtitleTracks.count)"), rows: sub),
+            .init(title: "Audio" + (audio.isEmpty ? "" : " · \(audio.count)"), rows: audio,
+                  footnote: audio.count < 2 ? "No other audio tracks in this file." : nil),
+            .init(title: "Display", rows: disp),
+        ]
     }
 
     // MARK: - Subtitle Settings
@@ -1447,6 +1606,7 @@ final class VLCPlayerViewController: UIViewController {
     // MARK: - Seek bar
     @objc private func seekBegan() {
         isSeeking = true; hideTimer?.invalidate()
+        PlayerTheme.style(seekBar, scrubbing: true)
         UIView.animate(withDuration: 0.15) { self.seekTooltip.alpha = 1 }
     }
     @objc private func seekChanged() {
@@ -1464,6 +1624,7 @@ final class VLCPlayerViewController: UIViewController {
     }
     @objc private func seekEnded() {
         isSeeking = false
+        PlayerTheme.style(seekBar, scrubbing: false)
         UIView.animate(withDuration: 0.2) { self.seekTooltip.alpha = 0 }
         showControls()
     }
@@ -1515,9 +1676,7 @@ final class VLCPlayerViewController: UIViewController {
             let absSec = abs(deltaSec); let sign = deltaSec >= 0 ? "+" : "-"
             seekPanTimeLabel.text  = formatTime(newMs)
             seekPanDeltaLabel.text = "\(sign)\(absSec)s"
-            seekPanDeltaLabel.textColor = deltaSec >= 0
-                ? UIColor(red: 0.45, green: 0.95, blue: 0.55, alpha: 1)
-                : UIColor(red: 1.0,  green: 0.75, blue: 0.30, alpha: 1)
+            seekPanDeltaLabel.textColor = PlayerTheme.accent
             let trackW = seekPanProgressTrack.bounds.width.isNormal
                 ? seekPanProgressTrack.bounds.width : CGFloat(200 - 28)
             let frac = CGFloat(newMs) / CGFloat(max(durationMs, 1))
@@ -1569,7 +1728,18 @@ final class VLCPlayerViewController: UIViewController {
     // MARK: - Seek flash (ripple)
     private func showSeekFlash(forward: Bool, seconds: Int) {
         let pill = UIView()
-        pill.backgroundColor    = UIColor(white: 0.0, alpha: 0.68)
+        pill.backgroundColor    = UIColor(white: 0.0, alpha: 0.45)
+        pill.layer.borderWidth  = 1
+        pill.layer.borderColor  = DS.border.cgColor
+        pill.clipsToBounds      = true
+        let pillBlur = PlayerTheme.glass(.systemUltraThinMaterialDark)
+        pillBlur.isUserInteractionEnabled = false
+        pillBlur.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(pillBlur)
+        NSLayoutConstraint.activate([
+            pillBlur.topAnchor.constraint(equalTo: pill.topAnchor), pillBlur.bottomAnchor.constraint(equalTo: pill.bottomAnchor),
+            pillBlur.leadingAnchor.constraint(equalTo: pill.leadingAnchor), pillBlur.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
+        ])
         pill.layer.cornerRadius = 22
         pill.layer.cornerCurve  = .continuous
         pill.translatesAutoresizingMaskIntoConstraints = false
@@ -1578,15 +1748,13 @@ final class VLCPlayerViewController: UIViewController {
         let icon = UIImageView(image: UIImage(
             systemName: forward ? "goforward.\(seconds)" : "gobackward.\(seconds)",
             withConfiguration: cfg))
-        icon.tintColor   = .white; icon.contentMode = .scaleAspectFit
+        icon.tintColor   = PlayerTheme.accent; icon.contentMode = .scaleAspectFit
         icon.translatesAutoresizingMaskIntoConstraints = false
 
         let secLabel = UILabel()
         secLabel.text  = (forward ? "+" : "-") + "\(seconds)s"
-        secLabel.font  = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
-        secLabel.textColor = forward
-            ? UIColor(red: 0.45, green: 0.95, blue: 0.55, alpha: 1)
-            : UIColor(red: 1.0,  green: 0.75, blue: 0.30, alpha: 1)
+        secLabel.font  = .monospacedSystemFont(ofSize: 14, weight: .semibold)
+        secLabel.textColor = .white
         secLabel.textAlignment = .center
         secLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1642,7 +1810,7 @@ final class VLCPlayerViewController: UIViewController {
     private func thumbImage(radius: CGFloat) -> UIImage {
         let size = CGSize(width: radius * 2, height: radius * 2)
         return UIGraphicsImageRenderer(size: size).image { ctx in
-            UIColor(hex: "#FF0000").setFill()
+            PlayerTheme.accent.setFill()
             ctx.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
         }
     }
@@ -1711,6 +1879,7 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                 break
 
             case .playing:
+                self.setBackdrop(visible: false)
                 self.startDisplayLink()
                 let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .medium)
                 self.playButton.setImage(UIImage(systemName: "pause.fill", withConfiguration: cfg), for: .normal)
@@ -1738,6 +1907,7 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                 self.showResumePlaybackOverlay(position: pos, timestamp: timestamp)
 
             case .paused:
+                self.setBackdrop(visible: true)
                 self.stopDisplayLink(); self.stopAutoSaveTimer()
                 let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .medium)
                 self.playButton.setImage(UIImage(systemName: "play.fill", withConfiguration: cfg), for: .normal)
@@ -1895,7 +2065,7 @@ final class SubtitleMenuSheetVC: UIViewController {
         // ── Header icon + title/subtitle ──────────────────────────────────────
         let iconView = UIImageView(image: UIImage(systemName: "captions.bubble.fill",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)))
-        iconView.tintColor   = UIColor(hex: "#FF0000")
+        iconView.tintColor   = PlayerTheme.accent
         iconView.contentMode = .scaleAspectFit
         iconView.translatesAutoresizingMaskIntoConstraints = false
 

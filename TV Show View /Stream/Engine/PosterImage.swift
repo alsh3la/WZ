@@ -88,11 +88,14 @@ struct PosterCard: View {
     var width: CGFloat? = nil
     /// false where the caller builds its own long-press menu (My Library).
     var menu = true
+    /// Optional chip drawn flush in the poster's bottom-right corner (My Library's unwatched count).
+    var cornerOverlay: AnyView? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             PosterImage(url: hub.posters.url(for: item.id) ?? item.poster, title: item.name)
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay(alignment: .bottomTrailing) { cornerOverlay }   // before the clip, so the poster rounds its corner
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
             Text(item.name)

@@ -1221,6 +1221,8 @@ struct BrowserSettingsView: View {
                 detail: "Keep audio and video playing when you leave the app",
                 isOn: $store.backgroundPlayback
             )
+            BSDivider()
+            BrowserTopBarSettingsRow()
         }
     }
 

@@ -101,8 +101,9 @@ struct LibraryEntry: Identifiable, Hashable {
         "swift", "js", "ts", "css", "html", "py", "sh", "c", "h", "m", "cpp", "java", "gpc"
     ]
 
+    /// Content-sniffed: true only when the file really decodes as UTF-8 text (any extension).
     var isEditableText: Bool {
-        !isDirectory && Self.editableExtensions.contains(url.pathExtension.lowercased())
+        !isDirectory && LibraryFileDetector.info(for: url).isText
     }
 }
 

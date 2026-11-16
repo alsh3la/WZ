@@ -62,8 +62,7 @@ struct DriveToastCard: View {
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle().fill(toast.tint.opacity(0.18))
-                Circle().stroke(toast.tint.opacity(0.45), lineWidth: 1)
+                Circle().fill(toast.tint.opacity(0.16))
                 Image(systemName: toast.symbol)
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(toast.tint)
@@ -90,14 +89,13 @@ struct DriveToastCard: View {
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(LibraryTheme.bar))
         .overlay(alignment: .bottom) {
-            Capsule().fill(toast.tint.opacity(0.7))
+            Capsule().fill(toast.tint.opacity(0.55))
                 .frame(height: 2)
                 .scaleEffect(x: drain ? 0.001 : 1, anchor: .leading)
                 .padding(.horizontal, 18).padding(.bottom, 7)
         }
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .stroke(toast.tint.opacity(0.5), lineWidth: 1))
-        .shadow(color: toast.tint.opacity(0.25), radius: 14)
+            .stroke(LibraryTheme.stroke, lineWidth: 1))
         .offset(y: drag)
         .opacity(1 - Double(min(drag, 60)) / 120)
         .gesture(

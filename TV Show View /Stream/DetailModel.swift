@@ -90,7 +90,7 @@ struct MediaDetailView: View {
                     hero
                     VStack(alignment: .leading, spacing: 22) {
                         switch model.phase {
-                        case .loading: ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 30)
+                        case .loading: detailSkeleton
                         case .failed(let message): failure(message)
                         case .loaded: if let d = detail { loaded(d).transition(.opacity) }
                         }
@@ -161,6 +161,33 @@ struct MediaDetailView: View {
 
     private var backdropURL: URL? {
         hub.backdrops.url(for: item.id) ?? detail?.background ?? detail?.poster ?? item.poster
+    }
+
+    /// Placeholder with the shape of the loaded screen (overview, season chips, episode rows).
+    private var detailSkeleton: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(0..<3, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 5).fill(BS.cardFill)
+                        .frame(height: 11).frame(maxWidth: i == 2 ? 200 : .infinity).shimmering()
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { _ in Capsule().fill(BS.cardFill).frame(width: 72, height: 32).shimmering() }
+            }
+            ForEach(0..<4, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BS.cardFill).frame(width: 120, height: 68).shimmering()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().fill(BS.cardFill).frame(width: 150, height: 12).shimmering()
+                        Capsule().fill(BS.cardFill).frame(width: 90, height: 10).shimmering()
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.top, 12)
+        .accessibilityHidden(true)
     }
 
     private var hero: some View {
@@ -639,8 +666,12 @@ private struct HeroBackdrop: View {
     let url: URL?
     let title: String
 
+    @State private var sharp = false
+
     var body: some View {
         PosterImage(url: url, title: title)
+            .blur(radius: sharp ? 0 : 20)   // arrives soft, settles sharp
+            .onAppear { withAnimation(.easeOut(duration: 0.6)) { sharp = true } }
             .overlay(
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0.0),

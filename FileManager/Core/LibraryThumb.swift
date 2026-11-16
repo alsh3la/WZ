@@ -4,14 +4,8 @@
 //
 //  Created by rs on 19/10/2026.
 //
-
-
-//
-//  LibraryTile.swift
 //  Library tab: thumbnails, tile view, custom screen background.
-//
-//  Part of the Library tab split (FileManager.swift, LibraryTile.swift,
-//  LibraryFolderView.swift, LibraryMovePicker.swift).
+//  Folders draw the Orbit folder icon (LibraryOrbitDesign.swift).
 //
 
 import SwiftUI
@@ -49,9 +43,15 @@ struct LibraryTile: View {
     var corner: CGFloat = 10
 
     @State private var thumb: UIImage?
+    @State private var sniffed: LibraryFileType?    // refined by content sniffing (unknown extensions)
+
+    private var fileType: LibraryFileType { sniffed ?? LibraryFileType.quick(entry.url) }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        if entry.isDirectory { folderTile } else { fileTile }
+    }
+
+    private var frame: some View {
         Group {
             if let side {
                 Color.clear.frame(width: side, height: side)
@@ -59,37 +59,55 @@ struct LibraryTile: View {
                 Color.clear.aspectRatio(1, contentMode: .fit)
             }
         }
-        .overlay {
-            ZStack {
-                Rectangle().fill(entry.tileGradient)
+    }
+
+    private var folderTile: some View {
+        frame.overlay {
+            GeometryReader { g in
+                OrbitFolderIcon(tint: entry.tint, symbol: entry.folderGlyph,
+                                side: min(g.size.width, g.size.height))
+                    .frame(width: g.size.width, height: g.size.height)
+            }
+        }
+    }
+
+    private var fileTile: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        return frame
+            .overlay {
                 if let thumb {
-                    Image(uiImage: thumb).resizable().scaledToFill()
-                    if entry.kind == .video {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(7)
-                            .background(Color.black.opacity(0.45), in: Circle())
+                    ZStack {
+                        Color.clear
+                            .overlay { Image(uiImage: thumb).resizable().scaledToFill() }
+                            .clipped()
+                        if entry.kind == .video {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(7)
+                                .background(Color.black.opacity(0.45), in: Circle())
+                        }
                     }
+                    .clipShape(shape)
                 } else {
-                    Image(systemName: entry.icon)
-                        .font(.system(size: iconSize, weight: .medium))
-                        .foregroundColor(entry.tint)
+                    GeometryReader { g in
+                        OrbitTypeIcon(type: fileType, side: min(g.size.width, g.size.height))
+                            .frame(width: g.size.width, height: g.size.height)
+                    }
                 }
             }
-        }
-        .clipShape(shape)
-        .overlay {
-            // outline only on icon tiles; real artwork / thumbnails stay clean
-            if thumb == nil { shape.stroke(entry.tint.opacity(0.22), lineWidth: 1) }
-        }
-        .task(id: entry.url) {
-            if entry.kind == .image {
-                thumb = await LibraryThumb.load(entry.url, maxPixel: 360)
-            } else if LibraryMediaThumb.supports(entry.url) {
-                thumb = await LibraryMediaThumb.load(entry.url, maxPixel: 360)
+            .task(id: entry.url) {
+                if entry.kind == .image {
+                    thumb = await LibraryThumb.load(entry.url, maxPixel: 360)
+                } else if LibraryMediaThumb.supports(entry.url) {
+                    thumb = await LibraryMediaThumb.load(entry.url, maxPixel: 360)
+                }
+                if thumb == nil, LibraryFileType.quick(entry.url) == .binary {
+                    let u = entry.url
+                    let t = await Task.detached(priority: .utility) { LibraryFileDetector.info(for: u).type }.value
+                    if t != .binary { sniffed = t }
+                }
             }
-        }
     }
 }
 

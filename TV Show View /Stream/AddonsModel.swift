@@ -142,6 +142,12 @@ final class AddonsModel {
         await load()
     }
 
+    func move(_ addon: AddonInfo, by offset: Int) async {
+        await client.moveAddon(manifestURL: addon.manifestURL, by: offset)
+        didChange = true
+        await load()
+    }
+
     func setEnabled(_ addon: AddonInfo, _ on: Bool) async {
         await client.setEnabled(on, manifestURL: addon.manifestURL)
         didChange = true

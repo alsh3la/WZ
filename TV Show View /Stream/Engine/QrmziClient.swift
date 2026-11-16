@@ -39,6 +39,20 @@ public struct PluginLink: Codable, Sendable, Hashable {
     public var enabled: Bool
 }
 
+/// Progressive Discover feed from `QrmziClient.discoverStream`.
+public enum DiscoverEvent: Sendable {
+    /// One add-on's catalogs (add-on position `order`), announced the moment its manifest answers.
+    case rows(order: Int, refs: [CatalogRef])
+    /// First page of one catalog (`refID` = `CatalogRef.id`); empty when it failed or has nothing.
+    case items(refID: String, items: [CatalogItem])
+    /// The previous run's first page of that catalog, from disk. Paint it now; `items` replaces it when the network answers.
+    case stale(refID: String, items: [CatalogItem])
+    /// That catalog failed (not "empty"); `message` is short and user-facing.
+    case failed(refID: String, message: String)
+    /// An enabled add-on's manifest couldn't be loaded at all.
+    case offline(name: String)
+}
+
 public actor QrmziClient {
     public static let shared = QrmziClient()
 
@@ -56,7 +70,7 @@ public actor QrmziClient {
     private var saved: [Saved]
     private var clients: [URL: AddonClient] = [:]
     private var byManifestID: [String: AddonClient] = [:]
-    /// Manifests start empty at launch and load fresh, so "now" is a correct starting point.
+    /// Manifests are revalidated in the background at first use after launch (they start from the disk copy), so "now" is a correct starting point.
     private var lastRefresh = Date()
     private var refreshing = false
     /// Version changes found by refreshes since launch (shown in the Add-ons screen).
@@ -83,15 +97,32 @@ public actor QrmziClient {
     // MARK: Add-ons
 
     public func addons() async -> [AddonInfo] {
-        await loadAll().map { l in
+        var out: [AddonInfo] = []
+        for l in await loadAll() {
             let m = l.manifest
-            return AddonInfo(
+            var info = AddonInfo(
                 id: m?.id ?? l.url.absoluteString, name: m?.name ?? l.url.host ?? "Add-on",
                 version: m?.version, description: m?.description, logo: .lenientSecure(m?.logo),
                 manifestURL: l.url, enabled: l.enabled, isLoaded: m != nil,
                 resources: m?.resources.map(\.name) ?? [], types: m?.types ?? []
             )
+            info.status = m == nil ? .unreachable : await client(for: l.url).status()
+            out.append(info)
         }
+        return out
+    }
+
+    /// Short user-facing reason for a failed request.
+    static func describe(_ error: Error) -> String {
+        if let e = error as? URLError {
+            switch e.code {
+            case .timedOut: return "Timed out"
+            case .notConnectedToInternet, .networkConnectionLost: return "No connection"
+            default: return "Can't reach add-on"
+            }
+        }
+        if case AddonError.http(let code) = error { return "Server error \(code)" }
+        return "Couldn't load"
     }
 
     // MARK: Refresh
@@ -216,12 +247,22 @@ public actor QrmziClient {
         clients[manifestURL] = nil
         byManifestID[manifestURL.absoluteString] = nil
         updates[manifestURL] = nil
+        AddonDiskCache.remove(manifestURL)
         persist()
     }
 
     public func setEnabled(_ enabled: Bool, manifestURL: URL) {
         guard let i = saved.firstIndex(where: { $0.url == manifestURL }) else { return }
         saved[i].enabled = enabled
+        persist()
+    }
+
+    /// Moves an add-on up (-1) or down (+1) in the saved list. The order decides rail order and result tie-breaks.
+    public func moveAddon(manifestURL: URL, by offset: Int) {
+        guard let i = saved.firstIndex(where: { $0.url == manifestURL }) else { return }
+        let j = i + offset
+        guard saved.indices.contains(j) else { return }
+        saved.swapAt(i, j)
         persist()
     }
 
@@ -354,32 +395,151 @@ public actor QrmziClient {
     /// Catalogs that can be listed without a query.
     public func catalogs() async -> [CatalogRef] { await refs { $0.isBrowsable } }
 
-    public func items(in ref: CatalogRef, skip: Int = 0, genre: String? = nil) async throws -> [CatalogItem] {
-        guard let c = await client(forAddonID: ref.addonID) else { throw AddonError.notFound }
-        return try await c.catalog(type: ref.type, id: ref.catalogID, skip: skip, genre: genre)
+    public func items(in ref: CatalogRef, skip: Int = 0, genre: String? = nil, bypassCache: Bool = false) async throws -> [CatalogItem] {
+        guard let c = client(forAddonID: ref.addonID) else { throw AddonError.notFound }
+        return try await c.catalog(type: ref.type, id: ref.catalogID, skip: skip, genre: genre, bypassCache: bypassCache)
     }
 
     /// Searches up to 12 search-capable catalogs in parallel; results keep addon order, deduplicated.
     /// `mergeAcrossAddons: false` (Linked Source picker) keeps the same id when two add-ons list it, and searches up
     /// to 24 catalogs, so add-ons with many catalogs are all asked.
     public func search(_ query: String, mergeAcrossAddons: Bool = true) async -> [CatalogItem] {
-        var jobs: [(AddonClient, String, String)] = []
-        for l in await loadAll() where l.enabled {
-            for cat in l.manifest?.catalogs ?? [] where cat.supportsSearch { jobs.append((l.client, cat.type, cat.id)) }
+        var buckets: [(order: Int, items: [CatalogItem])] = []
+        for await b in searchBatches(query, mergeAcrossAddons: mergeAcrossAddons) { buckets.append(b) }
+        return Self.mergeResults(buckets, query: query, mergeAcrossAddons: mergeAcrossAddons)
+    }
+
+    /// Progressive search: every enabled add-on loads its own manifest, then its search-capable catalogs are asked
+    /// right away, and each catalog's items are yielded the moment IT answers. A slow or dead add-on can't hold up
+    /// the others. `order` (add-on position, then catalog position) lets `mergeResults` restore add-on order.
+    /// Catalogs asked in total: 12 (24 when `mergeAcrossAddons` is false), first come first served.
+    public func searchBatches(_ query: String, mergeAcrossAddons: Bool = true) -> AsyncStream<(order: Int, items: [CatalogItem])> {
+        let cap = mergeAcrossAddons ? 12 : 24
+        let jobs: [(Int, AddonClient)] = saved.enumerated().compactMap { pair in
+            pair.element.enabled ? (pair.offset, client(for: pair.element.url)) : nil
         }
-        jobs = Array(jobs.prefix(mergeAcrossAddons ? 12 : 24))
-        var results = [[CatalogItem]](repeating: [], count: jobs.count)
-        await withTaskGroup(of: (Int, [CatalogItem]).self) { group in
-            for (i, job) in jobs.enumerated() {
-                group.addTask { (i, (try? await job.0.catalog(type: job.1, id: job.2, search: query)) ?? []) }
+        return AsyncStream { continuation in
+            guard !jobs.isEmpty else { continuation.finish(); return }
+            let task = Task {
+                await withTaskGroup(of: SearchPart.self) { group in
+                    for (i, c) in jobs {
+                        group.addTask {
+                            let m = try? await c.manifest()
+                            return SearchPart.manifest(i, c, m)
+                        }
+                    }
+                    var budget = cap
+                    for await part in group {
+                        switch part {
+                        case let .manifest(i, c, m):
+                            guard let m else { break }
+                            for (j, cat) in (m.catalogs ?? []).enumerated() where cat.supportsSearch && budget > 0 {
+                                budget -= 1
+                                let type = cat.type, cid = cat.id
+                                group.addTask {
+                                    let items = (try? await c.catalog(type: type, id: cid, search: query)) ?? []
+                                    return SearchPart.items(i * 1000 + j, items)
+                                }
+                            }
+                        case let .items(order, items):
+                            if !items.isEmpty { continuation.yield((order: order, items: items)) }
+                        }
+                    }
+                }
+                continuation.finish()
             }
-            for await (i, items) in group { results[i] = items }
+            continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    private enum SearchPart: Sendable {
+        case manifest(Int, AddonClient, AddonManifest?)
+        case items(Int, [CatalogItem])
+    }
+
+    /// Orders the buckets from `searchBatches` by add-on position, dedupes, and ranks.
+    static func mergeResults(_ buckets: [(order: Int, items: [CatalogItem])], query: String, mergeAcrossAddons: Bool) -> [CatalogItem] {
         var seen = Set<String>()
-        let unique = results.flatMap { $0 }.filter {
+        let unique = buckets.sorted { $0.order < $1.order }.flatMap { $0.items }.filter {
             seen.insert(mergeAcrossAddons ? "\($0.type)|\($0.itemID)" : "\($0.addonID)|\($0.type)|\($0.itemID)").inserted
         }
-        return Self.ranked(unique, for: query)
+        return ranked(unique, for: query)
+    }
+
+    // MARK: Progressive Discover
+
+    /// Home-screen feed: each add-on's catalogs are announced as soon as ITS manifest answers (`rows`), then their
+    /// first pages stream in (`items`, 6 catalogs in flight). At most `perAddon` catalogs per add-on, `total` overall.
+    /// `bypassCache` (pull-to-refresh) skips the catalog memory cache so first pages are fetched fresh.
+    public func discoverStream(perAddon: Int = 4, total: Int = 40, parallel: Int = 6, bypassCache: Bool = false) -> AsyncStream<DiscoverEvent> {
+        let jobs: [(Int, URL, AddonClient)] = saved.enumerated().compactMap { pair in
+            pair.element.enabled ? (pair.offset, pair.element.url, client(for: pair.element.url)) : nil
+        }
+        return AsyncStream { continuation in
+            guard !jobs.isEmpty else { continuation.finish(); return }
+            let task = Task {
+                await withTaskGroup(of: DiscoverPart.self) { group in
+                    for (i, url, c) in jobs {
+                        group.addTask {
+                            let m = try? await c.manifest()
+                            return DiscoverPart.manifest(i, url, c, m)
+                        }
+                    }
+                    var pending: [(CatalogRef, AddonClient)] = []
+                    var inFlight = 0
+                    var accepted = 0
+                    for await part in group {
+                        switch part {
+                        case let .manifest(i, url, c, m):
+                            if m == nil { continuation.yield(.offline(name: url.host ?? url.absoluteString)) }
+                            if let m {
+                                var refs: [CatalogRef] = []
+                                for cat in m.catalogs ?? [] where cat.isBrowsable {
+                                    guard refs.count < perAddon, accepted + refs.count < total else { break }
+                                    refs.append(CatalogRef(addonID: url.absoluteString, addonName: m.name, type: cat.type,
+                                                           catalogID: cat.id, title: cat.name ?? cat.id,
+                                                           supportsSearch: cat.supportsSearch, supportsSkip: cat.supportsSkip,
+                                                           genres: cat.genres))
+                                }
+                                accepted += refs.count
+                                if !refs.isEmpty {
+                                    continuation.yield(.rows(order: i, refs: refs))
+                                    for ref in refs {
+                                        if let cached = await c.cachedFirstPage(type: ref.type, id: ref.catalogID) {
+                                            continuation.yield(.stale(refID: ref.id, items: cached))
+                                        }
+                                    }
+                                    pending.append(contentsOf: refs.map { ($0, c) })
+                                }
+                            }
+                        case let .items(refID, items, failure):
+                            inFlight -= 1
+                            if let failure { continuation.yield(.failed(refID: refID, message: failure)) }
+                            else { continuation.yield(.items(refID: refID, items: items)) }
+                        }
+                        while inFlight < parallel, !pending.isEmpty {
+                            let (ref, c) = pending.removeFirst()
+                            inFlight += 1
+                            group.addTask {
+                                do {
+                                    let items = try await c.catalog(type: ref.type, id: ref.catalogID, bypassCache: bypassCache)
+                                    return DiscoverPart.items(ref.id, items, nil)
+                                } catch {
+                                    return DiscoverPart.items(ref.id, [], QrmziClient.describe(error))
+                                }
+                            }
+                        }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private enum DiscoverPart: Sendable {
+        case manifest(Int, URL, AddonClient, AddonManifest?)
+        case items(String, [CatalogItem], String?)   // last = failure message
     }
 
     // MARK: Detail and streams
@@ -387,7 +547,7 @@ public actor QrmziClient {
     public func detail(for item: CatalogItem) async throws -> MediaDetail {
         var lastError: Error = AddonError.notFound
         var tried = Set<String>()
-        if let c = await client(forAddonID: item.addonID) {
+        if let c = client(forAddonID: item.addonID) {
             tried.insert(item.addonID)
             do { return try await c.detail(type: item.type, id: item.itemID) }
             catch {
@@ -397,17 +557,31 @@ public actor QrmziClient {
                 if servesMeta { throw error }
             }
         }
-        for l in await loadAll() where l.enabled {
-            guard let m = l.manifest, !tried.contains(l.url.absoluteString), m.supports("meta", type: item.type, id: item.itemID) else { continue }
-            do { return try await l.client.detail(type: item.type, id: item.itemID) } catch { lastError = error }
+        // Fallback: the other enabled add-ons are asked in parallel, each loading its own manifest; the first
+        // one that serves meta for this id AND succeeds wins, so a dead add-on can't hold the others up.
+        let others = saved.filter { $0.enabled && !tried.contains($0.url.absoluteString) }.map { client(for: $0.url) }
+        guard !others.isEmpty else { throw lastError }
+        let type = item.type, id = item.itemID
+        let found: MediaDetail? = await withTaskGroup(of: MediaDetail?.self) { group in
+            for c in others {
+                group.addTask {
+                    guard let m = try? await c.manifest(), m.supports("meta", type: type, id: id) else { return nil }
+                    return try? await c.detail(type: type, id: id)
+                }
+            }
+            for await d in group {
+                if let d { group.cancelAll(); return d }
+            }
+            return nil
         }
+        if let found { return found }
         throw lastError
     }
 
     /// How many streams ONE title's own add-on lists for its first regular episode (or the movie). nil: couldn't be loaded.
     /// Lets the Linked Source picker tell look-alike entries apart ("this one has 14 sources, that one 3").
     public func sourceCount(for item: CatalogItem) async -> Int? {
-        guard let c = await client(forAddonID: item.addonID),
+        guard let c = client(forAddonID: item.addonID),
               let d = try? await c.detail(type: item.type, id: item.itemID) else { return nil }
         guard let ep = d.episodes.first(where: { $0.season != 0 }) ?? d.episodes.first,
               let r = try? await c.streams(type: ep.type, id: ep.id) else { return nil }
@@ -416,15 +590,15 @@ public actor QrmziClient {
 
     /// Streams from every enabled addon that serves this id. Played by VLC, so every container is kept.
     public func streams(for episode: Episode) async throws -> [StreamSource] {
-        let capable = await loadAll().filter {
-            $0.enabled && ($0.manifest?.supports("stream", type: episode.type, id: episode.id) ?? false)
-        }
-        guard !capable.isEmpty else { throw AddonError.noStreams }
-        var buckets = [[StreamSource]](repeating: [], count: capable.count)
+        let type = episode.type, id = episode.id
+        let jobs = saved.filter(\.enabled).map { client(for: $0.url) }
+        var buckets = [[StreamSource]](repeating: [], count: jobs.count)
         await withTaskGroup(of: (Int, [StreamSource]).self) { group in
-            for (i, l) in capable.enumerated() {
-                let c = l.client
-                group.addTask { (i, (try? await c.streams(type: episode.type, id: episode.id))?.sources ?? []) }
+            for (i, c) in jobs.enumerated() {
+                group.addTask {   // each add-on loads its own manifest: no waiting for all manifests first
+                    guard let m = try? await c.manifest(), m.supports("stream", type: type, id: id) else { return (i, []) }
+                    return (i, (try? await c.streams(type: type, id: id))?.sources ?? [])
+                }
             }
             for await (i, list) in group { buckets[i] = list }
         }
@@ -479,15 +653,16 @@ public actor QrmziClient {
 
     /// Subtitles from every enabled add-on that offers the `subtitles` resource for this id.
     public func subtitles(for episode: Episode) async -> [Subtitle] {
-        let capable = await loadAll().filter {
-            $0.enabled && ($0.manifest?.supports("subtitles", type: episode.type, id: episode.id) ?? false)
-        }
-        guard !capable.isEmpty else { return [] }
-        var buckets = [[Subtitle]](repeating: [], count: capable.count)
+        let type = episode.type, id = episode.id
+        let jobs = saved.filter(\.enabled).map { client(for: $0.url) }
+        guard !jobs.isEmpty else { return [] }
+        var buckets = [[Subtitle]](repeating: [], count: jobs.count)
         await withTaskGroup(of: (Int, [Subtitle]).self) { group in
-            for (i, l) in capable.enumerated() {
-                let c = l.client
-                group.addTask { (i, (try? await c.subtitles(type: episode.type, id: episode.id)) ?? []) }
+            for (i, c) in jobs.enumerated() {
+                group.addTask {
+                    guard let m = try? await c.manifest(), m.supports("subtitles", type: type, id: id) else { return (i, []) }
+                    return (i, (try? await c.subtitles(type: type, id: id)) ?? [])
+                }
             }
             for await (i, list) in group { buckets[i] = list }
         }
@@ -508,10 +683,13 @@ public actor QrmziClient {
         return c
     }
 
-    private func client(forAddonID id: String) async -> AddonClient? {
+    /// Resolved from the saved list directly, so no manifest has to load first (a dead add-on can't block this).
+    private func client(forAddonID id: String) -> AddonClient? {
         if let c = byManifestID[id] { return c }
-        _ = await loadAll()
-        return byManifestID[id]
+        guard let s = saved.first(where: { $0.url.absoluteString == id }) else { return nil }
+        let c = client(for: s.url)
+        byManifestID[id] = c
+        return c
     }
 
     private func loadAll() async -> [Loaded] {

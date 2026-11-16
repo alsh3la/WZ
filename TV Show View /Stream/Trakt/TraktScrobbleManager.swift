@@ -93,8 +93,8 @@ final class TraktScrobbleManager {
             pausePlayback()
         case .idle, .failed:
             if let current = session { endSession(finalProgress: current.lastProgress) }
-        case .resolving, .starting:
-            break   // transient (start-up or failover); keep the session as is
+        case .resolving, .starting, .reconnecting, .waitingForNetwork:
+            break   // transient (start-up, reconnect or no network); keep the session as is
         }
     }
 

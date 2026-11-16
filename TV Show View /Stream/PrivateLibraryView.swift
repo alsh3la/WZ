@@ -395,6 +395,7 @@ struct PrivateLibraryView: View {
             title: "My Library",
             onBack: { dismiss() }
         ) {
+            calendarLink
             filterChips
             if visible.isEmpty {
                 BSEmpty(symbol: emptySymbol, text: emptyText)
@@ -408,6 +409,7 @@ struct PrivateLibraryView: View {
             Color.clear.frame(height: bottomInset)   // last row scrolls clear of the tab bar
         }
         .swipeBack()
+        .navigationDestination(for: TVCalendarRoute.self) { _ in TVCalendarView() }
         .alert(editorTitle, isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })) {
             TextField("Collection name", text: $draftName)
             Button("Save") { commitEditor() }
@@ -442,6 +444,41 @@ struct PrivateLibraryView: View {
         case .movies: return "No favorite movies yet."
         case .collection: return "Nothing in this collection yet. Press and hold a title and choose Add to Collection."
         }
+    }
+
+    // MARK: TV Calendar
+
+    /// Pushes the full-screen TV Calendar (air times from TVMaze) for the favorite TV shows.
+    private var calendarLink: some View {
+        let count = hub.favorites.entries.filter(\.isShow).count
+        return NavigationLink(value: TVCalendarRoute()) {
+            HStack(spacing: 12) {
+                Image(systemName: "calendar")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("TV Calendar")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(count == 0 ? "Favorite a TV show to see when it airs"
+                                    : "Air times for \(count) favorite \(count == 1 ? "show" : "shows")")
+                        .font(.system(size: 12))
+                        .foregroundColor(BS.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(BS.tertiary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BS.cardFill))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CardPressStyle())
     }
 
     // MARK: Chips
@@ -501,7 +538,10 @@ struct PrivateLibraryView: View {
     private var grid: some View {
         LazyVGrid(columns: columns, spacing: 16) {
             ForEach(visible) { entry in
-                NavigationLink(value: entry.catalogItem) { PosterCard(item: entry.catalogItem, menu: false) }
+                NavigationLink(value: entry.catalogItem) {
+                    PosterCard(item: entry.catalogItem, menu: false,
+                               cornerOverlay: entry.isShow ? AnyView(UnwatchedBadge(item: entry.catalogItem)) : nil)
+                }
                     .buttonStyle(.plain)
                     .contextMenu { menu(for: entry) }
             }
@@ -541,6 +581,71 @@ struct PrivateLibraryView: View {
             withAnimation { hub.favorites.remove(entry.id) }
         } label: {
             Label("Remove from Favorites", systemImage: "heart.slash")
+        }
+    }
+}
+
+
+// MARK: - Unwatched badge
+
+/// Titles' episode lists, kept for the session so scrolling the grid doesn't reload them.
+@MainActor
+private enum LibraryDetailCache {
+    static var details: [String: MediaDetail] = [:]
+}
+
+/// Number of unwatched episodes on a favorite's poster. Shown only when the show has progress
+/// (at least one episode watched or partly watched) and something is still left. Specials and added
+/// (filler) rows are not counted.
+///
+/// Fix: the `.task` used to hang off a `Group` whose content is empty until the detail has loaded.
+/// SwiftUI does not run `.task` / `.onAppear` on an empty view, so the detail was never fetched and the
+/// badge never appeared. The task now sits on an always-present (invisible) anchor view.
+private struct UnwatchedBadge: View {
+    @Environment(StreamingHub.self) private var hub
+    let item: CatalogItem
+    @State private var detail: MediaDetail?
+
+    private var count: Int? {
+        guard let d = detail, d.episodes.count > 1 else { return nil }
+        let store = hub.engine.progress
+        let regular = d.episodes.filter { !$0.isFiller && $0.season != 0 }
+        var started = false
+        var left = 0
+        for ep in regular {
+            let key = ProgressStore.key(d.addonID, ep.id)
+            if let e = store.entry(for: key), e.watched || e.position >= 10 { started = true }
+            if !store.isWatched(key) { left += 1 }
+        }
+        return started && left > 0 ? left : nil
+    }
+
+    var body: some View {
+        let _ = hub.progressVersion   // re-read after the player closes or episodes are marked
+        ZStack {
+            // Always in the hierarchy, so the task below always runs.
+            Color.clear.frame(width: 1, height: 1)
+            if let n = count {
+                Text("\(n)")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 20, minHeight: 18)
+                    .background(UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 0,
+                                                       bottomTrailingRadius: 0, topTrailingRadius: 0, style: .continuous)
+                        .fill(BS.link))
+                    .accessibilityLabel("\(n) unwatched episodes")
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.2), value: count)
+        .task(id: item.id) {
+            if let hit = LibraryDetailCache.details[item.id] { detail = hit; return }
+            guard let loaded = try? await hub.client.detail(for: item) else { return }
+            LibraryDetailCache.details[item.id] = loaded
+            detail = loaded
         }
     }
 }

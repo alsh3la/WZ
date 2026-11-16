@@ -83,6 +83,9 @@ public struct AddonManifest: Decodable, Sendable {
 }
 
 /// What the app shows in an "installed addons" list.
+/// Health of an add-on as seen by recent requests (not a ping).
+public enum AddonStatus: Sendable, Hashable { case unknown, ok, slow, unreachable }
+
 public struct AddonInfo: Identifiable, Hashable, Sendable {
     public let id: String            // manifest id once loaded, else the manifest URL
     public let name: String
@@ -94,6 +97,7 @@ public struct AddonInfo: Identifiable, Hashable, Sendable {
     public let isLoaded: Bool
     public let resources: [String]
     public let types: [String]
+    public var status: AddonStatus = .unknown
 }
 
 /// One browsable/searchable catalog of one addon.

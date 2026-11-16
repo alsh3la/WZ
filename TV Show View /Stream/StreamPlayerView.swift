@@ -63,7 +63,7 @@ struct StreamPlayerView: View {
 
     private var isBusy: Bool {
         switch engine.state {
-        case .resolving, .starting: return true
+        case .resolving, .starting, .reconnecting, .waitingForNetwork: return true
         default: return false
         }
     }
@@ -824,7 +824,9 @@ struct StreamPlayerView: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 40)
                 HStack(spacing: 12) {
-                    pill("Retry", primary: true) { if let ep = engine.episode { engine.play(ep) } }
+                    pill("Retry", primary: true) {
+                        if let ep = engine.episode { engine.play(ep, startAt: engine.position > 5 ? engine.position : nil) }   // not up to 5s stale
+                    }
                     pill("Close", primary: false) { hub.closePlayer() }
                 }
             }
@@ -832,8 +834,12 @@ struct StreamPlayerView: View {
     }
 
     private var statusText: String {
-        if case .starting(let server) = engine.state { return "Starting \(server)…" }
-        return "Finding streams…"
+        switch engine.state {
+        case .starting(let server): return "Starting \(server)…"
+        case .reconnecting(let attempt, let total): return "Reconnecting… \(attempt)/\(total)"
+        case .waitingForNetwork: return "Waiting for network…"
+        default: return "Finding streams…"
+        }
     }
 
     private func pill(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {

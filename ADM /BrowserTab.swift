@@ -30,7 +30,8 @@ struct BrowserTab: Identifiable, Equatable {
     /// Persisted across launches so each tab finds its saved thumbnail and state.
     var id: UUID = UUID()
     var url: URL? = nil
-    var addressText: String = "https://Google.com"
+    /// Empty = a fresh tab that shows the Home Screen (BrowserHomeView).
+    var addressText: String = ""
     /// Private tab: no history, no persisted cookies/cache, cookies never
     /// copied to the shared download cookie jar.
     var isIncognito: Bool = false
@@ -43,10 +44,10 @@ struct BrowserTab: Identifiable, Equatable {
     var interactionData: Data? = nil
 
     /// What to show on the tab card — the page's host if it's loaded one,
-    /// otherwise the raw address text so a fresh/blank tab isn't unlabeled.
+    /// otherwise the raw address text; an empty tab is labelled "Home".
     var displayTitle: String {
         if let host = url?.host, !host.isEmpty { return host }
-        return addressText
+        return addressText.isEmpty ? "Home" : addressText
     }
 
     // Images compared by identity so SwiftUI diffing stays cheap.

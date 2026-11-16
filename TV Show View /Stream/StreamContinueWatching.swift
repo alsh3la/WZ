@@ -39,8 +39,14 @@ struct ContinueEntry: Codable, Identifiable, Hashable {
     /// Best image for the vertical card: the poster, then the episode still. nil shows the first-letter placeholder.
     var cardImage: URL? { poster ?? thumbnail }
 
-    /// Same title across add-ons.
-    var titleKey: String { "\(type.lowercased())|\(itemID)" }
+    /// Same title across add-ons and languages: keyed by the IMDb id when the id carries one (so an Arabic-titled
+    /// and an English-titled entry of one show collapse into one card), else by type + id.
+    var titleKey: String { Self.titleKey(itemID: itemID, type: type) }
+
+    static func titleKey(itemID: String, type: String) -> String {
+        if let r = itemID.range(of: #"tt\d{5,}"#, options: .regularExpression) { return "imdb|" + itemID[r] }
+        return "\(type.lowercased())|\(itemID)"
+    }
 }
 
 @MainActor
@@ -57,6 +63,7 @@ final class ContinueStore {
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode([ContinueEntry].self, from: data) {
             entries = Self.deduped(decoded)
+            if entries.count != decoded.count { persist() }   // clean up old duplicates on disk too
         }
     }
 
@@ -96,7 +103,7 @@ final class ContinueStore {
 
     /// Removes every entry of this title, whichever add-on it was opened from.
     func removeTitle(_ itemID: String, type: String) {
-        let key = "\(type.lowercased())|\(itemID)"
+        let key = ContinueEntry.titleKey(itemID: itemID, type: type)
         entries.removeAll { $0.titleKey == key }
         persist()
     }
@@ -168,6 +175,16 @@ private struct ContinueCard: View {
                         .frame(height: 4)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if hasNewEpisode {
+                        Text("NEW")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(Capsule().fill(BS.link))
+                            .padding(6)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
             Text(entry.name)
@@ -181,6 +198,22 @@ private struct ContinueCard: View {
         }
         .frame(width: Self.width)
         .contentShape(Rectangle())
+    }
+
+    /// You're caught up and the episode waiting is the newest one TVMaze says has aired.
+    /// Uses TVMaze data already on this device (no network from here), so it shows once that show's data is cached.
+    private var hasNewEpisode: Bool {
+        guard entry.upNext, !entry.single, entry.type.lowercased() != "movie" else { return false }
+        let tv = TVMazeStore.shared
+        guard tv.isEnabled else { return false }
+        let q = tv.query(showKey: entry.itemID, title: entry.name)
+        var latest: (Int, Int)?
+        for e in tv.episodes(for: q) where !e.isSpecial && e.hasAired {
+            guard let n = e.number else { continue }
+            if latest == nil || (e.season, n) > latest! { latest = (e.season, n) }
+        }
+        guard let latest else { return false }
+        return latest == (entry.season, entry.number)
     }
 
     private func subtitle(_ progress: ProgressStore.Entry?) -> String {
