@@ -36,6 +36,9 @@ struct CountdownEvent: Identifiable, Codable, Equatable {
     /// When the countdown was created; drives the progress line. nil for events saved
     /// before this field existed (they simply show no progress).
     var createdAt  : Date? = nil
+    /// Repeat: after the countdown reaches zero it starts again this many days later
+    /// (same time of day). nil / 0 = one-off.
+    var repeatDays : Int? = nil
 
     static let themeAccent  = "theme"
     /// Old default (Violet) — events saved with it are migrated to "theme".
@@ -56,6 +59,42 @@ struct CountdownEvent: Identifiable, Codable, Equatable {
     func components(now: Date = Date()) -> (days: Int, hours: Int, minutes: Int, seconds: Int) {
         let diff = max(0, Int(targetDate.timeIntervalSince(now)))
         return (diff / 86400, (diff % 86400) / 3600, (diff % 3600) / 60, diff % 60)
+    }
+
+    var repeats: Bool { (repeatDays ?? 0) > 0 }
+
+    /// "Every day", "Every week", "Every 10 days" …
+    var repeatLabel: String? { CountdownEvent.repeatLabel(repeatDays) }
+
+    static func repeatLabel(_ days: Int?) -> String? {
+        guard let n = days, n > 0 else { return nil }
+        switch n {
+        case 1:   return "Every day"
+        case 7:   return "Every week"
+        case 14:  return "Every 2 weeks"
+        case 365: return "Every year"
+        default:  return n % 7 == 0 && n <= 70 ? "Every \(n / 7) weeks" : "Every \(n) days"
+        }
+    }
+
+    /// For a repeating countdown that has ended: the same event moved to its next
+    /// occurrence after `now` (whole multiples of `repeatDays`, keeping the time of day).
+    /// `createdAt` becomes the occurrence that just ended, so progress restarts from 0.
+    /// nil when the event doesn't repeat or hasn't ended yet.
+    func nextOccurrence(after now: Date = Date()) -> CountdownEvent? {
+        guard let n = repeatDays, n > 0, targetDate <= now else { return nil }
+        let cal = Calendar.current
+        let elapsed = cal.dateComponents([.day], from: targetDate, to: now).day ?? 0
+        var steps = elapsed / n + 1
+        var next = cal.date(byAdding: .day, value: steps * n, to: targetDate) ?? targetDate
+        while next <= now {                       // DST / partial-day edge cases
+            steps += 1
+            next = cal.date(byAdding: .day, value: steps * n, to: targetDate) ?? now.addingTimeInterval(86_400)
+        }
+        var e = self
+        e.targetDate = next
+        e.createdAt = cal.date(byAdding: .day, value: -n, to: next)
+        return e
     }
 
     /// 0…1 share of the wait that has passed (needs `createdAt`).
@@ -84,11 +123,28 @@ enum CountdownStore {
     static let appGroup = "group.RS.Grim"
     private static var shared: UserDefaults { UserDefaults(suiteName: appGroup) ?? .standard }
 
+    /// Hex of the current Accent Theme, so the widget can draw "theme" events in the same colour.
+    static let themeAccentKey = "CountdownThemeAccentHex"
+
     static func save(_ events: [CountdownEvent]) {
         guard let data = try? JSONEncoder().encode(events) else { return }
         UserDefaults.standard.set(data, forKey: storageKey)
         shared.set(data, forKey: storageKey)            // the widget reads this copy
+        shared.set(themeAccentHex(), forKey: themeAccentKey)
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// Re-sends the theme colour (call when the Accent Theme changes) and refreshes the widget.
+    static func syncThemeToWidget() {
+        shared.set(themeAccentHex(), forKey: themeAccentKey)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private static func themeAccentHex() -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(LibraryTheme.accent).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let c = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", c(r), c(g), c(b))
     }
 
     static func load() -> [CountdownEvent] {
@@ -111,8 +167,24 @@ enum CountdownStore {
             migrated[i].accentHex = CountdownEvent.themeAccent
             changed = true
         }
+        // Repeating countdowns that ended while the app was closed start their next round.
+        if !rollRepeating(&migrated).isEmpty { changed = true }
         if changed { save(migrated) }
         return migrated
+    }
+
+    /// Moves every ended repeating countdown to its next occurrence (in place).
+    /// Returns the moved events so their notifications can be rescheduled. Does not save.
+    @discardableResult
+    static func rollRepeating(_ events: inout [CountdownEvent], now: Date = Date()) -> [CountdownEvent] {
+        var moved: [CountdownEvent] = []
+        for i in events.indices {
+            if let next = events[i].nextOccurrence(after: now) {
+                events[i] = next
+                moved.append(next)
+            }
+        }
+        return moved
     }
 }
 
@@ -152,7 +224,8 @@ enum NotificationManager {
 
         let content = UNMutableNotificationContent()
         content.title = "\(event.icon.glyph)  \(event.title)"
-        content.body  = "Your countdown has reached zero!"
+        content.body  = event.repeatLabel.map { "Your countdown has reached zero! Next round starts now (\($0.lowercased()))." }
+            ?? "Your countdown has reached zero!"
         content.sound = .default
 
         // Pin the time zone so the alert fires at the same absolute moment

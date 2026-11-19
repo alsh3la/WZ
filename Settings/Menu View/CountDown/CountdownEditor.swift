@@ -41,6 +41,8 @@ struct CountdownEditorSheet: View {
     @State private var targetDate: Date
     @State private var accentHex: String
     @State private var category: String
+    /// 0 = doesn't repeat.
+    @State private var repeatDays: Int
     @FocusState private var titleFocused: Bool
 
     init(mode: CDEditorMode, existingCategories: [String] = [], onSave: @escaping (CountdownEvent) -> Void) {
@@ -54,18 +56,21 @@ struct CountdownEditorSheet: View {
             _targetDate = State(initialValue: Self.defaultDate)
             _accentHex = State(initialValue: CountdownEvent.themeAccent)
             _category = State(initialValue: "")
+            _repeatDays = State(initialValue: 0)
         case .edit(let e):
             _title = State(initialValue: e.title)
             _emoji = State(initialValue: e.emoji)
             _targetDate = State(initialValue: e.targetDate)
             _accentHex = State(initialValue: e.accentHex)
             _category = State(initialValue: e.category ?? "")
+            _repeatDays = State(initialValue: e.repeatDays ?? 0)
         case .imported(let ek):
             _title = State(initialValue: ek.title ?? "")
             _emoji = State(initialValue: "📅")
             _targetDate = State(initialValue: ek.startDate)
             _accentHex = State(initialValue: CountdownEvent.themeAccent)
             _category = State(initialValue: ek.calendar?.title ?? "")
+            _repeatDays = State(initialValue: 0)
         }
     }
 
@@ -98,7 +103,8 @@ struct CountdownEditorSheet: View {
     private var draft: CountdownEvent {
         var e = CountdownEvent(title: trimmedTitle.isEmpty ? "Untitled" : trimmedTitle,
                                emoji: emoji, targetDate: targetDate, accentHex: accentHex,
-                               category: trimmedCategory, createdAt: Date())
+                               category: trimmedCategory, createdAt: Date(),
+                               repeatDays: repeatDays > 0 ? repeatDays : nil)
         if case .edit(let original) = mode {
             e.id = original.id
             e.createdAt = original.createdAt ?? Date()
@@ -139,6 +145,8 @@ struct CountdownEditorSheet: View {
                     CDFormSection(title: "Icon") {
                         CountdownIconPicker(raw: $emoji, title: title, accent: accent, autoPick: !isEdit)
                     }
+
+                    repeatSection
 
                     categorySection
 
@@ -305,6 +313,107 @@ struct CountdownEditorSheet: View {
                 .padding(.vertical, 12)
             }
         }
+    }
+
+    // MARK: Repeat
+
+    private static let repeatPresets: [Int] = [1, 7, 14, 30, 365]
+
+    private var repeatsBinding: Binding<Bool> {
+        Binding(get: { repeatDays > 0 },
+                set: { on in
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { repeatDays = on ? 7 : 0 }
+                })
+    }
+
+    private var repeatSection: some View {
+        CDFormSection(title: "Repeat",
+                      footer: repeatDays > 0
+                        ? "When it reaches zero it starts again \(repeatDays == 1 ? "1 day" : "\(repeatDays) days") later, at the same time."
+                        : "Off: the countdown ends and moves to Past.") {
+            Toggle(isOn: repeatsBinding) {
+                HStack(spacing: 10) {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 14))
+                        .foregroundColor(CDStyle.textTertiary)
+                    Text("Repeat after it ends")
+                        .font(.system(size: 15))
+                        .foregroundColor(CDStyle.textPrimary)
+                }
+            }
+            .tint(accent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+
+            if repeatDays > 0 {
+                CDFormDivider()
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Every")
+                            .font(.system(size: 12))
+                            .foregroundColor(CDStyle.textTertiary)
+                        Text(repeatDays == 1 ? "1 day" : "\(repeatDays) days")
+                            .font(CDStyle.numerals(22))
+                            .foregroundColor(CDStyle.textPrimary)
+                            .contentTransition(.numericText())
+                            .animation(.smooth(duration: 0.25), value: repeatDays)
+                    }
+                    Spacer()
+                    Stepper("", value: $repeatDays, in: 1...3650)
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+
+                CDFormDivider()
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Self.repeatPresets, id: \.self) { n in
+                            let on = repeatDays == n
+                            Button {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { repeatDays = n }
+                            } label: {
+                                Text(CountdownEvent.repeatLabel(n) ?? "")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundColor(on ? .black : CDStyle.textPrimary)
+                                    .padding(.horizontal, 12).frame(height: 32)
+                                    .background(Capsule().fill(on ? Color.white : CDStyle.surfaceRaised))
+                                    .overlay(Capsule().strokeBorder(on ? .clear : CDStyle.hairline, lineWidth: 1))
+                            }
+                            .buttonStyle(CDPressStyle(scale: 0.94))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .transition(.opacity)
+
+                if let next = nextRoundDate {
+                    CDFormDivider()
+                    HStack {
+                        Text("Then")
+                            .foregroundColor(CDStyle.textTertiary)
+                        Spacer()
+                        Text(next.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year().hour().minute()))
+                            .foregroundColor(CDStyle.textSecondary)
+                    }
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
+    /// The occurrence after the one being edited (shown as "Then …").
+    private var nextRoundDate: Date? {
+        guard repeatDays > 0 else { return nil }
+        return Calendar.current.date(byAdding: .day, value: repeatDays, to: targetDate)
     }
 
     // MARK: Category

@@ -165,10 +165,15 @@ struct CountdownView: View {
             Button("Delete All", role: .destructive) { wipeAll() }
             Button("Cancel", role: .cancel) {}
         }
-        .onReceive(refresh) { now = $0 }
+        .onReceive(refresh) { date in
+            now = date
+            rollRepeating()
+        }
         .onAppear {
             now = Date()
+            rollRepeating()
             appeared = true
+            CountdownStore.syncThemeToWidget()      // widget "Theme" colour follows the current Accent Theme
             // Reschedule only after the permission answer is known.
             NotificationManager.requestPermission { granted in
                 if granted { NotificationManager.rescheduleAll(events) }
@@ -284,7 +289,15 @@ struct CountdownView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    if let cat = e.trimmedCategory { categoryTag(cat) }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if let cat = e.trimmedCategory { categoryTag(cat) }
+                        if let rep = e.repeatLabel {
+                            Label(rep, systemImage: "repeat")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(CDStyle.textTertiary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
 
                 CDLiveDigits(event: e, size: 34)
@@ -388,6 +401,11 @@ struct CountdownView: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Text(e.targetDate.formatted(.dateTime.hour().minute()))
+                        if e.repeats {
+                            Image(systemName: "repeat")
+                                .font(.system(size: 10, weight: .semibold))
+                                .accessibilityLabel(e.repeatLabel ?? "Repeats")
+                        }
                         if let cat = e.trimmedCategory {
                             Text("·")
                             Text(cat).lineLimit(1)
@@ -512,7 +530,8 @@ struct CountdownView: View {
         events.insert(e, at: 0)
         CountdownStore.save(events)
         NotificationManager.schedule(for: e)
-        if e.isPast { filterRaw = CDFilter.all.rawValue }
+        rollRepeating()   // a repeating countdown saved with a past date starts its next round now
+        if e.isPast && !e.repeats { filterRaw = CDFilter.all.rawValue }
     }
 
     private func update(_ e: CountdownEvent) {
@@ -520,6 +539,17 @@ struct CountdownView: View {
         if let i = events.firstIndex(where: { $0.id == e.id }) { events[i] = e }
         CountdownStore.save(events)
         NotificationManager.schedule(for: e)
+        rollRepeating()
+    }
+
+    /// Repeating countdowns that just ended jump to their next round (and get a new notification).
+    private func rollRepeating() {
+        var copy = events
+        let moved = CountdownStore.rollRepeating(&copy, now: Date())
+        guard !moved.isEmpty else { return }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { events = copy }
+        CountdownStore.save(events)
+        moved.forEach { NotificationManager.schedule(for: $0) }
     }
 
     private func duplicate(_ e: CountdownEvent) {
