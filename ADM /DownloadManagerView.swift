@@ -303,6 +303,15 @@ struct DownloadManagerView: View {
                                     }
                                     .tint(download.state == .paused ? Design.cyan : .orange)
                                 }
+
+                                if case .failed = download.state, !download.isLocal {
+                                    Button {
+                                        engine.retry(download)
+                                    } label: {
+                                        Label("Retry", systemImage: "arrow.clockwise")
+                                    }
+                                    .tint(Design.cyan)
+                                }
                             }
                         }
                     } header: {
@@ -983,6 +992,14 @@ struct MultipartDownloadRowView: View {
                         .padding(.top, 2)
                 } else {
                     segmentedProgressBar
+                }
+
+                if let note = download.note {
+                    Label(note, systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Design.textSecondary)
+                        .lineLimit(1)
+                        .transition(.opacity)
                 }
             }
 

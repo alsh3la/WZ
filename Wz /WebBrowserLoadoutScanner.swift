@@ -51,6 +51,7 @@ final class WebBrowserLoadoutScanner: NSObject {
     }()
 
     private var navigationContinuation: CheckedContinuation<Void, Error>?
+    private var timeoutTask: Task<Void, Never>?
 
     /// Result of a full scan: `order` is the live top-10 slugs in DOM/rank
     /// order exactly as discovered on the meta page (independent of which
@@ -59,6 +60,9 @@ final class WebBrowserLoadoutScanner: NSObject {
     struct ScanResult {
         let order: [String]
         let attachments: [String: [WeaponAttachment]]
+        /// e.g. "Season 1", read from the weapon pages' Resurgence header.
+        /// nil if no page yielded one.
+        let season: String?
     }
 
     /// Runs the full scan: discover top-10 slugs from the live meta page,
@@ -72,10 +76,11 @@ final class WebBrowserLoadoutScanner: NSObject {
         do {
             slugs = try await discoverTopSlugs()
         } catch {
-            return ScanResult(order: [], attachments: [:])
+            return ScanResult(order: [], attachments: [:], season: nil)
         }
 
         var results: [String: [WeaponAttachment]] = [:]
+        var season: String?
         for (index, slug) in slugs.enumerated() {
             if index > 0 {
                 try? await Task.sleep(nanoseconds: politeDelayNanoseconds)
@@ -83,15 +88,16 @@ final class WebBrowserLoadoutScanner: NSObject {
             guard let url = URL(string: "https://wzstats.gg/best-loadouts/\(slug)") else { continue }
             do {
                 try await navigate(to: url)
-                let text = try await pageInnerText()
-                let attachments = try WarzoneMetaScraper.parseResurgenceRecommended(from: text, gunName: slug)
+                let html = try await pageHTML()
+                if season == nil { season = WarzoneMetaScraper.parseSeasonLabel(fromHTML: html) }
+                let attachments = try WarzoneMetaScraper.parseResurgenceLoadout(fromHTML: html, gunName: slug)
                 results[slug] = attachments
             } catch {
                 // Skip this weapon this round; keep whatever's cached for it.
                 continue
             }
         }
-        return ScanResult(order: slugs, attachments: results)
+        return ScanResult(order: slugs, attachments: results, season: season)
     }
 
     // MARK: - Step 1: discover top-10 slugs from the meta page
@@ -123,13 +129,13 @@ final class WebBrowserLoadoutScanner: NSObject {
 
     // MARK: - Step 2: per-weapon page text
 
-    private func pageInnerText() async throws -> String {
-           let result = try await evaluate("document.documentElement.outerHTML")
-           guard let html = result as? String else {
-               throw ScanError.scriptFailed("document.documentElement.outerHTML was not a string")
-           }
-           return WarzoneMetaScraper.htmlToText(html)
-       }
+    private func pageHTML() async throws -> String {
+        let result = try await evaluate("document.documentElement.outerHTML")
+        guard let html = result as? String else {
+            throw ScanError.scriptFailed("document.documentElement.outerHTML was not a string")
+        }
+        return html
+    }
 
     // MARK: - WKWebView plumbing
 
@@ -137,7 +143,28 @@ final class WebBrowserLoadoutScanner: NSObject {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             self.navigationContinuation = continuation
             self.webView.load(URLRequest(url: url))
+
+            // One stalled page must not hang the whole scan (or a
+            // BGAppRefreshTask's limited window): give up after
+            // `navigationTimeout`, resume the continuation, then stop the load.
+            let timeout = navigationTimeout
+            self.timeoutTask?.cancel()
+            self.timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.finishNavigation(.failure(ScanError.timedOut(url)))
+                self.webView.stopLoading()
+            }
         }
+    }
+
+    /// Resumes the pending navigation exactly once and cancels its timeout.
+    fileprivate func finishNavigation(_ result: Result<Void, Error>) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let continuation = navigationContinuation else { return }
+        navigationContinuation = nil
+        continuation.resume(with: result)
     }
 
     private func evaluate(_ script: String) async throws -> Any? {
@@ -155,17 +182,18 @@ final class WebBrowserLoadoutScanner: NSObject {
 
 extension WebBrowserLoadoutScanner: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        navigationContinuation?.resume(returning: ())
-        navigationContinuation = nil
+        finishNavigation(.success(()))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        navigationContinuation?.resume(throwing: error)
-        navigationContinuation = nil
+        // -999 = a load we cancelled ourselves (timeout, or superseded by the
+        // next navigate). The continuation was already resumed / replaced.
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        finishNavigation(.failure(error))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        navigationContinuation?.resume(throwing: error)
-        navigationContinuation = nil
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        finishNavigation(.failure(error))
     }
 }

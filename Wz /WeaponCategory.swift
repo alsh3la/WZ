@@ -26,7 +26,10 @@ struct WeaponCategory: Identifiable, Hashable {
 }
 
 struct WeaponAttachment: Identifiable, Hashable {
-    let id = UUID()
+    /// Stable across rescans (a loadout uses each slot once). A fresh UUID
+    /// per instance made every refresh look like all-new rows and broke
+    /// value equality between identical attachments.
+    var id: String { slot }
     let slot: String
     let name: String
     /// Defaults to `.unknown` for weapons whose real per-attachment unlock data
@@ -41,7 +44,10 @@ struct WeaponAttachment: Identifiable, Hashable {
 }
 
 struct WeaponMeta: Hashable, Identifiable {
-    let id = UUID()
+    /// The slug is unique per weapon and survives refreshes, so cards keep
+    /// their expanded state and SwiftUI doesn't rebuild every row when a
+    /// scan rebuilds the WeaponMeta values.
+    var id: String { imageUrl }
     let rank: Int
     let name: String
     let category: String
@@ -98,7 +104,8 @@ let weaponCategories: [WeaponCategory] = [
     WeaponCategory(id: "shotgun", name: "Shotgun", icon: "burst.fill"),
     WeaponCategory(id: "sniper", name: "Sniper", icon: "crosshair"),
     WeaponCategory(id: "pistol", name: "Pistol", icon: "circle.circle"),
-    WeaponCategory(id: "melee", name: "Melee", icon: "slash.circle")
+    WeaponCategory(id: "melee", name: "Melee", icon: "slash.circle"),
+    WeaponCategory(id: "unknown", name: "Other", icon: "questionmark.circle")
 ]
 
 // Source: wzstats.gg/warzone/meta/resurgence — Season 2, updated Jul 24, 2026.
@@ -421,6 +428,7 @@ struct WarzoneResurgenceMetaView: View {
     /// hardcoded rank, not its live position.
     @State private var remoteRankOrder: [String] = []
     @State private var isManuallyScanning: Bool = false
+    @State private var showClearCacheConfirm: Bool = false
 
     enum SortOption: String, CaseIterable {
         case pickRate = "Pick Rate"
@@ -497,9 +505,6 @@ struct WarzoneResurgenceMetaView: View {
                             }
                         }
                 } else {
-                    headerView
-                    categoryScrollView
-                    sortBar
                     weaponListView
                 }
             }
@@ -509,6 +514,16 @@ struct WarzoneResurgenceMetaView: View {
         }
         .searchable(text: $searchText, prompt: "Search weapons...")
         .tint(.orange)
+        .confirmationDialog(
+            "Clear cached loadouts?",
+            isPresented: $showClearCacheConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Cache & Rescan", role: .destructive) { clearCacheAndRescan() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Deletes saved loadout data and runs a fresh scan.")
+        }
         .task {
             // Fast, cache-only — never blocks on network.
             remoteAttachments = await WeaponLoadoutService.shared.currentLoadouts()
@@ -528,6 +543,34 @@ struct WarzoneResurgenceMetaView: View {
 
     // MARK: - Header
     
+    /// Wipes the on-disk loadout/rank caches and the change-monitor
+    /// baselines, then runs a full unthrottled scan. Reachable via
+    /// long-press on the rescan button.
+    private func clearCacheAndRescan() {
+        guard !isManuallyScanning else { return }
+        isManuallyScanning = true
+        Task {
+            await WeaponLoadoutService.shared.clearCache()
+            LoadoutChangeMonitor.shared.resetBaselines()
+            remoteAttachments = [:]
+            remoteRankOrder = []
+            await rosterStore.refresh()   // drops stale synthesized entries immediately
+
+            let outcome = await WeaponLoadoutService.shared.scanNow()
+            remoteAttachments = outcome.loadouts
+            remoteRankOrder = await WeaponLoadoutService.shared.currentRankOrder() ?? []
+            await rosterStore.refresh()
+            isManuallyScanning = false
+            // A failed scan must not stamp the throttle or the "updated" time.
+            guard outcome.succeeded else { return }
+            BackgroundRefreshScheduler.shared.markManualRefresh()
+            lastUpdated = Date()
+            // Baselines were reset, so these just re-establish them silently.
+            LoadoutChangeMonitor.shared.check(current: remoteAttachments, weapons: rosterStore.weapons)
+            LoadoutChangeMonitor.shared.checkRankChanges(current: remoteRankOrder, weapons: rosterStore.weapons)
+        }
+    }
+
     private func triggerManualScan() {
         guard !isManuallyScanning else { return }
         isManuallyScanning = true
@@ -547,65 +590,97 @@ struct WarzoneResurgenceMetaView: View {
     }
 
     var headerView: some View {
-        VStack(spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Image(systemName: "flame.fill")
-                            .font(.title2)
+                            .font(.subheadline)
                             .foregroundStyle(.orange)
-                        
                         Text("RESURGENCE META")
-                            .font(.system(size: 13, weight: .black, design: .rounded))
+                            .font(.system(size: 12, weight: .black, design: .rounded))
                             .tracking(2)
                             .foregroundColor(.orange)
-
-                        Button(action: triggerManualScan) {
-                            if isManuallyScanning {
-                                ProgressView()
-                                    .scaleEffect(0.6)
-                                    .tint(.orange)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.caption)
-                                    .foregroundColor(.orange.opacity(0.7))
-                            }
-                        }
-                        .disabled(isManuallyScanning)
                     }
-                    
                     Text("Weapon Tier List & Loadouts")
                         .font(.title2.bold())
                         .foregroundColor(.white)
-                    
-                    Text("Updated \(timeAgo(from: lastUpdated)) · Season 6 Reloaded")
-                        .font(.caption)
-                        .foregroundColor(.gray)
                 }
-                
+
                 Spacer()
-                
-                // Mini stats
-                VStack(spacing: 6) {
-                    StatPill(value: "10", label: "Weapons", color: .orange)
-                    StatPill(value: "6.2M", label: "Matches", color: .blue)
+
+                actionsMenu
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    infoChip(icon: "clock", text: "Updated \(timeAgo(from: lastUpdated))")
+                    if let season = rosterStore.season {
+                        infoChip(icon: "calendar", text: season)
+                    }
+                    infoChip(icon: "scope", text: "\(rosterStore.weapons.count) weapons")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 12)
-            
-            Divider()
-                .background(Color.white.opacity(0.08))
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
     }
-    
+
+    private var actionsMenu: some View {
+        Menu {
+            Button {
+                triggerManualScan()
+            } label: {
+                Label("Rescan Now", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button(role: .destructive) {
+                showClearCacheConfirm = true
+            } label: {
+                Label("Clear Cache & Rescan", systemImage: "trash")
+            }
+        } label: {
+            ZStack {
+                if isManuallyScanning {
+                    ProgressView().tint(.orange)
+                } else {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.orange)
+                }
+            }
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(Color.orange.opacity(0.12)))
+        }
+        .disabled(isManuallyScanning)
+    }
+
+    private func infoChip(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+        }
+        .foregroundColor(.gray)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(Color.white.opacity(0.05)))
+    }
+
     // MARK: - Category Scroll
+
+    /// "Other" (uncategorised, live-scan-only weapons) only appears when
+    /// at least one such weapon exists.
+    private var visibleCategories: [WeaponCategory] {
+        let hasOther = rosterStore.weapons.contains { $0.category == "unknown" }
+        return weaponCategories.filter { $0.id != "unknown" || hasOther }
+    }
     
     var categoryScrollView: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(weaponCategories) { category in
+                ForEach(visibleCategories) { category in
                     CategoryPill(
                         category: category,
                         isSelected: selectedCategory.id == category.id
@@ -668,24 +743,35 @@ struct WarzoneResurgenceMetaView: View {
     
     var weaponListView: some View {
         ScrollView {
-            LazyVStack(spacing: 10) {
-                ForEach(Array(filteredWeapons.enumerated()), id: \.element.id) { index, weapon in
-                    WeaponMetaCard(weapon: weapon, displayRank: index + 1)
-                        .onTapGesture {
-                            selectedWeapon = weapon
-                        }
-                        .transition(.opacity.combined(with: .move(edge: .trailing)))
-                }
-                
-                if filteredWeapons.isEmpty {
-                    EmptyStateView(searchText: searchText)
+            LazyVStack(spacing: 10, pinnedViews: [.sectionHeaders]) {
+                headerView
+
+                Section {
+                    ForEach(Array(filteredWeapons.enumerated()), id: \.element.id) { index, weapon in
+                        WeaponMetaCard(weapon: weapon, displayRank: index + 1)
+                            .padding(.horizontal, 16)
+                            .onTapGesture {
+                                selectedWeapon = weapon
+                            }
+                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                    }
+
+                    if filteredWeapons.isEmpty {
+                        EmptyStateView(searchText: searchText)
+                    }
+                } header: {
+                    VStack(spacing: 0) {
+                        categoryScrollView
+                        sortBar
+                        Divider().background(Color.white.opacity(0.08))
+                    }
+                    .background(Color(red: 0.06, green: 0.06, blue: 0.08))
                 }
             }
-            .padding(.horizontal, 16)
             .padding(.bottom, 24 + bottomInset)
         }
     }
-    
+
     // MARK: - Helpers
     
     func timeAgo(from date: Date) -> String {
@@ -770,6 +856,10 @@ struct WeaponMetaCard: View {
     @State private var isExpanded: Bool = false
     @State private var didCopyLoadout: Bool = false
     @State private var isCapturingSnapshot: Bool = false
+
+    /// Live-scan-only weapons have no pick rate / K/D / win rate yet
+    /// (all zero) — hide those rows instead of showing 0.0% / 0.00 / 0.
+    private var hasStats: Bool { weapon.gamesPlayed > 0 }
     
     var body: some View {
         VStack(spacing: 0) {
@@ -818,7 +908,7 @@ struct WeaponMetaCard: View {
                         trendIcon(weapon.trend)
                     }
                     
-                    Text(weapon.category.uppercased())
+                    Text(weapon.category == "unknown" ? "NO STATS YET" : weapon.category.uppercased())
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.gray)
                         .tracking(1)
@@ -842,43 +932,46 @@ struct WeaponMetaCard: View {
             }
             .padding(14)
             
-            // Stats Row
-            HStack(spacing: 0) {
-                statItem(title: "Pick Rate", value: String(format: "%.1f%%", weapon.pickRate), color: .orange)
-                dividerView
-                statItem(title: "K/D", value: String(format: "%.2f", weapon.kd), color: weapon.kd >= 1.3 ? .green : weapon.kd >= 1.15 ? .yellow : .red)
-                dividerView
-                statItem(title: "Win %", value: String(format: "%.1f%%", weapon.winRate), color: .blue)
-                dividerView
-                statItem(title: "Games", value: formatNumber(weapon.gamesPlayed), color: .gray)
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
-            
-            // Pick Rate Bar
-            VStack(spacing: 0) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.04))
-                        
-                        Rectangle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [weapon.tier.color.opacity(0.6), weapon.tier.color.opacity(0.2)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: geo.size.width * min(weapon.pickRate / 15.0, 1.0))
-                    }
+            if hasStats {
+                // Stats Row
+                HStack(spacing: 0) {
+                    statItem(title: "Pick Rate", value: String(format: "%.1f%%", weapon.pickRate), color: .orange)
+                    dividerView
+                    statItem(title: "K/D", value: String(format: "%.2f", weapon.kd), color: weapon.kd >= 1.3 ? .green : weapon.kd >= 1.15 ? .yellow : .red)
+                    dividerView
+                    statItem(title: "Win %", value: String(format: "%.1f%%", weapon.winRate), color: .blue)
+                    dividerView
+                    statItem(title: "Games", value: formatNumber(weapon.gamesPlayed), color: .gray)
                 }
-                .frame(height: 3)
-                .clipShape(Capsule())
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             
+                // Pick Rate Bar
+                VStack(spacing: 0) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.04))
+                        
+                            Rectangle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [weapon.tier.color.opacity(0.6), weapon.tier.color.opacity(0.2)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .frame(width: geo.size.width * min(weapon.pickRate / 15.0, 1.0))
+                        }
+                    }
+                    .frame(height: 3)
+                    .clipShape(Capsule())
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+            
+            }
+
             // Expand Button
             Button {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
@@ -931,6 +1024,14 @@ struct WeaponMetaCard: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
             
+            if weapon.attachments.isEmpty {
+                Text("No loadout data yet. Try rescanning.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.gray)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+            }
+
             ForEach(weapon.attachments) { attachment in
                 HStack {
                     Text(attachment.slot)
@@ -988,7 +1089,7 @@ struct WeaponMetaCard: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(didCopyLoadout || isCapturingSnapshot)
+            .disabled(didCopyLoadout || isCapturingSnapshot || weapon.attachments.isEmpty)
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
         }

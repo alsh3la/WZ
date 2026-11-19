@@ -114,6 +114,119 @@ actor WarzoneMetaScraper {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // MARK: - Token-based parsing (preferred)
+
+    /// HTML → ordered text tokens, one per text run between tags. Element
+    /// boundaries survive (unlike `htmlToText`, which flattens everything
+    /// into one string), so "Locus PX3 Canted | Optic | Level 32" stays three
+    /// separate tokens and an attachment name can never swallow surrounding
+    /// page text.
+    static func htmlToTokens(_ html: String) -> [String] {
+        var text = html
+        text = text.replacingOccurrences(of: "(?is)<script.*?</script>", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(?is)<style.*?</style>", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(?s)<!--.*?-->", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(?is)<[^>]+>", with: "\u{1F}", options: .regularExpression)
+        text = text
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&#x27;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+        return text.components(separatedBy: "\u{1F}")
+            .map {
+                $0.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Entry point for scanners that have the page's HTML. Parses by tokens
+    /// (name = the token right before its slot token), and only falls back
+    /// to the flat-text regex parser if the token parse finds nothing.
+    static func parseResurgenceLoadout(fromHTML html: String, gunName: String) throws -> [WeaponAttachment] {
+        if let parsed = parseFromTokens(htmlToTokens(html)), !parsed.isEmpty {
+            return parsed
+        }
+        return try parseResurgenceRecommended(from: htmlToText(html), gunName: gunName)
+    }
+
+    /// "Season N" read from the Resurgence section header
+    /// ("Best X Loadout for Warzone Resurgence in Season N"), e.g. "Season 1".
+    /// nil if the page has no such header.
+    static func parseSeasonLabel(fromHTML html: String) -> String? {
+        for token in htmlToTokens(html) where token.contains("for Warzone Resurgence in Season") {
+            guard let range = token.range(of: #"in Season\s+(\d+)"#, options: .regularExpression) else { continue }
+            let digits = token[range].filter(\.isNumber)
+            if !digits.isEmpty { return "Season \(digits)" }
+        }
+        return nil
+    }
+
+    private static func unlockRequirement(from token: String) -> WeaponAttachment.UnlockRequirement? {
+        if token.hasPrefix("Level") {
+            if let n = Int(token.filter(\.isNumber)) { return .level(n) }
+            return .unknown
+        }
+        if token.hasPrefix("Armory") { return .armory }
+        if token.hasPrefix("Prestige") || token.hasPrefix("Battle Pass") { return .unknown }
+        return nil
+    }
+
+    /// Layout (confirmed against wzstats.gg/best-loadouts/cronen-osprey-mw4):
+    ///   "Best X Loadout for Warzone Resurgence in Season N"   <- header
+    ///   "<loadout tab name>"                                   <- e.g. Long Range
+    ///   "<attachment name>", "<Slot>", "Level N"  (repeated)
+    ///   "<next tab name>" ...                                  <- alternate loadout
+    ///   "Up to date for Season N"
+    /// The first loadout is the recommended one; a repeated slot means the
+    /// alternate loadout started.
+    private static func parseFromTokens(_ tokens: [String]) -> [WeaponAttachment]? {
+        guard let headerIndex = tokens.firstIndex(where: { $0.contains("for Warzone Resurgence in Season") }) else {
+            return nil
+        }
+
+        var attachments: [WeaponAttachment] = []
+        var seenSlots = Set<String>()
+        var i = headerIndex + 1
+
+        while i < tokens.count {
+            let token = tokens[i]
+
+            // End of this section.
+            if token.contains("Loadout for ")
+                || token.hasPrefix("Up to date for")
+                || token.hasPrefix("Updated on")
+                || token.hasPrefix("Ranking of")
+                || token.hasPrefix("Related Articles") {
+                break
+            }
+
+            if knownSlots.contains(token),
+               i > headerIndex + 1,
+               i + 1 < tokens.count,
+               let unlock = unlockRequirement(from: tokens[i + 1]) {
+
+                if seenSlots.contains(token) { break }   // alternate loadout started
+                seenSlots.insert(token)
+
+                let name = tokens[i - 1]
+                let nameIsValid = !name.isEmpty
+                    && name.count <= 60
+                    && unlockRequirement(from: name) == nil
+                    && !knownSlots.contains(name)
+                if nameIsValid {
+                    attachments.append(WeaponAttachment(slot: token, name: name, unlock: unlock))
+                }
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return attachments
+    }
+
     // MARK: - Section isolation
 
     /// wzstats' weapon page stacks multiple playlists (Battle Royale,
@@ -139,7 +252,11 @@ actor WarzoneMetaScraper {
            // bound against — take the rest of the text; the regex below
            // only matches well-formed attachment triples anyway, so trailing
            // unrelated content (perks, related guns) is harmless noise.
-           guard let endRange = afterHeader.range(of: "Loadout for Warzone") else {
+           // Generic "Loadout for " (not just "...for Warzone"): MW4 weapon pages put
+           // "Best X Loadout for Modern Warfare 4 Multiplayer" right after the
+           // Warzone sections, and bounding only on "Loadout for Warzone" let the
+           // Multiplayer loadout leak into the Resurgence parse.
+           guard let endRange = afterHeader.range(of: "Loadout for ") else {
                return String(afterHeader)
            }
            return String(afterHeader[afterHeader.startIndex..<endRange.lowerBound])
@@ -175,10 +292,13 @@ actor WarzoneMetaScraper {
         let slotAlternation = knownSlots
             .map { NSRegularExpression.escapedPattern(for: $0) }
             .joined(separator: "|")
-        // Captures: attachment name (greedy but non-crossing), the slot
-        // keyword, then either "Level N", "Armory Not Unlocked?",
-        // "Prestige Not Unlocked?", or "Battle Pass Not Unlocked?".
-        let pattern = #"([A-Z0-9][A-Z0-9.\-"'\s]*?)\s+(\#(slotAlternation))\s+(Level\s+\d+|Armory Not Unlocked\?|Prestige Not Unlocked\?|Battle Pass Not Unlocked\?)"#
+        // Anchor on the "<Slot> <unlock>" marker only, NOT on the attachment
+        // name. The page text reads "<Name> <Slot> Level N" (or "Armory Not
+        // Unlocked?" etc), so the name is whatever sits between the previous
+        // marker and this slot word. The old pattern restricted names to
+        // [A-Z0-9.-"'\s], which truncated or dropped any name containing a
+        // lowercase letter (e.g. "FSS IS300 Long Barrel").
+        let pattern = #"\b(\#(slotAlternation))\s+(Level\s+\d+|Armory Not Unlocked\?|Prestige Not Unlocked\?|Battle Pass Not Unlocked\?)"#
 
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
             throw ScraperError.noAttachmentsParsed(gun: gunName)
@@ -189,40 +309,46 @@ actor WarzoneMetaScraper {
         let matches = regex.matches(in: blockString, range: nsRange)
 
         var attachments: [WeaponAttachment] = []
-               var seenSlots = Set<String>()
-               for match in matches {
-                   guard let nameRange = Range(match.range(at: 1), in: blockString),
-                         let slotRange = Range(match.range(at: 2), in: blockString),
-                         let unlockRange = Range(match.range(at: 3), in: blockString) else { continue }
+        var seenSlots = Set<String>()
+        var cursor = blockString.startIndex
+        for match in matches {
+            guard let wholeRange = Range(match.range, in: blockString),
+                  let slotRange = Range(match.range(at: 1), in: blockString),
+                  let unlockRange = Range(match.range(at: 2), in: blockString) else { continue }
 
-                   let name = blockString[nameRange].trimmingCharacters(in: .whitespaces)
-                   let slot = String(blockString[slotRange])
-                   let unlockText = blockString[unlockRange]
+            // Name = text between the previous marker's end and this slot word.
+            let name = blockString[cursor..<wholeRange.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            cursor = wholeRange.upperBound
 
-                   // A single loadout uses each slot exactly once. Hitting a
-                   // slot we've already seen means we've run into the next
-                   // alternate list (e.g. "Sniper Support") that sits right
-                   // next to "Recommended" in the DOM — stop here rather than
-                   // slurping its attachments in too.
-                   if seenSlots.contains(slot) {
-                       break
-                   }
-                   seenSlots.insert(slot)
+            let slot = String(blockString[slotRange])
+            let unlockText = blockString[unlockRange]
 
-                   let unlock: WeaponAttachment.UnlockRequirement
-                   if unlockText.hasPrefix("Level") {
-                       let digits = unlockText.filter(\.isNumber)
-                       unlock = Int(digits).map { .level($0) } ?? .unknown
-                   } else if unlockText.hasPrefix("Armory") {
-                       unlock = .armory
-                   } else {
-                       unlock = .unknown
-                   }
+            // A single loadout uses each slot exactly once. Hitting a
+            // slot we've already seen means we've run into the next
+            // alternate list (e.g. "Sniper Support") that sits right
+            // next to "Recommended" in the DOM — stop here rather than
+            // slurping its attachments in too.
+            if seenSlots.contains(slot) {
+                break
+            }
+            seenSlots.insert(slot)
 
-                   guard !name.isEmpty else { continue }
-                   attachments.append(WeaponAttachment(slot: slot, name: name, unlock: unlock))
-               }
+            let unlock: WeaponAttachment.UnlockRequirement
+            if unlockText.hasPrefix("Level") {
+                let digits = unlockText.filter(\.isNumber)
+                unlock = Int(digits).map { .level($0) } ?? .unknown
+            } else if unlockText.hasPrefix("Armory") {
+                unlock = .armory
+            } else {
+                unlock = .unknown
+            }
 
+            // Attachment names are short. Anything longer is page text that got
+            // swallowed between markers — drop it rather than store garbage.
+            guard !name.isEmpty, name.count <= 60 else { continue }
+            attachments.append(WeaponAttachment(slot: slot, name: name, unlock: unlock))
+        }
         guard !attachments.isEmpty else {
             throw ScraperError.noAttachmentsParsed(gun: gunName)
         }

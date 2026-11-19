@@ -37,6 +37,13 @@ final class BackgroundRefreshScheduler {
 
     private let lastRefreshDefaultsKey = "WeaponLoadoutService.lastScanDate"
 
+    /// Last time a scan was *attempted* (success or not), and how long to
+    /// wait before the foreground top-up retries after a failed attempt.
+    /// Keeps an offline / wzstats-down state from launching a scan on
+    /// every single view appearance.
+    private let lastAttemptDefaultsKey = "WeaponLoadoutService.lastScanAttemptDate"
+    private let failureRetryInterval: TimeInterval = 15 * 60 // 15 minutes
+
     private init() {}
 
     // MARK: - Registration (call once, at app launch, before didFinishLaunching returns)
@@ -84,21 +91,25 @@ final class BackgroundRefreshScheduler {
         scheduleNextRefresh()
 
         let work = Task { @MainActor in
-            let loadouts = await WeaponLoadoutService.shared.refreshInBackground()
-            let order = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-            // This is the one path that runs while the app is genuinely
-            // closed, not just backgrounded momentarily — the exact case
-            // the local notification in LoadoutChangeMonitor exists for.
-            LoadoutChangeMonitor.shared.check(current: loadouts, weapons: metaWeapons)
-            LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
+            markAttempted()
+            let outcome = await WeaponLoadoutService.shared.scanNow()
+            if outcome.succeeded {
+                let order = await WeaponLoadoutService.shared.currentRankOrder() ?? []
+                // This is the one path that runs while the app is genuinely
+                // closed, not just backgrounded momentarily — the exact case
+                // the local notification in LoadoutChangeMonitor exists for.
+                LoadoutChangeMonitor.shared.check(current: outcome.loadouts, weapons: metaWeapons)
+                LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
+            }
             await WeaponRosterStore.shared.refresh()
             // After expiry iOS has already been told we're done: don't stamp the
             // refresh as complete, start more work, or complete the task twice.
             guard !Task.isCancelled else { return }
-            markRefreshed()
+            // A failed scan must not start the 6h throttle.
+            if outcome.succeeded { markRefreshed() }
             // Google Drive auto sync (self-gated: toggle on, signed in, 24 h elapsed).
             await DriveSyncEngine.shared.autoSyncIfDue()
-            if !Task.isCancelled { task.setTaskCompleted(success: true) }
+            if !Task.isCancelled { task.setTaskCompleted(success: outcome.succeeded) }
         }
 
         task.expirationHandler = {
@@ -118,16 +129,30 @@ final class BackgroundRefreshScheduler {
            Date().timeIntervalSince(last) < minimumRefreshInterval {
             return
         }
-        let loadouts = await WeaponLoadoutService.shared.refreshInBackground()
-        let order = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-        LoadoutChangeMonitor.shared.check(current: loadouts, weapons: metaWeapons)
-        LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
+        // Last scan failed (or never succeeded): back off briefly instead of
+        // rescanning on every foreground.
+        if let attempt = UserDefaults.standard.object(forKey: lastAttemptDefaultsKey) as? Date,
+           Date().timeIntervalSince(attempt) < failureRetryInterval {
+            return
+        }
+        markAttempted()
+        let outcome = await WeaponLoadoutService.shared.scanNow()
+        if outcome.succeeded {
+            let order = await WeaponLoadoutService.shared.currentRankOrder() ?? []
+            LoadoutChangeMonitor.shared.check(current: outcome.loadouts, weapons: metaWeapons)
+            LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
+        }
         await WeaponRosterStore.shared.refresh()
-        markRefreshed()
+        // Only a successful scan starts the 6h throttle.
+        if outcome.succeeded { markRefreshed() }
     }
 
     private func markRefreshed() {
         UserDefaults.standard.set(Date(), forKey: lastRefreshDefaultsKey)
+    }
+
+    private func markAttempted() {
+        UserDefaults.standard.set(Date(), forKey: lastAttemptDefaultsKey)
     }
 
     // MARK: - Last-refresh timestamp (for UI display)

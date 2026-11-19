@@ -1,8 +1,8 @@
 //
 //  SocialSwapButton.swift
 //  The centre page-swap button in each flat style: TikTok's cyan/red-edged
-//  tile, YouTube's outlined ring, X's accent dot. The glyph is user-selectable
-//  (SwapIconCatalog.swift).
+//  tile, YouTube's outlined ring, X's accent dot, X Black's bare blue→violet gradient glyph.
+//  The glyph is user-selectable (SwapIconCatalog.swift).
 //
 
 import SwiftUI
@@ -32,6 +32,7 @@ struct SocialSwapButton: View {
         switch style {
         case .tiktok: tikTokTile
         case .youtube: ring
+        case .xBlack: gradientGlyph
         default: accentDot
         }
     }
@@ -69,5 +70,19 @@ struct SocialSwapButton: View {
             .frame(width: 38, height: 38)
             .overlay(arrows(size: 15, weight: .bold).foregroundStyle(.white))
             .shadow(color: accent.opacity(0.4), radius: pulse ? 10 : 5, y: 2)
+    }
+
+    /// X Black: no backing shape — just the glyph itself, painted with a
+    /// blue → violet gradient and a soft violet glow that flares on each swap.
+    private var gradientGlyph: some View {
+        let blue = Color(hex: 0x6EA8FF)
+        let violet = Color(hex: 0x7B5CFF)
+        return arrows(size: 22, weight: .heavy)
+            .foregroundStyle(
+                LinearGradient(colors: [blue, violet],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            )
+            .shadow(color: violet.opacity(pulse ? 0.7 : 0.45), radius: pulse ? 12 : 7)
+            .frame(width: 54, height: 40)
     }
 }

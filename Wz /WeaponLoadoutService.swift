@@ -46,6 +46,29 @@ actor WeaponLoadoutService {
         return caches.appendingPathComponent("loadouts_rank_order.json")
     }()
 
+    /// Current season label ("Season 1") as last read by a scan.
+    private let seasonCacheURL: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("loadouts_season.txt")
+    }()
+
+    /// Season label from the last scan that found one; nil before that.
+    func currentSeason() -> String? {
+        try? String(contentsOf: seasonCacheURL, encoding: .utf8)
+    }
+
+    // MARK: - Cache reset
+
+    /// Deletes the scanned-loadout cache and the rank-order cache. After
+    /// this, `currentLoadouts()` falls back to the bundled snapshot and
+    /// `currentRankOrder()` returns nil until the next successful scan.
+    /// Use to recover from bad data persisted by an earlier parser bug.
+    func clearCache() {
+        try? FileManager.default.removeItem(at: diskCacheURL)
+        try? FileManager.default.removeItem(at: orderCacheURL)
+        try? FileManager.default.removeItem(at: seasonCacheURL)
+    }
+
     // MARK: - Fast path (no network)
 
     /// Best available attachment data, keyed by weapon slug (matches
@@ -71,25 +94,55 @@ actor WeaponLoadoutService {
     /// doesn't regress weapons that scanned fine last time.
     @discardableResult
     func refreshInBackground() async -> [String: [WeaponAttachment]] {
+        await scanNow().loadouts
+    }
+
+    /// What a scan produced. `succeeded` is false when the scan found
+    /// nothing at all (offline, wzstats down, markup broke discovery) —
+    /// callers should NOT stamp the 6h throttle in that case, or a failed
+    /// scan would block retries for hours.
+    struct ScanOutcome {
+        let loadouts: [String: [WeaponAttachment]]
+        let succeeded: Bool
+    }
+
+    /// Same work as `refreshInBackground()`, but reports whether the scan
+    /// actually succeeded.
+    func scanNow() async -> ScanOutcome {
         let scanner = await WebBrowserLoadoutScanner()
         let scanResult = await scanner.scanTopTen()
+        if let season = scanResult.season {
+            try? season.write(to: seasonCacheURL, atomically: true, encoding: .utf8)
+        }
         guard !scanResult.attachments.isEmpty else {
-            // Total failure (offline, wzstats down, markup broke
-            // discovery) — keep whatever's already cached, order included.
-            return loadFromDisk() ?? Self.bundledFallback
+            // Total failure — keep whatever's already cached, order included.
+            return ScanOutcome(loadouts: loadFromDisk() ?? Self.bundledFallback, succeeded: false)
         }
 
         var merged = loadFromDisk() ?? [:]
         for (slug, attachments) in scanResult.attachments {
+            // Sanity check: a parse with fewer attachments than what we
+            // already have (cached, or bundled if never scanned) is almost
+            // certainly a partial/garbled parse — don't let it overwrite
+            // good data. Clear Cache resets this if a loadout really did
+            // shrink.
+            if let known = merged[slug] ?? Self.bundledFallback[slug],
+               attachments.count < known.count {
+                continue
+            }
             merged[slug] = attachments
         }
-        saveToDisk(merged)
+        // Never persist an empty dict: loadFromDisk() would return [:]
+        // instead of nil and mask the bundled fallback.
+        if !merged.isEmpty {
+            saveToDisk(merged)
+        }
         // Order is replaced wholesale, not merged — it's a full rediscovery
         // of "what's in the top 10 right now", not a per-slug update.
         if !scanResult.order.isEmpty {
             saveOrderToDisk(scanResult.order)
         }
-        return merged
+        return ScanOutcome(loadouts: merged.isEmpty ? Self.bundledFallback : merged, succeeded: true)
     }
 
     // MARK: - Disk cache (Codable DTO, since WeaponAttachment itself isn't)

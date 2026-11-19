@@ -4,8 +4,11 @@
 //
 //  Settings for the in-app browser: ad blocker (pop-ups, redirects, click
 //  ads), history, bookmarks (with folders + HTML import), cleaner, desktop
-//  mode, JavaScript. Opened by long-pressing the Browser icon in the tab bar.
-//  Styled with AppHeaderTheme to match the app's Settings screen.
+//  mode, JavaScript, local media player. Opened by long-pressing the Browser
+//  icon in the tab bar. Styled with AppHeaderTheme to match the app's Settings screen.
+//
+//  Screen order: Current Page · Browsing · Media Player · Privacy · Trusted Sites ·
+//  Hidden Elements · Library · Extension · Developer · Cleaner.
 //
 //  Requires iOS 17+.
 //
@@ -1062,19 +1065,26 @@ struct BrowserSettingsView: View {
     var body: some View {
         NavigationStack {
             BSScreen(
-                eyebrow: "SETTINGS · PRIVACY",
+                eyebrow: "SETTINGS · BROWSER",
                 title: "Browser",
                 backLabel: "Done",
                 backSymbol: "chevron.down",
                 onBack: { isPresented = false }
             ) {
+                // What you're looking at right now
+                currentPageSection
+                // How pages load and play
+                browsingSection
+                BrowserLocalPlayerSection()          // Media Player (BrowserLocalPlayer.swift)
+                // Blocking
                 privacySection
                 trustedSection
                 adRulesSection
-                browsingSection
-                extensionSection
+                // Your stuff
                 librarySection
-                currentPageSection
+                extensionSection
+                // Tools + housekeeping
+                developerSection
                 cleanerSection
             }
             .confirmationDialog("Clean selected browser data?", isPresented: $confirmClean, titleVisibility: .visible) {
@@ -1088,6 +1098,80 @@ struct BrowserSettingsView: View {
     }
 
     // MARK: Sections
+
+    private var currentPageSection: some View {
+        let url = viewModel.currentURL
+        let saved = store.isBookmarked(url)
+        let pageTitle = viewModel.webView?.title.flatMap { $0.isEmpty ? nil : $0 } ?? url?.host ?? "No page loaded"
+        return BSSection(title: "Current Page") {
+            HStack(spacing: 12) {
+                BSLetterTile(url: url)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pageTitle)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text(url?.absoluteString ?? "—")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(BS.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            BSDivider()
+
+            BSActionRow(
+                title: saved ? "Remove Bookmark" : "Add Bookmark",
+                color: saved ? BS.red : BS.link,
+                isDisabled: url == nil
+            ) {
+                if let url { store.toggleBookmark(url: url, title: viewModel.webView?.title) }
+            }
+
+            BSDivider()
+
+            BSActionRow(
+                title: store.isTrusted(host: url?.host) ? "Remove Trust" : "Trust This Site",
+                color: store.isTrusted(host: url?.host) ? BS.red : BS.link,
+                isDisabled: url?.host == nil
+            ) {
+                if let host = url?.host {
+                    store.toggleTrust(host: host)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+            }
+
+            BSDivider()
+
+            BSActionRow(title: "New Tab") {
+                viewModel.newTab()
+                isPresented = false
+            }
+        }
+    }
+
+    private var browsingSection: some View {
+        BSSection(title: "Browsing") {
+            BSToggleRow(title: "Request Desktop Site", isOn: $store.desktopMode)
+            BSDivider()
+            BSToggleRow(title: "JavaScript", isOn: $store.javaScriptEnabled)
+            BSDivider()
+            BSToggleRow(
+                title: "Background Playback",
+                detail: "Keep audio and video playing when you leave the app",
+                isOn: $store.backgroundPlayback
+            )
+            BSDivider()
+            BSToggleRow(
+                title: "Compatible Downloads",
+                detail: "Use the browser's own download. Fixes blocked links, but no 4-part speedup",
+                isOn: $store.webKitFirstDownloads
+            )
+        }
+    }
 
     private var privacySection: some View {
         BSSection(title: "Privacy", footer: "The page reloads when you change these.") {
@@ -1190,56 +1274,6 @@ struct BrowserSettingsView: View {
         }
     }
 
-    private var browsingSection: some View {
-        BSSection(title: "Browsing") {
-            BSToggleRow(title: "Request Desktop Site", isOn: $store.desktopMode)
-            BSDivider()
-            BSToggleRow(title: "JavaScript", isOn: $store.javaScriptEnabled)
-            BSDivider()
-            BSToggleRow(title: "Save History", isOn: $store.saveHistory)
-            BSDivider()
-            BSToggleRow(
-                title: "Hide Inspector",
-                detail: "Hides the floating DevTools button and turns inspection off",
-                isOn: $store.hideInspector
-            )
-            BSDivider()
-            BSToggleRow(
-                title: "Addon Playground",
-                detail: "Adds a Playground tab to the inspector: record requests and pin them as addon steps",
-                isOn: $store.playgroundEnabled
-            )
-            BSDivider()
-            BSToggleRow(
-                title: "Compatible Downloads",
-                detail: "Use the browser's own download. Fixes blocked links, but no 4-part speedup",
-                isOn: $store.webKitFirstDownloads
-            )
-            BSDivider()
-            BSToggleRow(
-                title: "Background Playback",
-                detail: "Keep audio and video playing when you leave the app",
-                isOn: $store.backgroundPlayback
-            )
-            BSDivider()
-            BrowserTopBarSettingsRow()
-        }
-    }
-
-    private var extensionSection: some View {
-        BSSection(title: "Extension", footer: "Receive pages sent from the \"Send to RS Infinity\" Chrome extension. Links open in a new tab.") {
-            BSToggleRow(title: "RS Extension", detail: "Accept pages from your computer", isOn: $store.extensionEnabled)
-            BSDivider()
-            NavigationLink {
-                ExtensionSetupView()
-            } label: {
-                BSNavRow(symbol: "puzzlepiece.extension.fill", color: BS.purple, title: "Extension Setup",
-                         subtitle: store.extensionEnabled ? bridge.summary : "Off · pair your browser")
-            }
-            .buttonStyle(BSRowButtonStyle())
-        }
-    }
-
     private var librarySection: some View {
         let pages = store.history.count
         let marks = store.bookmarks.urlCount
@@ -1255,11 +1289,23 @@ struct BrowserSettingsView: View {
 
             BSDivider()
 
+            BSToggleRow(title: "Save History", isOn: $store.saveHistory)
+
+            BSDivider()
+
             NavigationLink {
                 BrowserBookmarksPage(folderID: nil, onOpen: open)
             } label: {
                 BSNavRow(symbol: "bookmark.fill", color: BS.purple, title: "Bookmarks",
                          subtitle: "\(marks) bookmark\(marks == 1 ? "" : "s") · \(folders) folder\(folders == 1 ? "" : "s")")
+            }
+            .buttonStyle(BSRowButtonStyle())
+
+            BSDivider()
+
+            Button { showImport = true } label: {
+                BSNavRow(symbol: "square.and.arrow.down.fill", title: "Import Bookmarks",
+                         subtitle: "HTML file · folders supported")
             }
             .buttonStyle(BSRowButtonStyle())
 
@@ -1284,68 +1330,36 @@ struct BrowserSettingsView: View {
                          subtitle: "\(scripts.filter(\.enabled).count) of \(scripts.count) enabled")
             }
             .buttonStyle(BSRowButtonStyle())
+        }
+    }
 
+    private var extensionSection: some View {
+        BSSection(title: "Extension", footer: "Receive pages sent from the \"Send to RS Infinity\" Chrome extension. Links open in a new tab.") {
+            BSToggleRow(title: "RS Extension", detail: "Accept pages from your computer", isOn: $store.extensionEnabled)
             BSDivider()
-
-            Button { showImport = true } label: {
-                BSNavRow(symbol: "square.and.arrow.down.fill", title: "Import Bookmarks",
-                         subtitle: "HTML file · folders supported")
+            NavigationLink {
+                ExtensionSetupView()
+            } label: {
+                BSNavRow(symbol: "puzzlepiece.extension.fill", color: BS.purple, title: "Extension Setup",
+                         subtitle: store.extensionEnabled ? bridge.summary : "Off · pair your browser")
             }
             .buttonStyle(BSRowButtonStyle())
         }
     }
 
-    private var currentPageSection: some View {
-        let url = viewModel.currentURL
-        let saved = store.isBookmarked(url)
-        let pageTitle = viewModel.webView?.title.flatMap { $0.isEmpty ? nil : $0 } ?? url?.host ?? "No page loaded"
-        return BSSection(title: "Current Page") {
-            HStack(spacing: 12) {
-                BSLetterTile(url: url)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(pageTitle)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    Text(url?.absoluteString ?? "—")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(BS.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
+    private var developerSection: some View {
+        BSSection(title: "Developer") {
+            BSToggleRow(
+                title: "Hide Inspector",
+                detail: "Hides the floating DevTools button and turns inspection off",
+                isOn: $store.hideInspector
+            )
             BSDivider()
-
-            BSActionRow(
-                title: saved ? "Remove Bookmark" : "Add Bookmark",
-                color: saved ? BS.red : BS.link,
-                isDisabled: url == nil
-            ) {
-                if let url { store.toggleBookmark(url: url, title: viewModel.webView?.title) }
-            }
-
-            BSDivider()
-
-            BSActionRow(
-                title: store.isTrusted(host: url?.host) ? "Remove Trust" : "Trust This Site",
-                color: store.isTrusted(host: url?.host) ? BS.red : BS.link,
-                isDisabled: url?.host == nil
-            ) {
-                if let host = url?.host {
-                    store.toggleTrust(host: host)
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                }
-            }
-
-            BSDivider()
-
-            BSActionRow(title: "New Tab") {
-                viewModel.newTab()
-                isPresented = false
-            }
+            BSToggleRow(
+                title: "Addon Playground",
+                detail: "Adds a Playground tab to the inspector: record requests and pin them as addon steps",
+                isOn: $store.playgroundEnabled
+            )
         }
     }
 

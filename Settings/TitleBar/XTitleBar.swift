@@ -1,13 +1,5 @@
 //
 //  XTitleBar.swift
-//  Grim
-//
-//  Created by rs on 16/10/2026.
-//
-
-
-//
-//  XTitleBar.swift
 //  X-style: avatar left, centred name, search right, full-width underlined page tabs.
 //
 

@@ -22,13 +22,15 @@ struct MainTitleBar: View {
         let config = settings.config
         let avatar = appSettings.profileImage
         let accent = accentTheme.current.accent
-
         switch style ?? config.style {
         case .classic:
             EmptyView()
         case .x:
             XTitleBar(config: config, page: page, avatar: avatar, accent: accent,
                       onPage: onPage, onAvatar: onAvatar, onSearch: onSearch)
+        case .xBlack:
+            XBlackTitleBar(config: config, page: page, avatar: avatar, accent: accent,
+                           onPage: onPage, onAvatar: onAvatar, onSearch: onSearch)
         case .tiktok:
             TikTokTitleBar(config: config, page: page, avatar: avatar,
                            onPage: onPage, onAvatar: onAvatar, onSearch: onSearch)

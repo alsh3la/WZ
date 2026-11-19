@@ -118,6 +118,8 @@ final class BrowserViewModel: ObservableObject {
     /// A fetched userscript waiting for the person to confirm the install.
     @Published var pendingScriptInstall: PendingUserScript?
     @Published var toast: BrowserToast?
+    /// Colour at the top of the current page (BrowserTopColorSniffer.swift); nil = black.
+    @Published var pageTopColor: UIColor?
 
     /// A saved login exists for this site and the page shows a password field
     /// (drives the "Autofill Password" pill).
@@ -270,6 +272,21 @@ final class BrowserViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // "Use Local Player" (BrowserLocalPlayer.swift): its page script is added / removed with the others.
+        let localPlayer = LocalPlayerSettings.shared
+        localPlayer.$enabled.dropFirst().removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshAdBlock(enabled: BrowserSettingsStore.shared.adBlockEnabled, reload: true)
+            }
+            .store(in: &cancellables)
+        localPlayer.$rejectedHosts.dropFirst().removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshAdBlock(enabled: BrowserSettingsStore.shared.adBlockEnabled, reload: false)
+            }
+            .store(in: &cancellables)
+
         settings.$hideInspector.dropFirst().removeDuplicates()
             .sink { [weak self] _ in DispatchQueue.main.async { self?.syncInspector() } }
             .store(in: &cancellables)
@@ -294,6 +311,7 @@ final class BrowserViewModel: ObservableObject {
         isEditingAddress = false
         autofillAvailable = false
         autofillChoices = []
+        pageTopColor = nil
         currentURL = nil
         addressText = ""
         tabs[idx].url = nil
@@ -446,6 +464,7 @@ final class BrowserViewModel: ObservableObject {
         guard let wv = webView else { return }
         Task { @MainActor in
             await AdBlocker.apply(to: wv.configuration.userContentController, enabled: enabled)
+            LocalPlayerBridge.install(into: wv.configuration.userContentController)
             self.syncInspector()   // AdBlocker.apply removes ALL user scripts, inspector's included
             if reload { wv.reload() }
         }
@@ -575,6 +594,7 @@ final class BrowserViewModel: ObservableObject {
         captureActiveSnapshot()   // grab the page we're leaving
         autofillAvailable = false
         autofillChoices = []
+        pageTopColor = nil   // re-sniffed when the tab's page shows
         activeTabID = id
         persistSession()
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
@@ -861,12 +881,70 @@ final class BrowserViewModel: ObservableObject {
         }
     }
 }
+// MARK: - Tab-bar aware web view
 
+/// Owns the bottom inset outright: no automatic safe-area adjustment (that was adding
+/// a second, unwanted strip). The page's last line ends exactly at the web view's
+/// bottom edge, or at the tab bar's top if the web view runs underneath it.
+final class InsetWebView: WKWebView {
+    /// Height of the host app's tab bar, not counting the home indicator.
+    var tabBarHeight: CGFloat = 0 {
+        didSet { if oldValue != tabBarHeight { updateBottomInset() } }
+    }
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        scrollView.contentInsetAdjustmentBehavior = .never
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateBottomInset()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        updateBottomInset()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateBottomInset()
+    }
+
+    private func updateBottomInset() {
+        let sv = scrollView
+        if sv.contentInsetAdjustmentBehavior != .never { sv.contentInsetAdjustmentBehavior = .never }
+        guard let win = window else { return }
+        let frameInWindow = convert(bounds, to: nil)
+        let safeBottom = win.bounds.height - win.safeAreaInsets.bottom
+        var inset: CGFloat = 0
+        // Only when the web view actually runs into the home-indicator area is it
+        // sitting under an overlaid tab bar; otherwise its bottom edge IS the tab bar's top.
+        if frameInWindow.maxY > safeBottom + 1 {
+            let tabBarTop = safeBottom - tabBarHeight
+            inset = max(0, frameInWindow.maxY - tabBarTop).rounded()
+        }
+        guard sv.contentInset.bottom != inset || sv.verticalScrollIndicatorInsets.bottom != inset else { return }
+        sv.contentInset.bottom = inset
+        sv.verticalScrollIndicatorInsets.bottom = inset
+    }
+}
 // MARK: - WKWebView Wrapper
 
 struct WebView: UIViewRepresentable {
     @ObservedObject var viewModel: BrowserViewModel
+    /// Height of the host app's tab bar. The web view runs underneath it (no black strip
+    /// behind a floating bar), so the page gets this much extra scroll room at the bottom.
+    var bottomInset: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme   // re-runs updateUIView when the theme changes
+
+    /// Lets the last bit of the page scroll clear of the tab bar (see InsetWebView).
+       private func applyBottomInset(_ webView: WKWebView) {
+           (webView as? InsetWebView)?.tabBarHeight = bottomInset
+       }
 
     /// The device's real light/dark setting (a window or SwiftUI override doesn't affect UIScreen's traits).
     private static var systemStyle: UIUserInterfaceStyle {
@@ -891,10 +969,11 @@ struct WebView: UIViewRepresentable {
         let incognito = viewModel.activeTabIsIncognito
         if incognito { config.websiteDataStore = viewModel.incognitoDataStore }
         viewModel.webViewIsIncognito = incognito
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = InsetWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         Self.syncSystemTheme(webView)
+        applyBottomInset(webView)
         context.coordinator.themeObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak webView] _ in
             guard let webView else { return }
@@ -914,13 +993,20 @@ struct WebView: UIViewRepresentable {
 
         viewModel.webView = webView
 
+        // Website videos → app player (BrowserLocalPlayer.swift).
+        context.coordinator.localPlayer.webView = webView
+        webView.configuration.userContentController.add(
+            WeakLocalPlayerHandler(context.coordinator.localPlayer), name: LocalPlayerBridge.handlerName)
+
         // Keep the address bar and back/forward state in step with the page as it changes,
         // not only when a full load finishes (link taps, redirects, single-page sites,
         // history.pushState and back/forward all change the URL without a didFinish).
         context.coordinator.urlSub = webView.publisher(for: \.url)
             .receive(on: DispatchQueue.main)
-            .sink { [weak coordinator = context.coordinator, weak webView] _ in
+            .sink { [weak coordinator = context.coordinator, weak webView, weak vm = viewModel] _ in
                 coordinator?.syncLocation(webView)
+                // Single-page sites change page without a load: re-read the top colour.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { vm?.sniffTopColor(webView) }
             }
         context.coordinator.navStateSub = Publishers.CombineLatest(
                 webView.publisher(for: \.canGoBack), webView.publisher(for: \.canGoForward))
@@ -946,11 +1032,17 @@ struct WebView: UIViewRepresentable {
                 coordinator?.handleScroll(sv)
             }
 
+        // Status-bar strip follows the page: re-read the top colour shortly after scrolling stops.
+        context.coordinator.colorSub = webView.scrollView.publisher(for: \.contentOffset)
+            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+            .sink { [weak vm = viewModel, weak webView] _ in vm?.sniffTopColor(webView) }
+
         let initialText: String = viewModel.currentURL?.absoluteString ?? viewModel.addressText
         let normalized: String = initialText.contains("://") ? initialText : "https://\(initialText)"
         Task { @MainActor in
             await AdBlocker.apply(to: webView.configuration.userContentController,
                                   enabled: BrowserSettingsStore.shared.adBlockEnabled)
+            LocalPlayerBridge.install(into: webView.configuration.userContentController)
             viewModel.attachInspector(to: webView)   // after AdBlocker.apply, which clears user scripts
             if let state = viewModel.restoreDataForActiveTab() {
                 webView.interactionState = state
@@ -965,6 +1057,7 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         _ = colorScheme
         Self.syncSystemTheme(uiView)
+        applyBottomInset(uiView)
     }
 
     /// The web view is now rebuilt when switching between normal and private
@@ -972,6 +1065,8 @@ struct WebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.removeObserver(coordinator, forKeyPath: #keyPath(WKWebView.estimatedProgress))
         coordinator.scrollSub = nil
+        coordinator.colorSub = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: LocalPlayerBridge.handlerName)
         coordinator.urlSub = nil
         coordinator.navStateSub = nil
         if let o = coordinator.themeObserver { NotificationCenter.default.removeObserver(o) }
@@ -1041,6 +1136,7 @@ struct WebView: UIViewRepresentable {
         /// Method of the latest main-frame request; POST-driven downloads can't be re-fetched.
         var lastMethod = "GET"
         var scrollSub: AnyCancellable?
+        var colorSub: AnyCancellable?
         var urlSub: AnyCancellable?
         var navStateSub: AnyCancellable?
         var themeObserver: NSObjectProtocol?
@@ -1149,6 +1245,9 @@ struct WebView: UIViewRepresentable {
 
         /// WKDownload.delegate is weak, so the coordinator must own this.
         lazy var downloadDelegate = BrowserDownloadDelegate(engine: viewModel.engine)
+
+        /// "Use Local Player" hand-off (BrowserLocalPlayer.swift).
+        lazy var localPlayer = LocalPlayerController(viewModel: viewModel)
 
         init(viewModel: BrowserViewModel) {
             self.viewModel = viewModel
@@ -1314,6 +1413,7 @@ struct WebView: UIViewRepresentable {
                 BrowserSettingsStore.shared.recordVisit(url: webView.url, title: webView.title)
             }
             viewModel.pageDidFinish(webView)
+            viewModel.sniffTopColor(webView)
             if let url = webView.url, GreasyForkDetector.isScriptListingPage(url) {
                 viewModel.toast = BrowserToast(text: "Userscript page: tap the site's Install button",
                                                icon: "puzzlepiece.extension.fill", ok: true)
@@ -1408,6 +1508,18 @@ struct WebView: UIViewRepresentable {
             if navigationResponse.isForMainFrame, GreasyForkDetector.isRawUserScriptURL(url) {
                 decisionHandler(.cancel)
                 viewModel.offerUserScriptInstall(from: url)
+                return
+            }
+
+            // "Use Local Player": a video file / stream playlist opened as a page goes to the app player.
+            let localPlayer = LocalPlayerSettings.shared
+            if navigationResponse.isForMainFrame, localPlayer.enabled,
+               LocalPlayerController.isVideoResponse(navigationResponse.response),
+               !(httpResponse.value(forHTTPHeaderField: "Content-Disposition") ?? "").lowercased().contains("attachment"),
+               !localPlayer.isRejected(url.host), !localPlayer.isRejected(webView.url?.host) {
+                decisionHandler(.cancel)
+                let referer = webView.backForwardList.currentItem?.url
+                Task { @MainActor in self.localPlayer.openDirect(url, referer: referer) }
                 return
             }
 
@@ -1523,9 +1635,7 @@ struct BrowserDownloadView: View {
     @State private var committed: Bool = false
     @State private var showSettings: Bool = false
     @ObservedObject private var settings = BrowserSettingsStore.shared
-    /// Chosen in Browser Settings > Top Bar (BrowserTopBarStyles.swift).
-    @AppStorage(BrowserTopBarStyle.storageKey) private var topBarStyleRaw = BrowserTopBarStyle.classic.rawValue
-    private var topBarStyle: BrowserTopBarStyle { BrowserTopBarStyle(rawValue: topBarStyleRaw) ?? .classic }
+    @AppStorage(TopColorSniffer.storageKey) private var matchSiteColor = true
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1554,24 +1664,15 @@ struct BrowserDownloadView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+            // Behind the status bar: the site's own top colour (BrowserTopColorSniffer.swift).
+            Color(uiColor: matchSiteColor ? (browserVM.pageTopColor ?? .black) : .black)
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.3), value: browserVM.pageTopColor)
 
             VStack(spacing: 0) {
-                addressBar
-
-                if browserVM.isLoading && !topBarStyle.drawsOwnProgress {
-                    GeometryReader { geo in
-                        Capsule()
-                            .fill(BrowserDesign.signatureGradient)
-                            .frame(width: geo.size.width * max(browserVM.loadingProgress, 0.06))
-                            .animation(.easeOut(duration: 0.2), value: browserVM.loadingProgress)
-                    }
-                    .frame(height: 2)
-                    .transition(.opacity)
-                }
-
-                WebView(viewModel: browserVM)
+                WebView(viewModel: browserVM, bottomInset: bottomInset)
                     .id(browserVM.activeTabIsIncognito)   // new web view per mode (data store is fixed at creation)
+                    // Ends at the tab bar's top edge; InsetWebView adds no extra bottom room.
                     .overlay {
                         if !settings.hideInspector {
                             FloatingInspectorButton { browserVM.toggleInspector() }
@@ -1585,7 +1686,6 @@ struct BrowserDownloadView: View {
                         }
                     }
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: browserVM.autofillAvailable)
-                    .overlay(alignment: .bottom) { bottomToolbar }
                     .overlay {
                         if addressFocused {
                             BrowserSuggestionsPanel(
@@ -1619,11 +1719,18 @@ struct BrowserDownloadView: View {
                         }
                     }
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: sendToast?.text)
+
+                // Black search line laid out under the page, flush on top of the tab bar
+                // (BrowserBottomDock.swift). Address bar, reload, "…" and the toolbar live here.
+                bottomDock
             }
             // The page recedes as the tab grid comes in, and returns when it closes.
             .scaleEffect(showTabs ? 0.9 : 1)
             .opacity(showTabs ? 0 : 1)
             .blur(radius: showTabs ? 6 : 0)
+
+            // Outside the web view (which now extends under the tab bar) so it still
+            // sits above the app's tab bar. Hidden while typing in the address bar.
 
             // New Home Screen (wallpaper, search, recent searches) on empty tabs.
             // Covers the address bar and the page; the web view stays alive underneath.
@@ -1826,6 +1933,10 @@ struct BrowserDownloadView: View {
             }
             .disabled(sendableTabURL == nil)
             Divider()
+            Toggle(isOn: $matchSiteColor) {
+                Label("Match Site Color", systemImage: "paintpalette")
+            }
+            Divider()
             Button(role: .destructive) { exit() } label: {
                 Label("Close Browser", systemImage: "xmark.circle")
             }
@@ -1867,205 +1978,30 @@ struct BrowserDownloadView: View {
         browserVM.addressText = s.fillText
     }
 
-    // MARK: Address Bar
+    // MARK: Bottom Dock
 
-    private var isPrivateTab: Bool { browserVM.activeTabIsIncognito }
-
-    private var displayURL: URL? { browserVM.currentURL ?? URL(string: browserVM.addressText) }
-
-    private var isInsecure: Bool { displayURL?.scheme?.lowercased() == "http" }
-
-    /// "google.com" + "/search?q=…", split so the idle pill can bold the host and dim the rest.
-    private var idleParts: (host: String, rest: String) {
-        guard let url = displayURL, let host = url.host, !host.isEmpty else {
-            return (browserVM.addressText, "")
-        }
-        var h = host
-        if h.hasPrefix("www.") { h.removeFirst(4) }
-        var rest = url.path == "/" ? "" : url.path
-        if let q = url.query, !q.isEmpty { rest += "?" + q }
-        return (h, rest)
-    }
-
-    @ViewBuilder
-    private var addressLeadingIcon: some View {
-        if addressFocused {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(BrowserDesign.cyan)
-        } else if let favicon = browserVM.activeFavicon {
-            Image(uiImage: favicon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 16, height: 16)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        } else if isPrivateTab {
-            Image(systemName: "eyeglasses")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(BrowserDesign.sky)
-        } else if isInsecure {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.orange)
-        } else {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(BrowserDesign.textTertiary)
-        }
-    }
-
-    private func barButton(_ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(BrowserDesign.textSecondary)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(BrowserDesign.cardFill))
-                .overlay(Circle().stroke(BrowserDesign.cardStroke, lineWidth: 1))
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var addressBar: some View {
-        BrowserTopBar(
-            style: topBarStyle,
-            text: $browserVM.addressText,
+    /// Address bar + toolbar in one card at the bottom, hidden behind an arrow (BrowserBottomDock.swift).
+    private var bottomDock: some View {
+        BrowserBottomDock(
+            viewModel: browserVM,
             focused: $addressFocused,
-            pageTitle: browserVM.webView?.title ?? "",
-            host: idleParts.host,
-            rest: idleParts.rest,
-            favicon: browserVM.activeFavicon,
-            isPrivate: isPrivateTab,
-            isInsecure: isInsecure,
-            isLoading: browserVM.isLoading,
-            progress: browserVM.loadingProgress,
             hasDownloads: activeDownloadCount > 0,
             onSubmit: { commitTyped() },
             onReload: {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if browserVM.isLoading { browserVM.stopLoading() } else { browserVM.reload() }
-            }
+            },
+            onShowTabs: {
+                browserVM.captureActiveSnapshot()   // fresh thumbnail for the active card
+                showTabs = true
+            },
+            onShowBookmarks: { showBookmarks = true },
+            onShowSettings: { showSettings = true }
         ) {
             moreMenuItems
         }
     }
 
-    // MARK: Bottom Toolbar
-
-    /// Back · Forward · Share · Bookmarks · Tabs · Settings. Floats over the page on a
-    /// see-through glass capsule and slides away while scrolling down.
-    private var bottomToolbar: some View {
-        let url = browserVM.currentURL
-        let saved = settings.isBookmarked(url)
-        return HStack(spacing: 0) {
-            toolbarButton("chevron.left", enabled: browserVM.canGoBack) { browserVM.goBack() }
-                .contextMenu { historyMenu(forward: false) }
-            toolbarButton("chevron.right", enabled: browserVM.canGoForward) { browserVM.goForward() }
-                .contextMenu { historyMenu(forward: true) }
-
-            if let url {
-                ShareLink(item: url) { toolbarIcon("square.and.arrow.up") }
-                    .frame(maxWidth: .infinity)
-            } else {
-                toolbarButton("square.and.arrow.up", enabled: false) {}
-            }
-
-            toolbarButton(saved ? "bookmark.fill" : "bookmark", tint: saved ? BrowserDesign.cyan : nil) {
-                showBookmarks = true
-            }
-            .contextMenu {
-                if let url {
-                    Button {
-                        BrowserSettingsStore.shared.toggleBookmark(url: url, title: browserVM.webView?.title)
-                    } label: {
-                        Label(saved ? "Remove Bookmark" : "Add Bookmark", systemImage: saved ? "bookmark.slash" : "bookmark")
-                    }
-                }
-            }
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                browserVM.captureActiveSnapshot()   // fresh thumbnail for the active card
-                showTabs = true
-            } label: {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(browserVM.activeTabIsIncognito ? BrowserDesign.sky : Color.white, lineWidth: 1.8)
-                        .frame(width: 22, height: 18)
-                    Text("\(browserVM.tabs.count)")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundColor(browserVM.activeTabIsIncognito ? BrowserDesign.sky : .white)
-                }
-                .frame(height: 44)
-            }
-            .frame(maxWidth: .infinity)
-            .contextMenu {
-                Button { browserVM.newTab() } label: {
-                    Label("New Tab", systemImage: "plus.square.on.square")
-                }
-                Button { browserVM.newTab(incognito: true) } label: {
-                    Label("New Private Tab", systemImage: "eyeglasses")
-                }
-                Button { browserVM.showHomeScreen() } label: {
-                    Label("Open Home Screen", systemImage: "house")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                    browserVM.closeAllTabs(incognito: browserVM.activeTabIsIncognito)
-                } label: {
-                    Label(browserVM.activeTabIsIncognito ? "Close All Private Tabs" : "Close All Tabs",
-                          systemImage: "trash")
-                }
-            }
-
-            toolbarButton("slider.horizontal.3") { showSettings = true }
-        }
-        .padding(.horizontal, 10)
-        .background(.ultraThinMaterial.opacity(0.55), in: Capsule())
-        .overlay(Capsule().stroke(BrowserDesign.cardStroke, lineWidth: 1))
-        .padding(.horizontal, 18)
-        .padding(.bottom, 8)
-        .offset(y: browserVM.chromeHidden ? 90 : 0)
-        .opacity(browserVM.chromeHidden ? 0 : 1)
-        .allowsHitTesting(!browserVM.chromeHidden)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: browserVM.chromeHidden)
-    }
-
-    /// Long-press on Back / Forward: jump straight to an earlier or later page.
-    @ViewBuilder
-    private func historyMenu(forward: Bool) -> some View {
-        let items = browserVM.historyItems(forward: forward)
-        if items.isEmpty {
-            Text(forward ? "No pages ahead" : "No earlier pages")
-        } else {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    browserVM.go(to: item)
-                } label: {
-                    Label((item.title?.isEmpty == false ? item.title : item.url.host) ?? item.url.absoluteString,
-                          systemImage: "clock")
-                }
-            }
-        }
-    }
-
-    private func toolbarIcon(_ symbol: String, enabled: Bool = true, tint: Color? = nil) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 18, weight: .semibold))
-            .foregroundColor(enabled ? (tint ?? .white) : Color.white.opacity(0.3))
-            .frame(height: 44)
-            .shadow(color: .black.opacity(0.5), radius: 2)
-    }
-
-    private func toolbarButton(_ symbol: String, enabled: Bool = true, tint: Color? = nil,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) { toolbarIcon(symbol, enabled: enabled, tint: tint) }
-            .disabled(!enabled)
-            .frame(maxWidth: .infinity)
-    }
 }
 
 // MARK: - Multipart Download Row
@@ -2077,6 +2013,7 @@ private struct MultipartDownloadRow: View {
     @ObservedObject var download: MultipartDownload
     let onTogglePause: () -> Void
     let onRemove: () -> Void
+    var onRetry: () -> Void = {}
 
     @State private var copied = false
 
@@ -2096,6 +2033,16 @@ private struct MultipartDownloadRow: View {
                 Spacer()
 
                 statusLabel
+
+                if case .failed = download.state, isRemote {
+                    Button(action: onRetry) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(BrowserDesign.cyan)
+                            .frame(width: 22, height: 22)
+                    }
+                    .accessibilityLabel("Retry download")
+                }
 
                 if canPause {
                     Button(action: onTogglePause) {
@@ -2131,6 +2078,11 @@ private struct MultipartDownloadRow: View {
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundColor(.red)
                     .lineLimit(2)
+            } else if let note = download.note {
+                Label(note, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(BrowserDesign.textSecondary)
+                    .lineLimit(1)
             }
 
             HStack(spacing: 6) {
@@ -2344,7 +2296,8 @@ private struct BrowserCurrentDownloadsSheet: View {
                         ForEach(engine.downloads) { download in
                             MultipartDownloadRow(download: download,
                                                  onTogglePause: { engine.togglePause(download) },
-                                                 onRemove: { engine.remove(download) })
+                                                 onRemove: { engine.remove(download) },
+                                                 onRetry: { engine.retry(download) })
                         }
                     }
                     .padding(.horizontal, 16)

@@ -34,6 +34,10 @@ final class WeaponRosterStore: ObservableObject {
 
     @Published private(set) var weapons: [WeaponMeta] = metaWeapons
 
+    /// "Season N" as read from wzstats by the last scan; nil until a scan
+    /// has found one (or right after the cache is cleared).
+    @Published private(set) var season: String?
+
     /// Kicks off immediately on first access to `.shared` — reads whatever's
     /// already on disk (cache or bundled fallback, via
     /// `WeaponLoadoutService.currentLoadouts()`, no network) so the merged
@@ -49,6 +53,7 @@ final class WeaponRosterStore: ObservableObject {
     func refresh() async {
         let loadouts = await WeaponLoadoutService.shared.currentLoadouts()
         let order = await WeaponLoadoutService.shared.currentRankOrder()
+        season = await WeaponLoadoutService.shared.currentSeason()
         rebuild(loadouts: loadouts, order: order)
     }
 
@@ -59,7 +64,11 @@ final class WeaponRosterStore: ObservableObject {
 
         // Slugs the live scan knows about that the static snapshot never
         // heard of (new to the meta, e.g. MPC-25) — give them a real entry.
-        let liveSlugs = Set(loadouts.keys).union(order ?? [])
+        // Only the current top 10 (`order`) counts as "live". The loadout
+        // cache is merged across scans and keeps every slug that was ever
+        // in a top 10, so using its keys here made the list grow forever
+        // (33 weapons). Without any scan order yet, fall back to the cache keys.
+        let liveSlugs = order.map(Set.init) ?? Set(loadouts.keys)
         for slug in liveSlugs where bySlug[slug] == nil {
             let rank = (order?.firstIndex(of: slug)).map { $0 + 1 } ?? (bySlug.count + 1)
             bySlug[slug] = Self.synthesize(slug: slug, attachments: loadouts[slug] ?? [], rank: rank)

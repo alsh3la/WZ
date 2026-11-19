@@ -13,6 +13,8 @@ struct TitleBarConfig: Codable, Equatable, Sendable {
     var showsTitleBar = false
     var showsAvatar = true
     var showsSearch = true
+    /// Beta: bottom tab bar lifts into a floating pill while the content is scrolled.
+    var floatingTabBar = false
     var showsTabLabels = false
     var haptics = true
     var iconPack: TabIconPack = .classic
@@ -33,6 +35,7 @@ struct TitleBarConfig: Codable, Equatable, Sendable {
         showsTitleBar = try c.decodeIfPresent(Bool.self, forKey: .showsTitleBar) ?? d.showsTitleBar
         showsAvatar = try c.decodeIfPresent(Bool.self, forKey: .showsAvatar) ?? d.showsAvatar
         showsSearch = try c.decodeIfPresent(Bool.self, forKey: .showsSearch) ?? d.showsSearch
+        floatingTabBar = try c.decodeIfPresent(Bool.self, forKey: .floatingTabBar) ?? d.floatingTabBar
         showsTabLabels = try c.decodeIfPresent(Bool.self, forKey: .showsTabLabels) ?? d.showsTabLabels
         haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? d.haptics
         iconPack = try c.decodeIfPresent(TabIconPack.self, forKey: .iconPack) ?? d.iconPack

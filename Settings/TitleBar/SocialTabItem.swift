@@ -33,11 +33,6 @@ struct SocialTabItem: View {
     }
 
     private var tint: Color {
-        if isSelected { return .white }
-        switch style {
-        case .x:       return Color(hex: 0x71767B)
-        case .tiktok:  return Color.white.opacity(0.6)
-        default:       return Color.white.opacity(0.85)
-        }
+        isSelected ? .white : style.idleIconColor
     }
 }

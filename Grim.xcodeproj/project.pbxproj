@@ -31,6 +31,10 @@
 		5310F0AA30807B370038990C /* SharedInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0A930807B370038990C /* SharedInbox.swift */; };
 		5310F0AC30807B8F0038990C /* SharedInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0A930807B370038990C /* SharedInbox.swift */; };
 		5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5310F0B73080D8FA0038990C /* AccentTheme.swift */; };
+		5320CD0D30ABE0F200D693AA /* DownloadResumeHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5320CD0C30ABE0F100D693AA /* DownloadResumeHelper.swift */; };
+		5320CD1330ACF86F00D693AA /* BrowserBottomDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5320CD1230ACF86F00D693AA /* BrowserBottomDock.swift */; };
+		5320CD1530AD01FE00D693AA /* TopColorSniffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */; };
+		5320CD1730AEF6D000D693AA /* LocalPlayerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5320CD1630AEF6CF00D693AA /* LocalPlayerSettings.swift */; };
 		532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */; };
 		534CAB8B30961BD00027DA51 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
 		534CAB8C30961BD70027DA51 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
@@ -265,6 +269,10 @@
 		5310F0A930807B370038990C /* SharedInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedInbox.swift; sourceTree = "<group>"; };
 		5310F0AD30807C220038990C /* Wz.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Wz.entitlements; sourceTree = "<group>"; };
 		5310F0B73080D8FA0038990C /* AccentTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccentTheme.swift; sourceTree = "<group>"; };
+		5320CD0C30ABE0F100D693AA /* DownloadResumeHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadResumeHelper.swift; sourceTree = "<group>"; };
+		5320CD1230ACF86F00D693AA /* BrowserBottomDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserBottomDock.swift; sourceTree = "<group>"; };
+		5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopColorSniffer.swift; sourceTree = "<group>"; };
+		5320CD1630AEF6CF00D693AA /* LocalPlayerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlayerSettings.swift; sourceTree = "<group>"; };
 		532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileImageCropView.swift; sourceTree = "<group>"; };
 		534CAB8A30961BD00027DA51 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
 		534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroupResolver.swift; sourceTree = "<group>"; };
@@ -583,6 +591,7 @@
 		17BB6EEC5F4BA2C391FB7952 /* VLC */ = {
 			isa = PBXGroup;
 			children = (
+				5320CD1630AEF6CF00D693AA /* LocalPlayerSettings.swift */,
 				53FB577C309EE94A00830974 /* PlayerTheme.swift */,
 				53FB577A309EE93900830974 /* TMDBArtwork.swift */,
 				4E5F9B161A125BC792D39D43 /* DS.swift */,
@@ -912,6 +921,9 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */,
+				5320CD1230ACF86F00D693AA /* BrowserBottomDock.swift */,
+				5320CD0C30ABE0F100D693AA /* DownloadResumeHelper.swift */,
 				53C4571B30A70940000F615F /* BrowserTopBarStyle.swift */,
 				53C4571930A5A427000F615F /* HomeFavorite.swift */,
 				53C4571730A59EF9000F615F /* BrowserHomeView.swift */,
@@ -1257,6 +1269,7 @@
 				532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */,
 				538FC01A30826878005AFCAB /* EngineSources.swift in Sources */,
 				538FC01230822186005AFCAB /* BrowserSuggestionKind.swift in Sources */,
+				5320CD1530AD01FE00D693AA /* TopColorSniffer.swift in Sources */,
 				B6586969108BDEAF8D0F39A8 /* DownloadManagerView.swift in Sources */,
 				5310F0A6308077F00038990C /* IncomingURLRouter.swift in Sources */,
 				613B7CC1EBE0EAEC292E23B1 /* DriveItem.swift in Sources */,
@@ -1274,6 +1287,7 @@
 				53F92957308964B70079E1A5 /* LyricsEmbedder.swift in Sources */,
 				F2CD1551599904444E608CCD /* GoogleKeychain.swift in Sources */,
 				E02C4DAE009896B4115EF600 /* InboxView.swift in Sources */,
+				5320CD1330ACF86F00D693AA /* BrowserBottomDock.swift in Sources */,
 				A9EA00A776BE9D59F976DF87 /* LRCEditorDS.swift in Sources */,
 				0680FED082F41D97B5972109 /* LibraryAction.swift in Sources */,
 				3AA536413DCE76AFC9D10E49 /* LibraryTheme.swift in Sources */,
@@ -1288,6 +1302,7 @@
 				53D99DF3308B9E3500216C10 /* ExportManifest.swift in Sources */,
 				1F9A5D4CC5132367704E3FAB /* MainTab.swift in Sources */,
 				53F4D05E3085CF560019CA91 /* RSChatFileBridge.swift in Sources */,
+				5320CD1730AEF6D000D693AA /* LocalPlayerSettings.swift in Sources */,
 				534CAB93309626080027DA51 /* BookmarkStore.swift in Sources */,
 				53F4D05C3085CE2F0019CA91 /* RSMsgKind.swift in Sources */,
 				53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */,
@@ -1296,6 +1311,7 @@
 				538FC01E308268E4005AFCAB /* DriveMusicFolder.swift in Sources */,
 				C3A0AB682DA059FB5C439928 /* MultipartDownload.swift in Sources */,
 				7FBE4C21731EA72C213CD12B /* MusicPlayer.swift in Sources */,
+				5320CD0D30ABE0F200D693AA /* DownloadResumeHelper.swift in Sources */,
 				F8404E7356E4AAC3F8349B2A /* NextEpisodeOverlayView.swift in Sources */,
 				87FFB3A2435C5529ACD810AA /* PerkPackage.swift in Sources */,
 				C2E6ED200BB8E06E2D4A8C52 /* PerkScrapeError.swift in Sources */,

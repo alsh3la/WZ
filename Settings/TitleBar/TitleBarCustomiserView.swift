@@ -2,7 +2,7 @@
 //  TitleBarCustomiserView.swift
 //  Grim
 //  Settings > Interface > Title Bar & Layout.
-//  Pick the main-screen style (Classic / X / TikTok / YouTube) and tune it.
+//  Pick the main-screen style (Classic / X / X Black / TikTok / YouTube) and tune it.
 //
 
 import SwiftUI
@@ -192,6 +192,9 @@ struct TitleBarCustomiserView: View {
                 toggleRow("Tab Labels", "Text under each icon",
                           settings.binding(\.showsTabLabels), enabled: live)
                 MenuRowDivider()
+                toggleRow("Floating Tab Bar", live ? "Lifts into a floating bar while you scroll" : "Classic already floats",
+                          settings.binding(\.floatingTabBar), enabled: live, beta: true)
+                MenuRowDivider()
                 toggleRow("Haptics", "Taps on tabs, pages and the centre button",
                           settings.binding(\.haptics))
             }
@@ -234,10 +237,14 @@ struct TitleBarCustomiserView: View {
     }
 
     private func toggleRow(_ title: String, _ subtitle: String,
-                           _ binding: Binding<Bool>, enabled: Bool = true) -> some View {
+                           _ binding: Binding<Bool>, enabled: Bool = true,
+                           beta: Bool = false) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(tokens.typography.title).foregroundColor(tokens.colors.textPrimary)
+                HStack(spacing: 6) {
+                    Text(title).font(tokens.typography.title).foregroundColor(tokens.colors.textPrimary)
+                    if beta { betaBadge }
+                }
                 Text(subtitle).font(tokens.typography.subtitle).foregroundColor(tokens.colors.textSecondary)
             }
             Spacer(minLength: 4)
@@ -247,6 +254,17 @@ struct TitleBarCustomiserView: View {
         .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
         .opacity(enabled ? 1 : 0.4)
         .disabled(!enabled)
+    }
+
+    private var betaBadge: some View {
+        Text("BETA")
+            .font(.system(size: 9, weight: .heavy))
+            .tracking(0.6)
+            .foregroundColor(tokens.colors.accent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(tokens.colors.accent.opacity(0.18)))
+            .accessibilityLabel("Beta")
     }
 
     private func nameRow(_ title: String, _ binding: Binding<String>, _ placeholder: String) -> some View {

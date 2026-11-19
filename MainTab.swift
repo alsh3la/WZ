@@ -196,6 +196,7 @@ struct MainAppView: View {
     @State private var perksPath = NavigationPath() // lets re-tapping the Perks icon pop back to GameHubView's choice screen
     @Namespace private var tabHighlight // drives the sliding selection pill between icons
     private let titleBar = TitleBarSettings.shared  // style + options (TitleBarCustomiserView.swift)
+    @ObservedObject private var scrollObserver = TitleBarScrollObserver.shared  // Floating Tab Bar (beta)
 
     var body: some View {
         ZStack {
@@ -277,7 +278,11 @@ struct MainAppView: View {
                 browserLayer
             }
         }
+        .onChange(of: titleBar.config.floatingTabBar, initial: true) { _, on in
+            if on { scrollObserver.start() } else { scrollObserver.stop() }
+        }
         .onChange(of: selectedTab) { _, new in
+            scrollObserver.reset()   // new screen starts docked
             if new == .browser { browserLoaded = true }
             // Close a floating menu when the user lands somewhere else (tab changed by a
             // share import, the avatar, a deep link…); landing on its own tab keeps it.
@@ -331,7 +336,7 @@ struct MainAppView: View {
             // Once per session: shows the update sheet if the selected Gist has a newer version.
             AppUpdateChecker.shared.check()
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {   // no default 8-pt gap above the tab bar
             tabBarContainer
                 .background(
                     GeometryReader { geo in
@@ -429,6 +434,11 @@ struct MainAppView: View {
         barStyle.usesTitleBar && titleBar.config.showsTitleBar && selectedTab != .browser
     }
 
+    /// Floating Tab Bar (beta) is on and the current screen is scrolled away from the top.
+    private var floatsTabBar: Bool {
+        titleBar.config.floatingTabBar && scrollObserver.isScrolled
+    }
+
     /// Title-bar page tabs: go to `target` page (no-op if already there).
     private func selectPage(_ target: TabPage) {
         if page != target { swapPage() }
@@ -467,15 +477,56 @@ struct MainAppView: View {
             slot(2)
             slot(3)
         }
+        // Floating Tab Bar (beta): while scrolled, the flat bar lifts into a rounded
+        // pill above the home indicator. clipShape also trims the background that
+        // normally bleeds under the home indicator; content scrolls behind it.
+        // Docked: mask stretched past the bottom so the home-indicator bleed stays visible.
+        .mask {
+            RoundedRectangle(cornerRadius: floatsTabBar ? 26 : 0, style: .continuous)
+                .padding(.bottom, floatsTabBar ? 0 : -200)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1
+                )
+                .opacity(floatsTabBar ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: Color.black.opacity(floatsTabBar ? 0.5 : 0), radius: 16, y: 8)
+        .padding(.horizontal, floatsTabBar ? 14 : 0)
+        .padding(.bottom, floatsTabBar ? 6 : 0)
+        .animation(.snappy(duration: 0.3), value: floatsTabBar)
     }
 
     @ViewBuilder
     private func tabLabel(_ tab: MainTab, isSelected: Bool) -> some View {
-        if barStyle == .classic {
-            classicTabLabel(tab, isSelected: isSelected)
-        } else {
-            SocialTabItem(tab: tab, isSelected: isSelected, style: barStyle,
-                          showsLabel: titleBar.config.showsTabLabels)
+        Group {
+            if barStyle == .classic {
+                classicTabLabel(tab, isSelected: isSelected)
+            } else {
+                SocialTabItem(tab: tab, isSelected: isSelected, style: barStyle,
+                              showsLabel: titleBar.config.showsTabLabels)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            selectionUnderline(isSelected)
+                .offset(y: barStyle == .classic ? 7 : -3)
+        }
+    }
+
+    /// Accent line under the selected icon; slides between tabs.
+    @ViewBuilder
+    private func selectionUnderline(_ isSelected: Bool) -> some View {
+        if isSelected {
+            Capsule()
+                .fill(accentTheme.current.accent)
+                .frame(width: 22, height: 4)
+                .shadow(color: accentTheme.current.accent.opacity(0.55), radius: 4)
+                .matchedGeometryEffect(id: "tabUnderline", in: tabHighlight)
+                .allowsHitTesting(false)
         }
     }
 

@@ -19,6 +19,9 @@
 //
 //  Requires iOS 15+ (async/await URLSession APIs).
 //
+//  Resume support lives in DownloadResumeHelper.swift: validators (If-Range), transient-error
+//  retries, background grace period, and a JSON snapshot so downloads survive a relaunch.
+//
 
 import Foundation
 
@@ -45,6 +48,18 @@ final class MultipartDownload: ObservableObject, Identifiable {
 
     /// True when WKWebView (not the engine) is writing the file: no pause/resume.
     var isLocal: Bool = false
+
+    // MARK: Resume helper (DownloadResumeHelper.swift)
+
+    /// Strong ETag or Last-Modified of the file. Sent as `If-Range` on resume, so a file that
+    /// changed on the server is never stitched together from two different versions.
+    var validator: String?
+    /// Short status line under the row ("Waiting for network…", "Retrying in 5s").
+    @Published var note: String?
+    /// Paused by the helper (network drop, background, relaunch), not by the person: resumes on its own.
+    var autoResume: Bool = false
+    /// Consecutive automatic retries since the last received byte.
+    var retryCount: Int = 0
 
     struct PartProgress: Identifiable {
         let id = UUID()
@@ -224,6 +239,9 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         return activeTasks.values.filter { $0.download.id == download.id }
     }
     private var samplingTimer: Timer?
+    /// Persists / restores in-flight downloads, retries after network drops, keeps going briefly
+    /// in the background. Only the first engine created gets one (two engines would fight over the file).
+    var resumeHelper: DownloadResumeHelper?
     private let enqueueLock = NSLock()
     private var recentEnqueues: [String: Date] = [:]
 
@@ -233,6 +251,10 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         let config = URLSessionConfiguration.default
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         startSpeedSampling()
+        Task { @MainActor [weak self] in
+            guard let self, self.resumeHelper == nil else { return }
+            self.resumeHelper = DownloadResumeHelper.attach(to: self)
+        }
     }
 
     deinit {
@@ -250,6 +272,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     }
 
     private func sampleSpeeds() {
+        resumeHelper?.tick()
         for download in downloads {
             guard download.state == .downloading || download.state == .unsupportedFallback else { continue }
             let currentBytes: Int64 = download.parts.reduce(0) { $0 + $1.bytesReceived }
@@ -464,6 +487,9 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
         applyHeaders(download.requestHeaders, to: &request)
         if !restart {
             request.setValue("bytes=\(resumeOffset)-\(part.rangeEnd)", forHTTPHeaderField: "Range")
+            // Changed on the server since we started? Then it answers 200 (whole new file) instead of 206,
+            // and didReceive(response:) rejects it rather than mixing old and new bytes.
+            if let validator = download.validator { request.setValue(validator, forHTTPHeaderField: "If-Range") }
         }
 
         guard let fileHandle = FileHandle(forWritingAtPath: download.destinationURL.path) else {
@@ -600,6 +626,9 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
             context.task.cancel()
         }
         download.state = .paused
+        download.autoResume = false          // the helper sets it back when it is the one pausing
+        download.note = nil
+        resumeHelper?.setNeedsSave()
     }
 
     /// Restarts only the incomplete parts, each from its own saved offset.
@@ -619,9 +648,23 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
             }
         }
         download.state = download.isMultipart ? .downloading : .unsupportedFallback
+        download.note = nil
         for part in download.parts where !part.isComplete {
             resumePart(download: download, part: part)
         }
+        resumeHelper?.setNeedsSave()
+    }
+
+    /// Failed → starts again from scratch with the same link, name and headers.
+    /// Paused → plain resume.
+    func retry(_ download: MultipartDownload) {
+        if download.state == .paused { download.retryCount = 0; resume(download); return }
+        guard case .failed = download.state, !download.isLocal else { return }
+        let url = download.sourceURL
+        let name = download.suggestedFilename
+        let headers = download.requestHeaders
+        remove(download)
+        Task { await start(url: url, filenameHint: name, headers: headers) }
     }
 
     func togglePause(_ download: MultipartDownload) {
@@ -651,6 +694,7 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
             try? FileManager.default.removeItem(at: download.destinationURL)
         }
         downloads.removeAll { $0.id == download.id }
+        resumeHelper?.setNeedsSave()
     }
 }
 
@@ -675,13 +719,21 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
             // Many hosts answer 200 + a tiny HTML "link expired / access denied" page.
             let looksLikePage = Self.isUnexpectedWebPage(http, filename: download.suggestedFilename)
             if !statusOK || looksLikePage {
+                // 200 to a ranged resume that carried If-Range = the file changed on the server.
+                let changed = code == 200 && download.isMultipart && download.validator != nil
                 let reason = statusOK
                     ? "The server sent a web page instead of the file (the link may have expired or need a login)"
-                    : Self.describe(httpStatus: code)
+                    : (changed ? "The file changed on the server since the download started. Tap Retry to download it again."
+                               : Self.describe(httpStatus: code))
                 let retryInWebKit = looksLikePage || [401, 403, 429, 451].contains(code)
-                rejectDownload(download, reason: reason, retryInWebKit: retryInWebKit)
+                rejectDownload(download, reason: reason, retryInWebKit: retryInWebKit && !changed)
                 completionHandler(.cancel)
                 return
+            }
+            // Remember what identifies this version of the file (weak ETags aren't valid in If-Range).
+            let etag = http.value(forHTTPHeaderField: "ETag").flatMap { $0.hasPrefix("W/") ? nil : $0 }
+            if let validator = etag ?? http.value(forHTTPHeaderField: "Last-Modified") {
+                Task { @MainActor in if download.validator == nil { download.validator = validator } }
             }
         }
         if let context = partContext(for: dataTask.taskIdentifier),
@@ -711,6 +763,10 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
             if let idx = download.parts.firstIndex(where: { $0.index == partIndex }) {
                 download.parts[idx].bytesReceived += bytesReceived
             }
+            if download.retryCount != 0 || download.note != nil {
+                download.retryCount = 0
+                download.note = nil
+            }
         }
     }
 
@@ -737,8 +793,14 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
                     return
                 }
                 if case .failed = download.state { return }   // another part already reported it
+                // Network hiccup: keep the partial file and every part's progress, retry on its own.
+                if let helper = self.resumeHelper, DownloadResumeHelper.isTransient(error) {
+                    helper.handleTransientFailure(download, error: error)
+                    return
+                }
                 try? FileManager.default.removeItem(at: download.destinationURL)
                 download.state = .failed(Self.describe(error: error))
+                self.resumeHelper?.setNeedsSave()
                 return
             }
 
@@ -763,6 +825,7 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
                 }
                 download.state = .completed
                 blobStore.registerCompleted(download)
+                self.resumeHelper?.setNeedsSave()
             }
         }
     }

@@ -32,6 +32,7 @@ enum MenuRoute: String, Hashable {
     case bookmarks
     case gemini
     case freeAI
+    case cleaner
     case settings
 }
 
@@ -178,6 +179,8 @@ struct MenuView: View {
               subtitle: "Live timers & calendar import"),
         .init(id: .bookmarks, icon: "bookmark", title: "Bookmarks",
               subtitle: "Temporary links from the share sheet"),
+        .init(id: .cleaner, icon: "sparkles.rectangle.stack", title: "Cleaner",
+              subtitle: "Clear caches & temp files · largest files"),
     ]
 
     private let generalRows: [MenuToolRow] = [
@@ -884,6 +887,12 @@ struct MenuView: View {
             // Same full-screen chat host as Gemini, backed by FreeAIEngine.
             FreeAIChatLauncher()
                 .toolbar(.hidden, for: .navigationBar)
+
+        case .cleaner:
+            // Storage overview, junk cleanup and the 10 largest files (AppCleaner.swift).
+            AppCleanerView(bottomInset: bottomInset)
+                .toolbar(.hidden, for: .navigationBar)
+                .enableSwipeBack()
 
         case .settings:
             // Native nav bar so the standard back button/title are visible.

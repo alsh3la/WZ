@@ -76,6 +76,7 @@ struct MusicView: View {
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
     @AppStorage("music.shelfCollapsed") private var shelfCollapsed = false
+    @AppStorage("music.songSort") private var songSort: SongSort = .title
 
     /// Library -> Playlists -> one playlist. Pages slide inside this view (no sheet).
     private enum Route: Equatable {
@@ -95,6 +96,12 @@ struct MusicView: View {
         var id: String { rawValue }
     }
 
+    enum SongSort: String, CaseIterable {
+        case title, artist
+        var label: String { self == .title ? "Title" : "Artist" }
+        var icon: String { self == .title ? "textformat" : "person" }
+    }
+
     /// Local + Google Drive songs in one list, sorted by title.
     private var allTracks: [MusicTrack] {
         guard cloudEnabled, !driveLibrary.tracks.isEmpty else { return library.tracks }
@@ -106,11 +113,18 @@ struct MusicView: View {
     }
 
     private var shown: [MusicTrack] {
-        guard !query.isEmpty else { return allTracks }
-        return allTracks.filter {
+        let base = query.isEmpty ? allTracks : allTracks.filter {
             $0.title.localizedCaseInsensitiveContains(query)
             || $0.artist.localizedCaseInsensitiveContains(query)
             || $0.album.localizedCaseInsensitiveContains(query)
+        }
+        guard songSort == .artist else { return base }
+        // Artist A–Z (unknown artists last), then title.
+        return base.sorted { a, b in
+            if a.artist.isEmpty != b.artist.isEmpty { return !a.artist.isEmpty }
+            let c = a.artist.localizedCaseInsensitiveCompare(b.artist)
+            if c != .orderedSame { return c == .orderedAscending }
+            return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
         }
     }
 
@@ -146,7 +160,8 @@ struct MusicView: View {
     }
 
     private var libraryList: some View {
-        List {
+        let songs = shown
+        return List {
             header
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -180,26 +195,43 @@ struct MusicView: View {
                 DriveMusicSection(query: query) { openDriveFolder = $0 }
             }
 
-            if (showsShelf || hasDriveMatches) && !shown.isEmpty {
-                Text("SONGS")
-                    .font(.system(size: 12, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundColor(LibraryTheme.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if !songs.isEmpty {
+                songsHeader(count: songs.count)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 30, bottom: 4, trailing: 30))
+                    .listRowInsets(EdgeInsets(top: 14, leading: 30, bottom: 8, trailing: 26))
             }
 
-            ForEach(shown) { track in
-                HStack(spacing: 8) {
-                    Button { player.play(track, in: shown) } label: { row(track) }
+            // Songs: one grouped card (rounded top / bottom), hairline dividers between rows.
+            ForEach(Array(songs.enumerated()), id: \.element.id) { i, track in
+                let isLast = i == songs.count - 1
+                HStack(spacing: 6) {
+                    Button { player.play(track, in: songs) } label: { row(track) }
                         .buttonStyle(.plain)
                     if track.isCloud { downloadButton(track) }
                 }
-                .listRowBackground(LibraryRowBackground())
+                .padding(.vertical, 8)
+                .overlay(alignment: .bottom) {
+                    if !isLast {
+                        Rectangle().fill(LibraryTheme.stroke)
+                            .frame(height: 0.5)
+                            .padding(.leading, 62)
+                    }
+                }
+                .listRowBackground(SongRowBackground(isFirst: i == 0, isLast: isLast,
+                                                     isCurrent: player.current?.id == track.id))
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                .listRowInsets(EdgeInsets(top: 0, leading: 34, bottom: 0, trailing: 30))
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button { player.playNext(track) } label: { Label("Play Next", systemImage: "text.insert") }
+                        .tint(LibraryTheme.accent)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button { player.addToQueue(track) } label: { Label("Queue", systemImage: "text.append") }
+                        .tint(.indigo)
+                    Button { addToPlaylistTrack = track } label: { Label("Playlist", systemImage: "music.note.list") }
+                        .tint(.gray)
+                }
                 .contextMenu {
                     Button { player.playNext(track) } label: { Label("Play Next", systemImage: "text.insert") }
                     Button { addToPlaylistTrack = track } label: {
@@ -221,7 +253,7 @@ struct MusicView: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .libraryBackground()
-        .overlay { if shown.isEmpty && !shelfHasContent && !hasDriveMatches { emptyState } }
+        .overlay { if songs.isEmpty && !shelfHasContent && !hasDriveMatches { emptyState } }
         .refreshable {
             await library.reload()
             await driveLibrary.reload(force: true)
@@ -374,54 +406,87 @@ struct MusicView: View {
             .padding(.horizontal, 14).padding(.vertical, 12)
             .libraryCard(corner: 16)
 
+            // Play / Shuffle share the width equally; Playlists is a round shortcut.
             HStack(spacing: 10) {
-                Button {
-                    if let f = shown.first { player.setShuffle(false); player.play(f, in: shown) }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                        Text("Play")
-                    }
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 22).padding(.vertical, 11)
-                        .background(Capsule().fill(LibraryTheme.accent))
+                pillButton("Play", symbol: "play.fill", filled: true) {
+                    let list = shown
+                    if let f = list.first { player.setShuffle(false); player.play(f, in: list) }
                 }
-                Button { player.playShuffled(shown) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "shuffle")
-                        Text("Shuffle")
-                    }
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 22).padding(.vertical, 11)
-                        .background(Capsule().fill(LibraryTheme.card))
-                        .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
-                }
+                .disabled(shown.isEmpty)
+
+                pillButton("Shuffle", symbol: "shuffle", filled: false) { player.playShuffled(shown) }
+                    .disabled(shown.isEmpty)
+
                 Button { go(.playlists) } label: {
                     Image(systemName: "music.note.list")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(LibraryTheme.accentSoft)
-                        .padding(.horizontal, 14).padding(.vertical, 11)
-                        .background(Capsule().fill(LibraryTheme.card))
-                        .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
+                        .frame(width: 46, height: 46)
+                        .background(Circle().fill(LibraryTheme.card))
+                        .overlay(Circle().stroke(LibraryTheme.stroke, lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .accessibilityLabel("Playlists")
-                if driveLibrary.isLoading { ProgressView().padding(.leading, 4) }
-                Spacer()
-                Text("\(shown.count) song\(shown.count == 1 ? "" : "s")")
-                    .font(.system(size: 12, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundColor(LibraryTheme.secondary)
             }
-            .buttonStyle(.plain)
-            .disabled(shown.isEmpty)
-
+            .buttonStyle(MusicPressStyle())
+            .opacity(shown.isEmpty ? 0.5 : 1)
         }
+    }
+
+    private func pillButton(_ title: String, symbol: String, filled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                Text(title)
+            }
+            .font(.system(size: 15, weight: .bold))
+            .lineLimit(1)
+            .foregroundColor(filled ? .white : LibraryTheme.accentSoft)
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
+            .background {
+                if filled {
+                    Capsule().fill(LinearGradient(colors: [LibraryTheme.accent, LibraryTheme.accent.opacity(0.78)],
+                                                  startPoint: .top, endPoint: .bottom))
+                } else {
+                    Capsule().fill(LibraryTheme.card)
+                }
+            }
+            .overlay(Capsule().stroke(filled ? Color.white.opacity(0.14) : LibraryTheme.stroke, lineWidth: 1))
+            .shadow(color: filled ? LibraryTheme.accent.opacity(0.35) : .clear, radius: 12, y: 5)
+            .contentShape(Capsule())
+        }
+    }
+
+    /// "SONGS 58 ·  ⇅ Title" — count, scan spinner and the sort menu.
+    private func songsHeader(count: Int) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "music.note").font(.system(size: 11, weight: .bold))
+            Text("SONGS").font(.system(size: 12, weight: .semibold)).tracking(0.6)
+            Text("\(count)").font(.system(size: 12, weight: .semibold))
+            if isScanning { ProgressView().controlSize(.mini).padding(.leading, 2) }
+            Spacer()
+            Menu {
+                Picker("Sort By", selection: $songSort) {
+                    ForEach(SongSort.allCases, id: \.self) { s in
+                        Label(s.label, systemImage: s.icon).tag(s)
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 10, weight: .bold))
+                    Text(songSort.label).font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundColor(LibraryTheme.accentSoft)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Capsule().fill(LibraryTheme.card))
+                .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("Sort songs")
+        }
+        .foregroundColor(LibraryTheme.secondary)
     }
 
     private var shelfHeader: some View {
@@ -503,10 +568,10 @@ struct MusicView: View {
         return Button { downloader.download(t) } label: {
             Group {
                 if busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.down.circle").font(.system(size: 20, weight: .regular)) }
+                else { Image(systemName: "arrow.down.circle").font(.system(size: 18, weight: .regular)) }
             }
-            .foregroundColor(LibraryTheme.accent)
-            .frame(width: 34, height: 34)
+            .foregroundColor(LibraryTheme.accentSoft)
+            .frame(width: 32, height: 32)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -532,33 +597,41 @@ struct MusicView: View {
 
     // MARK: Row
 
+    /// Cloud songs show the artist when tagged, else their Drive folder; local songs keep their subtitle.
+    private func subtitle(_ t: MusicTrack) -> String {
+        guard t.isCloud else { return t.subtitle }
+        return t.artist.isEmpty ? t.album : t.artist
+    }
+
     private func row(_ t: MusicTrack) -> some View {
         let isCurrent = player.current?.id == t.id
         return HStack(spacing: 14) {
-            MusicArtworkView(url: t.url, side: 46, corner: 12)
+            MusicArtworkView(url: t.url, side: 48, corner: 10)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                )
             VStack(alignment: .leading, spacing: 3) {
                 Text(t.title)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(isCurrent ? LibraryTheme.accentSoft : .white)
                     .lineLimit(1)
                 HStack(spacing: 5) {
                     if t.isCloud {
                         Image(systemName: "icloud.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(LibraryTheme.accentSoft)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(LibraryTheme.accentSoft.opacity(0.85))
                     }
-                    Text(t.isCloud ? t.album : t.subtitle)
-                        .font(.system(size: 13))
+                    Text(subtitle(t))
+                        .font(.system(size: 12.5))
                         .foregroundColor(LibraryTheme.secondary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
             if isCurrent {
-                Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(LibraryTheme.accent)
-                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                MusicEqualizerBars(playing: player.isPlaying)
+                    .padding(.trailing, 2)
             }
         }
         .contentShape(Rectangle())
@@ -566,61 +639,70 @@ struct MusicView: View {
 
     // MARK: Mini player
 
-    /// Floating player. Tap = Now Playing · swipe ← / → = next / previous · swipe down = stop & close.
+    /// Floating player: solid theme-colour card, play button wrapped in a progress ring.
+    /// Tap = Now Playing · swipe ← / → = next / previous · swipe down (or long-press → Stop) = close.
     private var miniPlayer: some View {
         let dx = max(min(miniDrag.width, 80), -80)
         let dy = max(miniDrag.height, 0)
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        return VStack(spacing: 9) {
-            HStack(spacing: 12) {
-                MusicArtworkView(url: player.current?.url, side: 46, corner: 12)
-                    .shadow(color: .black.opacity(0.4), radius: 6, y: 3)
-                    .scaleEffect(player.isPlaying ? 1 : 0.92)
-                    .animation(.spring(response: 0.4, dampingFraction: 0.7), value: player.isPlaying)
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return HStack(spacing: 12) {
+            MusicArtworkView(url: player.current?.url, side: 50, corner: 14)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+                .scaleEffect(player.isPlaying ? 1 : 0.9)
+                .animation(.spring(response: 0.4, dampingFraction: 0.7), value: player.isPlaying)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(player.current?.title ?? "")
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                    HStack(spacing: 5) {
-                        if player.current?.isCloud == true {
-                            Image(systemName: "icloud.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(LibraryTheme.accentSoft)
-                        }
-                        Text(player.current.map { $0.artist.isEmpty ? "Unknown Artist" : $0.artist } ?? "")
-                            .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(player.current?.title ?? "")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    MusicEqualizerBars(playing: player.isPlaying)
+                        .scaleEffect(0.8, anchor: .leading)
+                        .frame(width: 12)
+                    if player.current?.isCloud == true {
+                        Image(systemName: "icloud.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.7))
                     }
+                    Text(player.current.map { $0.artist.isEmpty ? "Unknown Artist" : $0.artist } ?? "")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.65))
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 0)
-
-                Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16, weight: .bold)).foregroundColor(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(LibraryTheme.accent))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                Button { player.next() } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 16)).foregroundColor(.white)
-                        .frame(width: 32, height: 40)
-                }
-                Button { player.stop() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold)).foregroundColor(LibraryTheme.secondary)
-                        .frame(width: 26, height: 40)
-                }
-                .accessibilityLabel("Stop and close player")
             }
-            .buttonStyle(MusicPressStyle())
+            Spacer(minLength: 0)
 
-            MiniProgressLine(progress: player.progress)
-                .padding(.horizontal, 4)
+            Button { player.previous() } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(width: 30, height: 44)
+            }
+            .accessibilityLabel("Previous")
+
+            Button { player.toggle() } label: {
+                MiniRingPlayButton(progress: player.progress, isPlaying: player.isPlaying)
+            }
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+
+            Button { player.next() } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(width: 30, height: 44)
+            }
+            .accessibilityLabel("Next")
         }
-        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 11)
-        .background(shape.fill(LibraryTheme.bar))
-        .overlay(shape.stroke(LibraryTheme.stroke, lineWidth: 1))
-        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+        .buttonStyle(MusicPressStyle())
+        .padding(.leading, 10).padding(.trailing, 10).padding(.vertical, 10)
+        .background { MiniPlayerBackdrop() }
+        .overlay(shape.strokeBorder(LibraryTheme.stroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
         .contentShape(shape)
         .onTapGesture { showNowPlaying = true }
         .offset(x: dx * 0.5, y: dy)
@@ -645,27 +727,90 @@ struct MusicView: View {
                 Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause" : "play")
             }
             Button { player.next() } label: { Label("Next", systemImage: "forward") }
+            Button { player.previous() } label: { Label("Previous", systemImage: "backward") }
             Button(role: .destructive) { player.stop() } label: {
                 Label("Stop & Close Player", systemImage: "xmark.circle")
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.bottom, 8)
     }
 }
 
-private struct MiniProgressLine: View {
-    @ObservedObject var progress: MusicProgress
+/// Grouped-card background for a song row: only the first / last rows get rounded corners,
+/// so the whole song list reads as one card. The playing row gets a soft accent wash.
+private struct SongRowBackground: View {
+    let isFirst: Bool
+    let isLast: Bool
+    let isCurrent: Bool
 
     var body: some View {
-        GeometryReader { geo in
-            let f = progress.duration > 0 ? min(max(progress.time / progress.duration, 0), 1) : 0
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.12))
-                Capsule().fill(LibraryTheme.accent).frame(width: geo.size.width * f)
-            }
+        let r: CGFloat = 20
+        let shape = UnevenRoundedRectangle(topLeadingRadius: isFirst ? r : 0,
+                                           bottomLeadingRadius: isLast ? r : 0,
+                                           bottomTrailingRadius: isLast ? r : 0,
+                                           topTrailingRadius: isFirst ? r : 0,
+                                           style: .continuous)
+        ZStack {
+            shape.fill(Color.black)
+            if isCurrent { shape.fill(LibraryTheme.accent.opacity(0.14)) }
         }
-        .frame(height: 3)
+        .padding(.horizontal, 20)
+    }
+}
+
+/// Three bouncing bars for the playing row; frozen low while paused.
+struct MusicEqualizerBars: View {
+    let playing: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !playing)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 2) {
+                ForEach(0..<3, id: \.self) { i in
+                    let d = Double(i)
+                    let level = playing ? 0.3 + 0.7 * abs(sin(t * (4.2 + d * 1.6) + d * 1.3)) : 0.3
+                    Capsule()
+                        .fill(LibraryTheme.accent)
+                        .frame(width: 3, height: max(14 * level, 3))
+                }
+            }
+            .frame(width: 15, height: 14, alignment: .bottom)
+        }
+        .accessibilityLabel(playing ? "Playing" : "Paused")
+    }
+}
+
+/// Mini player backdrop: one solid colour from the app theme.
+private struct MiniPlayerBackdrop: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .fill(LibraryTheme.bar)
+    }
+}
+
+/// White play / pause disc wrapped in an accent progress ring (replaces the old progress line).
+private struct MiniRingPlayButton: View {
+    @ObservedObject var progress: MusicProgress
+    let isPlaying: Bool
+
+    var body: some View {
+        let f = progress.duration > 0 ? min(max(progress.time / progress.duration, 0), 1) : 0
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.16), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: f)
+                .stroke(LibraryTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.25), value: f)
+            Circle().fill(Color.white).padding(5)
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(.black)
+                .offset(x: isPlaying ? 0 : 1)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .frame(width: 46, height: 46)
     }
 }
 

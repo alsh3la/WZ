@@ -84,6 +84,26 @@ final class VLCPlayerViewController: UIViewController {
     /// Wire this to mark `episodeWatched = true` in the library.
     var onPlaybackFinished: ((URL) -> Void)?
 
+    // MARK: - Browser hand-off (BrowserLocalPlayer.swift)
+
+    /// Extra VLCMedia options applied to every media this player opens,
+    /// e.g. ":http-referrer=…" / ":http-user-agent=…" for website videos.
+    var mediaOptions: [String] = []
+    /// Shown instead of the title parsed from the file name (web streams have meaningless names).
+    var titleOverride: String?
+    /// PiP is backed by a muted AVPlayer on the same URL; off for web streams so they aren't downloaded twice.
+    var enablesPiP = true
+    /// When set, media that can't be opened (VLC error, or nothing playing after `openTimeout`)
+    /// closes the player quietly and calls this instead of showing the error alert.
+    /// The browser uses it to fall back to the page's own player.
+    var onPlaybackFailed: (() -> Void)?
+    /// Seconds to wait for the first frame before `onPlaybackFailed` fires.
+    var openTimeout: TimeInterval = 15
+    /// Fired once the player has been dismissed (any reason).
+    var onPlayerClosed: (() -> Void)?
+    private var hasStartedPlaying = false
+    private var openTimeoutTimer: Timer?
+
     init(url: URL, subtitleURL: URL? = nil) {
         self.mediaURL    = url
         self.subtitleURL = subtitleURL
@@ -321,6 +341,7 @@ final class VLCPlayerViewController: UIViewController {
         // isBeingDismissed and isMovingFromParent are both false, so we bail
         // out early and leave VLC running.
         guard isBeingDismissed || isMovingFromParent else { return }
+        openTimeoutTimer?.invalidate(); openTimeoutTimer = nil
         removeAppLifecycleObservers()
         displayLink?.invalidate()
         stopAutoSaveTimer()
@@ -330,6 +351,7 @@ final class VLCPlayerViewController: UIViewController {
                                      // is already true when the delegate reads it
         hideTimer?.invalidate()
         sleepTimer?.invalidate()
+        onPlayerClosed?(); onPlayerClosed = nil
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -520,6 +542,12 @@ final class VLCPlayerViewController: UIViewController {
 
     /// Splits the filename into a clean title + "S1 · E13" / year line (stream-player header).
     private func updateTitleLabels() {
+        if let override = titleOverride, !override.isEmpty {
+            titleLabel.text = override
+            episodeLabel.text = mediaURL.host
+            episodeLabel.isHidden = (episodeLabel.text == nil)
+            return
+        }
         let p = SubtitleBestMatchQueryBuilder.parse(mediaURL)
         titleLabel.text = p.title.isEmpty ? mediaURL.deletingPathExtension().lastPathComponent : p.title
         if let sn = p.season, let ep = p.episode { episodeLabel.text = "S\(sn) · E\(ep)" }
@@ -884,7 +912,7 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - PiP
     private func setupPiP() {
-        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+        guard enablesPiP, AVPictureInPictureController.isPictureInPictureSupported() else {
             pipButton.isHidden = true; return
         }
         // VLC does not expose an AVPlayerLayer, so back PiP with a muted AVPlayer
@@ -1137,8 +1165,18 @@ final class VLCPlayerViewController: UIViewController {
         mediaPlayer.delegate = self
         mediaPlayer.currentVideoSubTitleIndex = -1
         let media = VLCMedia(url: mediaURL)
+        mediaOptions.forEach { media.addOption($0) }
         mediaPlayer.media = media
         mediaPlayer.play()
+
+        // Browser hand-off: nothing on screen after `openTimeout` → the site refused us.
+        if onPlaybackFailed != nil {
+            openTimeoutTimer?.invalidate()
+            openTimeoutTimer = Timer.scheduledTimer(withTimeInterval: openTimeout, repeats: false) { [weak self] _ in
+                guard let self, !self.hasStartedPlaying else { return }
+                self.failToCaller()
+            }
+        }
 
         if subtitleURL == nil,
            let savedPath = UserDefaults.standard.string(forKey: subtitleKey) {
@@ -1181,6 +1219,7 @@ final class VLCPlayerViewController: UIViewController {
         mediaPlayer.stop()          // .stopped delegate will consume one pendingSwitchStops
         loadBackdrop()
         let media = VLCMedia(url: url)
+        mediaOptions.forEach { media.addOption($0) }
         mediaPlayer.media = media
         if let savedPath = UserDefaults.standard.string(forKey: subtitleKey) {
             subtitleURL = URL(fileURLWithPath: savedPath)
@@ -1354,16 +1393,28 @@ final class VLCPlayerViewController: UIViewController {
     /// every subsequent close attempt silently no-op'd by `guard
     /// !isDismissing` — this cascades through the presented child first so
     /// the flag is only set once the player is actually going to close.
-    private func requestPlayerDismiss() {
+    private func requestPlayerDismiss(completion: (() -> Void)? = nil) {
         guard !isDismissing else { return }
         isDismissing = true
         if let presented = presentedViewController {
             presented.dismiss(animated: false) { [weak self] in
-                self?.dismiss(animated: true)
+                self?.dismiss(animated: true, completion: completion)
             }
         } else {
-            dismiss(animated: true)
+            dismiss(animated: true, completion: completion)
         }
+    }
+
+    /// Browser hand-off failed (error or open timeout): close quietly, then let the
+    /// browser play the video in the page instead.
+    private func failToCaller() {
+        guard !isDismissing, let fail = onPlaybackFailed else { return }
+        onPlaybackFailed = nil
+        openTimeoutTimer?.invalidate(); openTimeoutTimer = nil
+        stopDisplayLink(); stopAutoSaveTimer()
+        UserDefaults.standard.removeObject(forKey: resumeKey)
+        requestPlayerDismiss(completion: fail)
+        mediaPlayer.stop()
     }
 
     @objc private func nextTapped() { advanceToNextEpisode(); showControls() }
@@ -1879,6 +1930,8 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                 break
 
             case .playing:
+                self.hasStartedPlaying = true
+                self.openTimeoutTimer?.invalidate(); self.openTimeoutTimer = nil
                 self.setBackdrop(visible: false)
                 self.startDisplayLink()
                 let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .medium)
@@ -1914,6 +1967,11 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                 self.showControls()
 
             case .ended:
+                // Browser hand-off that "ended" without ever showing a frame (HTML stub, 0-byte file).
+                if self.onPlaybackFailed != nil, !self.hasStartedPlaying {
+                    self.failToCaller()
+                    return
+                }
                 self.stopDisplayLink(); self.stopAutoSaveTimer()
                 UserDefaults.standard.removeObject(forKey: self.resumeKey)
                 // Bug 4 fix: onPlaybackFinished fires only when there is NO next episode.
@@ -1946,6 +2004,12 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                     self.requestPlayerDismiss()
 
             case .error:
+                // Opened from the browser and never played: hand back to the page's player.
+                if self.onPlaybackFailed != nil, !self.hasStartedPlaying {
+                    self.failToCaller()
+                    return
+                }
+                guard !self.isDismissing else { return }   // already closing (e.g. after a hand-off failure)
                 self.stopDisplayLink(); self.stopAutoSaveTimer()
                 self.controlsPinned = true; self.hideTimer?.invalidate()
                 self.controlsVisible = false; self.showControls()

@@ -118,6 +118,20 @@ final class LoadoutChangeMonitor {
         saveBaseline(currentFingerprint)
     }
 
+    // MARK: - Reset
+
+    /// Forgets both baselines so the next `check` / `checkRankChanges`
+    /// call silently re-establishes them instead of alerting. Call after
+    /// clearing the loadout cache, otherwise the first rescan would diff
+    /// against the old (possibly garbled) data and file a burst of
+    /// "Meta Update" alerts.
+    func resetBaselines() {
+        defaults.removeObject(forKey: baselineKey)
+        defaults.removeObject(forKey: baselineEstablishedKey)
+        defaults.removeObject(forKey: rankBaselineKey)
+        defaults.removeObject(forKey: rankBaselineEstablishedKey)
+    }
+
     // MARK: - Rank order changes
 
     /// Compares `current` (live top-10 slugs in rank order, from
