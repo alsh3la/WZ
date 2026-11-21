@@ -11,7 +11,8 @@
 //  Grim
 //
 //  Cloud Clipboard screen. Pushed from RScod's Options menu ("Cloud Clipboard").
-//    • Notes sorted pinned-first then newest, search field, folder filter chips
+//    • Header card (avatar, name, sync badge, folder switcher, Paste as note, Sync)
+//    • Notes sorted pinned-first then newest, search field
 //    • Tap a note → opens it expanded (selectable text, grows for long notes); Copy All is in that sheet
 //    • the "New Note" button adds one; long-press a note for Edit / Pin / Move / Delete; swipe to Pin or Delete
 //      (all writes are single-note calls through ClipboardStore → the Worker merges them)
@@ -42,10 +43,22 @@ final class ClipboardViewController: UIViewController,
 
     // UI
     private let tableView   = UITableView(frame: .zero, style: .plain)
-    private let chipScroll  = UIScrollView()
-    private let chipStack   = UIStackView()
-    private var chipHeight: NSLayoutConstraint!
     private let statusRow   = UIStackView()
+
+    // Header card (scrolls with the list, like the RSCOD profile card)
+    private let headerView   = UIView()
+    private let hcCard       = UIView()
+    private let hcShape      = UIView()
+    private let hcAvatarRing = UIView()
+    private let hcAvatar     = UIImageView()
+    private let hcBadge      = UIView()
+    private let hcBadgeIcon  = UIImageView()
+    private let hcName       = UILabel()
+    private let hcFolderPill = UIButton(type: .system)
+    private let hcSyncButton = UIButton(type: .system)
+    private let hcPaste      = UIButton(type: .system)
+    private var profileBag = Set<AnyCancellable>()
+    private var statusTicker: AnyCancellable?
     private let statusDot   = UIView()
     private let statusLabel = UILabel()
     private let fabButton   = UIButton(type: .system)
@@ -68,21 +81,42 @@ final class ClipboardViewController: UIViewController,
         title = "Clipboard"
         navigationItem.largeTitleDisplayMode = .never
 
-        view.backgroundColor = CODDS.bgPrimary
-        let bg = CODDS.makeBackground()
-        bg.frame = view.bounds
-        view.insertSubview(bg, at: 0)
+        // OLED dark, flat: no gradient / glow background.
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = ClipTheme.background
 
         buildNavigation()
         buildLayout()
         bind()
-        rebuildChips()
+        updateHeaderCard()
         updateStatusLabel()
         updateEmptyState()
     }
 
+    /// The navigation bar is shared with other screens: tint it here, restore on leave.
+    private var savedNavTint: UIColor?
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let bar = navigationController?.navigationBar {
+            savedNavTint = bar.tintColor
+            bar.tintColor = ClipTheme.textPrimary
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        statusTicker = nil
+        if let savedNavTint { navigationController?.navigationBar.tintColor = savedNavTint }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // "Synced 2 min ago" keeps counting while the screen is open.
+        statusTicker = Timer.publish(every: 30, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in self?.updateStatusLabel() }
+        updatePasteButton()
         // viewDidAppear (not Will) so a login sheet never collides with the push transition.
         Task { [self] in await store.refresh() }
         updateStatusLabel()
@@ -96,17 +130,25 @@ final class ClipboardViewController: UIViewController,
         let bar = searchController.searchBar
         bar.placeholder = "Search notes"
         bar.searchBarStyle = .minimal
-        bar.tintColor = CODDS.accent
+        bar.tintColor = ClipTheme.accent
         bar.autocapitalizationType = .none
+        bar.overrideUserInterfaceStyle = .dark
         let tf = bar.searchTextField
-        tf.textColor = CODDS.textPrimary
-        tf.backgroundColor = CODDS.groupFill
-        tf.leftView?.tintColor = CODDS.textMuted
+        tf.textColor = ClipTheme.textPrimary
+        tf.backgroundColor = ClipTheme.input
+        tf.keyboardAppearance = .dark
+        tf.leftView?.tintColor = ClipTheme.textMuted
         tf.attributedPlaceholder = NSAttributedString(
-            string: "Search notes", attributes: [.foregroundColor: CODDS.textMuted])
+            string: "Search notes", attributes: [.foregroundColor: ClipTheme.textMuted])
         navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
+
+        // Per-screen bar appearance (doesn't leak to other screens).
+        let appearance = ClipTheme.navigationAppearance()
+        navigationItem.standardAppearance   = appearance
+        navigationItem.scrollEdgeAppearance = appearance
+        navigationItem.compactAppearance    = appearance
 
         let menu = UIMenu(children: [
             UIAction(title: "Refresh Now", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
@@ -119,29 +161,21 @@ final class ClipboardViewController: UIViewController,
             },
         ])
         let menuButton = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: menu)
+        menuButton.tintColor = ClipTheme.textPrimary
         navigationItem.rightBarButtonItem = menuButton
     }
 
     // MARK: Layout
 
     private func buildLayout() {
-        // Folder chips
-        chipScroll.showsHorizontalScrollIndicator = false
-        chipScroll.translatesAutoresizingMaskIntoConstraints = false
-        chipStack.axis = .horizontal
-        chipStack.spacing = 8
-        chipStack.alignment = .center
-        chipStack.translatesAutoresizingMaskIntoConstraints = false
-        chipScroll.addSubview(chipStack)
-
         // Status line: coloured dot + text
         statusDot.layer.cornerRadius = 4
-        statusDot.backgroundColor = CODDS.textMuted
+        statusDot.backgroundColor = ClipTheme.textMuted
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.widthAnchor.constraint(equalToConstant: 8).isActive = true
         statusDot.heightAnchor.constraint(equalToConstant: 8).isActive = true
         statusLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        statusLabel.textColor = CODDS.textMuted
+        statusLabel.textColor = ClipTheme.textMuted
         statusRow.axis = .horizontal
         statusRow.spacing = 7
         statusRow.alignment = .center
@@ -166,32 +200,32 @@ final class ClipboardViewController: UIViewController,
         tableView.delegate = self
         tableView.register(ClipNoteCell.self, forCellReuseIdentifier: ClipNoteCell.reuseID)
         let refresh = UIRefreshControl()
-        refresh.tintColor = CODDS.accent
+        refresh.tintColor = ClipTheme.textSecond
         refresh.addAction(UIAction { [weak self] _ in self?.pullToRefresh() }, for: .valueChanged)
         tableView.refreshControl = refresh
 
         // Empty state: icon badge + copy + optional button
         emptyContainer.translatesAutoresizingMaskIntoConstraints = false
-        emptyBadge.backgroundColor = CODDS.accentDim
+        emptyBadge.backgroundColor = ClipTheme.card
         emptyBadge.layer.cornerRadius = 48
         emptyBadge.layer.borderWidth = 1
-        emptyBadge.layer.borderColor = CODDS.accentBorder.cgColor
+        emptyBadge.layer.borderColor = ClipTheme.border.cgColor
         emptyBadge.translatesAutoresizingMaskIntoConstraints = false
-        emptyIcon.tintColor = CODDS.accent
+        emptyIcon.tintColor = ClipTheme.textSecond
         emptyIcon.contentMode = .scaleAspectFit
         emptyIcon.translatesAutoresizingMaskIntoConstraints = false
         emptyBadge.addSubview(emptyIcon)
         emptyTitle.font = .systemFont(ofSize: 20, weight: .semibold)
-        emptyTitle.textColor = CODDS.textPrimary
+        emptyTitle.textColor = ClipTheme.textPrimary
         emptyTitle.textAlignment = .center
         emptySub.font = .systemFont(ofSize: 14)
-        emptySub.textColor = CODDS.textMuted
+        emptySub.textColor = ClipTheme.textMuted
         emptySub.numberOfLines = 0
         emptySub.textAlignment = .center
         var btnCfg = UIButton.Configuration.filled()
         btnCfg.title = "Sign In"
-        btnCfg.baseBackgroundColor = CODDS.accent
-        btnCfg.baseForegroundColor = .white
+        btnCfg.baseBackgroundColor = ClipTheme.accent
+        btnCfg.baseForegroundColor = ClipTheme.onAccent
         btnCfg.cornerStyle = .capsule
         btnCfg.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 28, bottom: 11, trailing: 28)
         emptyButton.configuration = btnCfg
@@ -212,19 +246,15 @@ final class ClipboardViewController: UIViewController,
         fab.imagePadding = 6
         fab.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
         fab.cornerStyle = .capsule
-        fab.baseBackgroundColor = CODDS.accent
-        fab.baseForegroundColor = .white
+        fab.baseBackgroundColor = ClipTheme.accent
+        fab.baseForegroundColor = ClipTheme.onAccent
         fab.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 18, bottom: 14, trailing: 20)
-        fab.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-            var a = attrs
-            a.font = .systemFont(ofSize: 15, weight: .semibold)
-            return a
-        }
+        fab.titleTextAttributesTransformer = ClipTheme.font(15, .semibold)
+        // Flat: no glow. A black ring separates it from the cards scrolling beneath.
+        fab.background.strokeColor = ClipTheme.background
+        fab.background.strokeWidth = 2
         fabButton.configuration = fab
-        fabButton.layer.shadowColor = CODDS.accent.cgColor
-        fabButton.layer.shadowOpacity = 0.35
-        fabButton.layer.shadowRadius = 14
-        fabButton.layer.shadowOffset = CGSize(width: 0, height: 6)
+        fabButton.layer.shadowOpacity = 0
         fabButton.accessibilityLabel = "New note"
         fabButton.addAction(UIAction { [weak self] _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -234,46 +264,30 @@ final class ClipboardViewController: UIViewController,
 
         // Toast (top, so it never fights the floating button)
         toastLabel.insets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 18)
-        toastLabel.backgroundColor = CODDS.bgElevated
+        toastLabel.backgroundColor = ClipTheme.elevated
         toastLabel.layer.cornerRadius = 18
         toastLabel.layer.borderWidth = 1
         toastLabel.clipsToBounds = true
         toastLabel.alpha = 0
         toastLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        buildHeaderCard()
+
         view.addSubview(tableView)
-        view.addSubview(chipScroll)
-        view.addSubview(statusRow)
         view.addSubview(emptyContainer)
         view.addSubview(fabButton)
         view.addSubview(toastLabel)
 
-        chipHeight = chipScroll.heightAnchor.constraint(equalToConstant: 46)
         let safe = view.safeAreaLayoutGuide
 
         NSLayoutConstraint.activate([
-            chipScroll.topAnchor.constraint(equalTo: safe.topAnchor),
-            chipScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            chipScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            chipHeight,
-
-            chipStack.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
-            chipStack.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor),
-            chipStack.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            chipStack.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            chipStack.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
-
-            statusRow.topAnchor.constraint(equalTo: chipScroll.bottomAnchor, constant: 2),
-            statusRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            statusRow.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
-
-            tableView.topAnchor.constraint(equalTo: statusRow.bottomAnchor, constant: 4),
+            tableView.topAnchor.constraint(equalTo: safe.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             emptyContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            emptyContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -20),
+            emptyContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 50),   // below the header card
             emptyContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
             emptyStack.topAnchor.constraint(equalTo: emptyContainer.topAnchor),
             emptyStack.bottomAnchor.constraint(equalTo: emptyContainer.bottomAnchor),
@@ -317,20 +331,29 @@ final class ClipboardViewController: UIViewController,
                 guard let self else { return }
                 self.folderNames = Dictionary(folders.map { ($0.id, $0.name) },
                                               uniquingKeysWith: { first, _ in first })
-                self.rebuildChips()
+                self.updateHeaderCard()
                 self.tableView.reloadData()
             }
             .store(in: &bag)
 
         store.$selectedFolderID
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.rebuildChips(); self?.updateEmptyState() }
+            .sink { [weak self] _ in self?.updateHeaderCard(); self?.updateEmptyState() }
             .store(in: &bag)
 
         store.$status.combineLatest(store.$lastSync)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _ in self?.updateStatusLabel(); self?.updateEmptyState() }
+            .sink { [weak self] _, _ in
+                self?.updateStatusLabel(); self?.updateEmptyState(); self?.updateHeaderCard()
+            }
             .store(in: &bag)
+
+        // Same person as RSCOD / Menu / Settings.
+        AppSettingsStore.shared.$userName
+            .combineLatest(AppSettingsStore.shared.$profileImage)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] name, image in self?.applyProfile(name: name, image: image) }
+            .store(in: &profileBag)
 
         store.$loginPrompt
             .compactMap { $0 }
@@ -353,47 +376,290 @@ final class ClipboardViewController: UIViewController,
         store.searchText = searchController.searchBar.text ?? ""
     }
 
-    // MARK: Folder chips
+    // MARK: Header card
+    //
+    //  ┌───────────────────────────────────────────────┐
+    //  │ (avatar)  RS                                  │
+    //  │   ●badge  [All Notes ⌃⌄]  [paste]  [sync]     │
+    //  └───────────────────────────────────────────────┘
+    //  Synced 2m ago · 12 notes
 
-    private func rebuildChips() {
-        let folders = store.folders
-        chipHeight.constant = folders.isEmpty ? 0 : 46
-        chipScroll.isHidden = folders.isEmpty
-        chipStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard !folders.isEmpty else { return }
+    private func buildHeaderCard() {
+        hcCard.backgroundColor = ClipTheme.card
+        hcCard.layer.cornerRadius = 20
+        hcCard.layer.cornerCurve = .continuous
+        hcCard.layer.borderWidth = 1
+        hcCard.layer.borderColor = ClipTheme.border.cgColor
+        hcCard.clipsToBounds = true
 
-        chipStack.addArrangedSubview(makeChip("All", symbol: "square.grid.2x2", id: nil))
-        chipStack.addArrangedSubview(makeChip("Main", symbol: "tray", id: ""))
-        for f in folders {
-            chipStack.addArrangedSubview(makeChip(f.name.isEmpty ? "Folder" : f.name, symbol: "folder", id: f.id))
+        // Flat decorative circle (no blur, no glow), like the RSCOD card.
+        hcShape.backgroundColor = UIColor(white: 1, alpha: 0.035)
+        hcShape.layer.cornerRadius = 70
+
+        hcAvatarRing.backgroundColor = ClipTheme.input
+        hcAvatarRing.layer.cornerRadius = 32
+        hcAvatarRing.layer.borderWidth = 2
+        hcAvatarRing.layer.borderColor = ClipTheme.borderStrong.cgColor
+        hcAvatarRing.clipsToBounds = true
+        hcAvatar.contentMode = .scaleAspectFill
+        hcAvatar.clipsToBounds = true
+        hcAvatarRing.addSubview(hcAvatar)
+
+        hcBadge.layer.cornerRadius = 11
+        hcBadge.layer.borderWidth = 2
+        hcBadge.layer.borderColor = ClipTheme.card.cgColor
+        hcBadgeIcon.contentMode = .scaleAspectFit
+        hcBadge.addSubview(hcBadgeIcon)
+
+        hcName.font = .systemFont(ofSize: 17, weight: .semibold)
+        hcName.textColor = ClipTheme.textPrimary
+
+        // Folder switcher: replaces the old chip row. Menu is rebuilt each time it opens.
+        var pill = UIButton.Configuration.filled()
+        pill.baseBackgroundColor = ClipTheme.elevated
+        pill.baseForegroundColor = ClipTheme.textPrimary
+        pill.background.strokeColor = ClipTheme.border
+        pill.background.strokeWidth = 1
+        pill.cornerStyle = .fixed
+        pill.background.cornerRadius = 10
+        pill.image = UIImage(systemName: "chevron.up.chevron.down")
+        pill.imagePlacement = .trailing
+        pill.imagePadding = 6
+        pill.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        pill.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 10)
+        pill.titleLineBreakMode = .byTruncatingTail
+        pill.titleTextAttributesTransformer = ClipTheme.font(14, .medium)
+        hcFolderPill.configuration = pill
+        hcFolderPill.showsMenuAsPrimaryAction = true
+        hcFolderPill.menu = UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.folderMenuItems() ?? [])
+            }
+        ])
+        hcFolderPill.accessibilityLabel = "Folder"
+        hcFolderPill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        var sync = UIButton.Configuration.filled()
+        sync.image = UIImage(systemName: "arrow.clockwise.icloud")
+        sync.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+        sync.baseBackgroundColor = ClipTheme.elevated
+        sync.baseForegroundColor = ClipTheme.textPrimary
+        sync.background.strokeColor = ClipTheme.border
+        sync.background.strokeWidth = 1
+        sync.cornerStyle = .fixed
+        sync.background.cornerRadius = 10
+        hcSyncButton.configuration = sync
+        hcSyncButton.accessibilityLabel = "Sync now"
+        hcSyncButton.addAction(UIAction { [weak self] _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self?.manualRefresh()
+        }, for: .touchUpInside)
+
+        var paste = sync
+        paste.image = UIImage(systemName: "doc.on.clipboard")
+        hcPaste.configuration = paste
+        hcPaste.accessibilityLabel = "Paste as new note"
+        hcPaste.addAction(UIAction { [weak self] _ in self?.pasteTapped() }, for: .touchUpInside)
+        updatePasteButton()
+        NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updatePasteButton() }
+            .store(in: &bag)
+
+        [hcShape, hcAvatarRing, hcBadge, hcName, hcFolderPill, hcPaste, hcSyncButton].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            hcCard.addSubview($0)
+        }
+        hcAvatar.translatesAutoresizingMaskIntoConstraints = false
+        hcBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        hcCard.translatesAutoresizingMaskIntoConstraints = false
+        headerView.addSubview(hcCard)
+        headerView.addSubview(statusRow)
+
+        NSLayoutConstraint.activate([
+            hcCard.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 8),
+            hcCard.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 16),
+            hcCard.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -16),
+            hcCard.heightAnchor.constraint(equalToConstant: 92),
+
+            statusRow.topAnchor.constraint(equalTo: hcCard.bottomAnchor, constant: 12),
+            statusRow.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 22),
+            statusRow.trailingAnchor.constraint(lessThanOrEqualTo: headerView.trailingAnchor, constant: -20),
+            statusRow.bottomAnchor.constraint(equalTo: headerView.bottomAnchor, constant: -4),
+
+            hcShape.widthAnchor.constraint(equalToConstant: 140),
+            hcShape.heightAnchor.constraint(equalToConstant: 140),
+            hcShape.trailingAnchor.constraint(equalTo: hcCard.trailingAnchor, constant: 40),
+            hcShape.topAnchor.constraint(equalTo: hcCard.topAnchor, constant: -40),
+
+            hcAvatarRing.leadingAnchor.constraint(equalTo: hcCard.leadingAnchor, constant: 16),
+            hcAvatarRing.centerYAnchor.constraint(equalTo: hcCard.centerYAnchor),
+            hcAvatarRing.widthAnchor.constraint(equalToConstant: 64),
+            hcAvatarRing.heightAnchor.constraint(equalToConstant: 64),
+            hcAvatar.topAnchor.constraint(equalTo: hcAvatarRing.topAnchor),
+            hcAvatar.bottomAnchor.constraint(equalTo: hcAvatarRing.bottomAnchor),
+            hcAvatar.leadingAnchor.constraint(equalTo: hcAvatarRing.leadingAnchor),
+            hcAvatar.trailingAnchor.constraint(equalTo: hcAvatarRing.trailingAnchor),
+
+            hcBadge.widthAnchor.constraint(equalToConstant: 22),
+            hcBadge.heightAnchor.constraint(equalToConstant: 22),
+            hcBadge.trailingAnchor.constraint(equalTo: hcAvatarRing.trailingAnchor, constant: 4),
+            hcBadge.bottomAnchor.constraint(equalTo: hcAvatarRing.bottomAnchor, constant: 4),
+            hcBadgeIcon.centerXAnchor.constraint(equalTo: hcBadge.centerXAnchor),
+            hcBadgeIcon.centerYAnchor.constraint(equalTo: hcBadge.centerYAnchor),
+            hcBadgeIcon.widthAnchor.constraint(equalToConstant: 11),
+            hcBadgeIcon.heightAnchor.constraint(equalToConstant: 11),
+
+            hcName.leadingAnchor.constraint(equalTo: hcAvatarRing.trailingAnchor, constant: 14),
+            hcName.trailingAnchor.constraint(equalTo: hcCard.trailingAnchor, constant: -16),
+            hcName.bottomAnchor.constraint(equalTo: hcCard.centerYAnchor, constant: -4),
+
+            hcFolderPill.leadingAnchor.constraint(equalTo: hcName.leadingAnchor),
+            hcFolderPill.topAnchor.constraint(equalTo: hcCard.centerYAnchor, constant: 4),
+            hcFolderPill.heightAnchor.constraint(equalToConstant: 32),
+
+            hcPaste.leadingAnchor.constraint(equalTo: hcFolderPill.trailingAnchor, constant: 8),
+            hcPaste.centerYAnchor.constraint(equalTo: hcFolderPill.centerYAnchor),
+            hcPaste.widthAnchor.constraint(equalToConstant: 32),
+            hcPaste.heightAnchor.constraint(equalToConstant: 32),
+
+            hcSyncButton.leadingAnchor.constraint(equalTo: hcPaste.trailingAnchor, constant: 8),
+            hcSyncButton.centerYAnchor.constraint(equalTo: hcFolderPill.centerYAnchor),
+            hcSyncButton.widthAnchor.constraint(equalToConstant: 32),
+            hcSyncButton.heightAnchor.constraint(equalToConstant: 32),
+            hcSyncButton.trailingAnchor.constraint(lessThanOrEqualTo: hcCard.trailingAnchor, constant: -14),
+        ])
+
+    }
+
+    /// The table header is frame-based: size it to the table's width.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = tableView.bounds.width
+        guard width > 0, tableView.tableHeaderView == nil || headerView.frame.width != width else { return }
+        headerView.frame.size.width = width
+        let height = headerView.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel).height
+        headerView.frame.size.height = height
+        tableView.tableHeaderView = headerView
+    }
+
+    private func applyProfile(name: String, image: UIImage?) {
+        hcName.text = name.isEmpty ? "Cloud Clipboard" : name
+        if let image {
+            hcAvatar.image = image
+            hcAvatar.contentMode = .scaleAspectFill
+        } else {
+            hcAvatar.image = UIImage(systemName: "person.crop.circle.fill",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .light))
+            hcAvatar.tintColor = ClipTheme.textMuted
+            hcAvatar.contentMode = .center
         }
     }
 
-    private func makeChip(_ title: String, symbol: String, id: String?) -> UIButton {
-        let selected = store.selectedFolderID == id
-        var cfg = UIButton.Configuration.filled()
-        cfg.title = title
-        cfg.image = UIImage(systemName: symbol)
-        cfg.imagePadding = 5
-        cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        cfg.cornerStyle = .capsule
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 13, bottom: 0, trailing: 14)
-        cfg.baseForegroundColor = selected ? .white : CODDS.textSecond
-        cfg.baseBackgroundColor = selected ? CODDS.accent : CODDS.bgInput
-        cfg.background.strokeColor = selected ? CODDS.accent : CODDS.border
-        cfg.background.strokeWidth = 1
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-            var a = attrs
-            a.font = .systemFont(ofSize: 13, weight: selected ? .semibold : .medium)
-            return a
+    private func folderTitle(_ id: String?) -> String {
+        switch id {
+        case nil:                       return "All Notes"
+        case let id? where id.isEmpty:  return "Main"
+        case let id?:
+            let name = folderNames[id] ?? ""
+            return name.isEmpty ? "Folder" : name
         }
-        let b = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            self?.store.selectedFolderID = id
-        })
-        b.translatesAutoresizingMaskIntoConstraints = false
-        b.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        return b
+    }
+
+    private func updateHeaderCard() {
+        hcFolderPill.configuration?.title = folderTitle(store.selectedFolderID)
+
+        let symbol: String
+        let fill: UIColor
+        let glyph: UIColor
+        switch store.status {
+        case .synced:    symbol = "checkmark";                   fill = ClipTheme.success;   glyph = .black
+        case .syncing:   symbol = "arrow.triangle.2.circlepath"; fill = ClipTheme.accent;    glyph = ClipTheme.onAccent
+        case .offline:   symbol = "wifi.slash";                  fill = ClipTheme.warning;   glyph = .black
+        case .signedOut: symbol = "lock.fill";                   fill = ClipTheme.warning;   glyph = .black
+        case .idle:      symbol = "icloud";                      fill = ClipTheme.borderStrong; glyph = ClipTheme.textPrimary
+        }
+        hcBadge.backgroundColor = fill
+        hcBadgeIcon.image = UIImage(systemName: symbol,
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
+        hcBadgeIcon.tintColor = glyph
+
+        let syncing = store.status == .syncing
+        hcSyncButton.configuration?.showsActivityIndicator = syncing
+        hcSyncButton.isEnabled = !syncing
+    }
+
+    /// All Notes · Main · each folder, with note counts and a check on the current one.
+    private func folderMenuItems() -> [UIMenuElement] {
+        let selected = store.selectedFolderID
+        let entries = store.entries
+        let known = Set(store.folders.map { $0.id })
+        let mainCount = entries.filter { $0.folderId.isEmpty || !known.contains($0.folderId) }.count
+
+        func action(_ id: String?, symbol: String, count: Int) -> UIAction {
+            UIAction(title: folderTitle(id),
+                     subtitle: count == 1 ? "1 note" : "\(count) notes",
+                     image: UIImage(systemName: symbol),
+                     state: selected == id ? .on : .off) { [weak self] _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.store.selectedFolderID = id
+            }
+        }
+
+        var top: [UIMenuElement] = [
+            action(nil, symbol: "square.grid.2x2", count: entries.count),
+            action("", symbol: "tray", count: mainCount),
+        ]
+        if !store.folders.isEmpty {
+            let folders = store.folders.map { f in
+                action(f.id, symbol: "folder", count: entries.filter { $0.folderId == f.id }.count)
+            }
+            top.append(UIMenu(title: "Folders", options: .displayInline, children: folders))
+        }
+        return top
+    }
+
+    // MARK: Paste as new note
+
+    /// `hasStrings` / `hasURLs` never trigger the paste prompt, so the button can
+    /// dim itself when there's nothing to paste.
+    private func updatePasteButton() {
+        let pb = UIPasteboard.general
+        hcPaste.isEnabled = pb.hasStrings || pb.hasURLs
+    }
+
+    /// Reading the text may show iOS's "Allow Paste" prompt once per paste
+    /// (Settings › Grim › Paste from Other Apps › Allow turns it off).
+    private func pasteTapped() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let pb = UIPasteboard.general
+        guard pb.hasStrings || pb.hasURLs else { showToast("Clipboard is empty", isError: true); return }
+        savePasted(pb.string ?? pb.url?.absoluteString)
+    }
+
+    /// Saves the pasted text as a new note in the folder you're viewing (All → Main).
+    private func savePasted(_ raw: String?) {
+        let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { showToast("Clipboard is empty", isError: true); return }
+        guard store.client.hasToken else { manualRefresh(); return }   // shows the sign-in sheet
+        if store.entries.contains(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == text }) {
+            showToast("Already saved")
+            return
+        }
+        let folder = store.selectedFolderID ?? ""
+        Task { [self] in
+            do {
+                try await store.createNote(title: "", text: text, folderId: folder, pinned: false)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showToast("Pasted ✓")
+            } catch {
+                showToast(ClipboardStore.userMessage(for: error), isError: true)
+            }
+        }
     }
 
     // MARK: Status + empty state
@@ -401,28 +667,33 @@ final class ClipboardViewController: UIViewController,
     private func updateStatusLabel() {
         let rel = RelativeDateTimeFormatter()
         rel.unitsStyle = .abbreviated
-        let when = store.lastSync.map { rel.localizedString(for: $0, relativeTo: Date()) }
+        let now = Date()
+        let when = store.lastSync.map { date -> String in
+            // A sync stamped a hair after `now` read "in 0 sec".
+            now.timeIntervalSince(date) < 10 ? "just now"
+                                             : rel.localizedString(for: min(date, now), relativeTo: now)
+        }
         let count = items.count == 1 ? "1 note" : "\(items.count) notes"
 
-        var color = CODDS.textMuted
-        var dot = CODDS.textMuted
+        var color = ClipTheme.textMuted
+        var dot = ClipTheme.textMuted
         var pulsing = false
         let text: String
         switch store.status {
         case .syncing:
-            dot = CODDS.accent
+            dot = ClipTheme.accent
             pulsing = true
             text = "Syncing…"
         case .synced, .idle:
-            dot = when == nil ? CODDS.textMuted : CODDS.success
+            dot = when == nil ? ClipTheme.textMuted : ClipTheme.success
             text = when.map { "Synced \($0) · \(count)" } ?? "Not synced yet"
         case .offline:
-            color = CODDS.cod
-            dot = CODDS.cod
+            color = ClipTheme.warning
+            dot = ClipTheme.warning
             text = "Offline · saved copy" + (when.map { " from \($0)" } ?? "") + " · \(count)"
         case .signedOut:
-            color = CODDS.cod
-            dot = CODDS.cod
+            color = ClipTheme.warning
+            dot = ClipTheme.warning
             text = items.isEmpty ? "Signed out"
                                  : "Signed out · saved copy" + (when.map { " from \($0)" } ?? "")
         }
@@ -499,6 +770,7 @@ final class ClipboardViewController: UIViewController,
             self?.store.signOut()
             self?.showToast("Signed out")
         })
+        ClipTheme.styleAlert(alert)
         presenter.present(alert, animated: true)
     }
 
@@ -613,6 +885,7 @@ final class ClipboardViewController: UIViewController,
                 catch { self.showToast(ClipboardStore.userMessage(for: error), isError: true) }
             }
         })
+        ClipTheme.styleAlert(alert)
         presenter.present(alert, animated: true)
     }
 
@@ -620,7 +893,7 @@ final class ClipboardViewController: UIViewController,
 
     private func showToast(_ message: String, isError: Bool = false) {
         toastHide?.cancel()
-        let tint = isError ? CODDS.danger : CODDS.success
+        let tint = isError ? ClipTheme.danger : ClipTheme.success
 
         let text = NSMutableAttributedString()
         let symbolCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
@@ -636,10 +909,10 @@ final class ClipboardViewController: UIViewController,
         let clean = message.replacingOccurrences(of: " ✓", with: "")
         text.append(NSAttributedString(string: clean, attributes: [
             NSAttributedString.Key.font: UIFont.systemFont(ofSize: 14, weight: .semibold),
-            NSAttributedString.Key.foregroundColor: CODDS.textPrimary,
+            NSAttributedString.Key.foregroundColor: ClipTheme.textPrimary,
         ]))
         toastLabel.attributedText = text
-        toastLabel.layer.borderColor = tint.withAlphaComponent(0.35).cgColor
+        toastLabel.layer.borderColor = ClipTheme.borderStrong.cgColor
 
         if toastLabel.alpha < 0.05 {
             toastLabel.transform = CGAffineTransform(translationX: 0, y: -12)
@@ -694,7 +967,7 @@ final class ClipboardViewController: UIViewController,
             string: sections[section].title.uppercased(),
             attributes: [
                 NSAttributedString.Key.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
-                NSAttributedString.Key.foregroundColor: CODDS.textMuted,
+                NSAttributedString.Key.foregroundColor: ClipTheme.textMuted,
                 NSAttributedString.Key.kern: 1.2,
             ])
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -749,7 +1022,7 @@ final class ClipboardViewController: UIViewController,
             done(true)
         }
         pin.image = UIImage(systemName: entry.pinned ? "pin.slash.fill" : "pin.fill")
-        pin.backgroundColor = CODDS.accent
+        pin.backgroundColor = ClipTheme.swipePin
         return UISwipeActionsConfiguration(actions: [pin])
     }
 
@@ -761,13 +1034,13 @@ final class ClipboardViewController: UIViewController,
             self?.confirmDelete(entry) { confirmed in done(confirmed) }
         }
         delete.image = UIImage(systemName: "trash.fill")
-        delete.backgroundColor = CODDS.danger
+        delete.backgroundColor = ClipTheme.danger
         let edit = UIContextualAction(style: .normal, title: "Edit") { [weak self] _, _, done in
             self?.presentEditor(editing: entry)
             done(true)
         }
         edit.image = UIImage(systemName: "pencil")
-        edit.backgroundColor = CODDS.blue
+        edit.backgroundColor = ClipTheme.swipeEdit
         return UISwipeActionsConfiguration(actions: [delete, edit])
     }
 
@@ -832,42 +1105,42 @@ private final class ClipNoteCell: UITableViewCell {
         backgroundColor = .clear
         selectionStyle = .none
 
-        card.backgroundColor = CODDS.groupFill
-        card.layer.cornerRadius = CODDS.radiusGroup
+        card.backgroundColor = ClipTheme.card
+        card.layer.cornerRadius = ClipTheme.radius
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 1
-        card.layer.borderColor = CODDS.border.cgColor
+        card.layer.borderColor = ClipTheme.border.cgColor
         card.clipsToBounds = true
         card.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(card)
 
-        // Pinned notes get an accent strip down the leading edge.
-        accentBar.backgroundColor = CODDS.accent
+        // Pinned notes get a light strip down the leading edge.
+        accentBar.backgroundColor = ClipTheme.accent
         accentBar.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(accentBar)
 
         titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
-        titleLabel.textColor = CODDS.textPrimary
+        titleLabel.textColor = ClipTheme.textPrimary
         titleLabel.numberOfLines = 1
 
         bodyLabel.lineBreakMode = .byTruncatingTail
 
         pinIcon.image = UIImage(systemName: "pin.fill",
                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
-        pinIcon.tintColor = CODDS.accent
+        pinIcon.tintColor = ClipTheme.textSecond
         pinIcon.setContentHuggingPriority(.required, for: .horizontal)
 
         folderPill.insets = UIEdgeInsets(top: 3, left: 9, bottom: 3, right: 9)
         folderPill.font = .systemFont(ofSize: 11, weight: .semibold)
-        folderPill.textColor = CODDS.accent
-        folderPill.backgroundColor = CODDS.accentDim
+        folderPill.textColor = ClipTheme.textSecond
+        folderPill.backgroundColor = ClipTheme.accentFill
         folderPill.layer.borderWidth = 1
-        folderPill.layer.borderColor = CODDS.accentBorder.cgColor
+        folderPill.layer.borderColor = ClipTheme.border.cgColor
         folderPill.clipsToBounds = true
         folderPill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         timeLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        timeLabel.textColor = CODDS.textMuted
+        timeLabel.textColor = ClipTheme.textMuted
         timeLabel.textAlignment = .right
         timeLabel.setContentHuggingPriority(.required, for: .horizontal)
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -888,11 +1161,11 @@ private final class ClipNoteCell: UITableViewCell {
 
         // Fast-copy button: round, quiet until tapped.
         copyButton.setImage(Self.copyIcon, for: .normal)
-        copyButton.tintColor = CODDS.accent
-        copyButton.backgroundColor = CODDS.accentDim
+        copyButton.tintColor = ClipTheme.textPrimary
+        copyButton.backgroundColor = ClipTheme.accentFill
         copyButton.layer.cornerRadius = 18
         copyButton.layer.borderWidth = 1
-        copyButton.layer.borderColor = CODDS.accentBorder.cgColor
+        copyButton.layer.borderColor = ClipTheme.border.cgColor
         copyButton.accessibilityLabel = "Copy note"
         copyButton.addTarget(self, action: #selector(copyTapped), for: .touchUpInside)
         copyButton.translatesAutoresizingMaskIntoConstraints = false
@@ -933,7 +1206,7 @@ private final class ClipNoteCell: UITableViewCell {
     @objc private func copyTapped() {
         onCopy?()
         copyButton.setImage(Self.checkIcon, for: .normal)
-        copyButton.tintColor = CODDS.success
+        copyButton.tintColor = ClipTheme.success
         UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.5,
                        initialSpringVelocity: 0.8, options: [.beginFromCurrentState]) {
             self.copyButton.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
@@ -947,7 +1220,7 @@ private final class ClipNoteCell: UITableViewCell {
 
     private func resetCopyButton() {
         copyButton.setImage(Self.copyIcon, for: .normal)
-        copyButton.tintColor = CODDS.accent
+        copyButton.tintColor = ClipTheme.textPrimary
     }
 
     override func prepareForReuse() {
@@ -984,13 +1257,13 @@ private final class ClipNoteCell: UITableViewCell {
             bodyLabel.attributedText = styled(
                 body.isEmpty ? "(empty note)" : body,
                 font: .systemFont(ofSize: 15, weight: .medium),
-                color: body.isEmpty ? CODDS.textMuted : CODDS.textPrimary)
+                color: body.isEmpty ? ClipTheme.textMuted : ClipTheme.textPrimary)
             bodyLabel.isHidden = false
         } else {
             titleLabel.isHidden = false
             titleLabel.text = title
             bodyLabel.numberOfLines = 2
-            bodyLabel.attributedText = styled(body, font: .systemFont(ofSize: 13.5), color: CODDS.textSecond)
+            bodyLabel.attributedText = styled(body, font: .systemFont(ofSize: 13.5), color: ClipTheme.textSecond)
             bodyLabel.isHidden = body.isEmpty
         }
 
@@ -999,13 +1272,12 @@ private final class ClipNoteCell: UITableViewCell {
         folderPill.isHidden = (folderName == nil)
         folderPill.text = folderName
         timeLabel.text = Self.format(entry.date)
-        card.layer.borderColor = (entry.pinned ? CODDS.accent.withAlphaComponent(0.35)
-                                               : CODDS.border).cgColor
+        card.layer.borderColor = (entry.pinned ? ClipTheme.borderStrong : ClipTheme.border).cgColor
     }
 
     override func setHighlighted(_ highlighted: Bool, animated: Bool) {
         super.setHighlighted(highlighted, animated: animated)
-        let color = highlighted ? UIColor(white: 1, alpha: 0.10) : CODDS.groupFill
+        let color = highlighted ? ClipTheme.cardPressed : ClipTheme.card
         let transform = highlighted ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
         let changes = {
             self.card.backgroundColor = color
@@ -1069,6 +1341,7 @@ final class ClipboardLoginSheetViewController: RSCodSheetViewController, UITextF
     private var passField: UITextField!
     private let messageLabel = UILabel()
     private var signInButton: UIButton!
+    private var cancelButton: UIButton!
 
     private var signedIn = false
     private var finished = false
@@ -1089,6 +1362,13 @@ final class ClipboardLoginSheetViewController: RSCodSheetViewController, UITextF
     override func viewDidLoad() {
         super.viewDidLoad()
         build()
+        // Dark, flat, no pink: theme the shared sheet, then the controls it built.
+        ClipTheme.styleSheet(self)
+        ClipTheme.styleInput(userField)
+        ClipTheme.styleInput(passField)
+        ClipTheme.stylePrimary(signInButton, title: "Sign In")
+        ClipTheme.styleSecondary(cancelButton)
+        messageLabel.textColor = ClipTheme.textSecond
     }
 
     private func build() {
@@ -1128,10 +1408,8 @@ final class ClipboardLoginSheetViewController: RSCodSheetViewController, UITextF
         contentStack.addArrangedSubview(padding(14))
 
         signInButton = makePrimaryButton(title: "Sign In", target: self, action: #selector(signInTapped))
-        let row = UIStackView(arrangedSubviews: [
-            makeCancelButton(target: self, action: #selector(cancelTapped)),
-            signInButton,
-        ])
+        cancelButton = makeCancelButton(target: self, action: #selector(cancelTapped))
+        let row = UIStackView(arrangedSubviews: [cancelButton, signInButton])
         row.axis = .horizontal
         row.spacing = 10
         row.distribution = .fillEqually
@@ -1141,7 +1419,7 @@ final class ClipboardLoginSheetViewController: RSCodSheetViewController, UITextF
 
     private func setMessage(_ text: String?, isError: Bool) {
         messageLabel.text = text
-        messageLabel.textColor = isError ? CODDS.danger : CODDS.textSecond
+        messageLabel.textColor = isError ? ClipTheme.danger : ClipTheme.textSecond
         messageLabel.isHidden = (text == nil)
     }
 
@@ -1153,15 +1431,15 @@ final class ClipboardLoginSheetViewController: RSCodSheetViewController, UITextF
         let pass = passField.text ?? ""
         guard !user.isEmpty, !pass.isEmpty else {
             let empty = user.isEmpty ? userField! : passField!
-            empty.layer.borderColor = CODDS.danger.cgColor
+            empty.layer.borderColor = ClipTheme.danger.cgColor
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { empty.layer.borderColor = CODDS.border.cgColor }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { empty.layer.borderColor = ClipTheme.border.cgColor }
             return
         }
 
         isSubmitting = true
         view.endEditing(true)
-        signInButton.setTitle("Signing in…", for: .normal)
+        ClipTheme.setTitle("Signing in…", on: signInButton)
         signInButton.isEnabled = false
 
         Task { @MainActor [self] in
@@ -1169,7 +1447,7 @@ final class ClipboardLoginSheetViewController: RSCodSheetViewController, UITextF
             isSubmitting = false
             if let error {
                 setMessage(error, isError: true)
-                signInButton.setTitle("Sign In", for: .normal)
+                ClipTheme.setTitle("Sign In", on: signInButton)
                 signInButton.isEnabled = true
                 passField.text = ""
                 passField.becomeFirstResponder()

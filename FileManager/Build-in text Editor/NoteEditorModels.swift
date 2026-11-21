@@ -3,7 +3,7 @@
 //  Grim
 //
 //  State & logic: toasts, text metrics, stats, theme, NoteEditorViewModel (file I/O, search, undoable edits, draft autosave).
-//  Part of the note editor: NoteEditorModels.swift · NoteEditorUIKit.swift · NoteControllerView.swift
+//  Part of the note editor: NoteEditorModels.swift · NoteEditorUIKit.swift · NoteControllerView.swift · NoteEditorSyntax.swift
 //
 
 import Combine
@@ -159,6 +159,9 @@ enum EditorTheme {
     // UIColor variants (used inside UIViewRepresentable)
     static let background   = UIColor(red: 0.035, green: 0.035, blue: 0.04, alpha: 1)   // near-black with cool tint
     static let gutter       = UIColor(red: 0.035, green: 0.035, blue: 0.04, alpha: 1)
+    static let gutterBorder = UIColor(white: 0.12, alpha: 1)
+    static let lineNumber       = UIColor(white: 0.30, alpha: 1)
+    static let lineNumberActive = UIColor(red: 1, green: 178/255, blue: 20/255, alpha: 0.9)
     static let text         = UIColor(white: 0.92, alpha: 1)
     static let tint         = UIColor(red: 1,      green: 178/255, blue: 20/255, alpha: 1)
     static let searchMatch  = UIColor(red: 1,      green: 178/255, blue: 20/255, alpha: 0.18)
@@ -167,6 +170,12 @@ enum EditorTheme {
     static let string       = UIColor(red: 255/255, green: 183/255, blue: 107/255, alpha: 1) // warm peach
     static let number       = UIColor(red: 140/255, green: 230/255, blue: 180/255, alpha: 1) // mint
     static let comment      = UIColor(red: 110/255, green: 160/255, blue: 130/255, alpha: 1) // muted sage
+    static let typeName     = UIColor(red: 110/255, green: 200/255, blue: 255/255, alpha: 1) // sky
+    static let function     = UIColor(red: 190/255, green: 165/255, blue: 255/255, alpha: 1) // lavender
+    static let attribute    = UIColor(red:  95/255, green: 215/255, blue: 205/255, alpha: 1) // teal
+    static let key          = UIColor(red: 130/255, green: 170/255, blue: 255/255, alpha: 1) // periwinkle
+    static let heading      = UIColor(red: 1,       green: 178/255, blue: 20/255,  alpha: 1) // amber
+    static let punctuation  = UIColor(white: 0.55, alpha: 1)
 
     // SwiftUI Color variants (used in SwiftUI layer)
     static let accent       = Color(red: 1, green: 178/255, blue: 20/255)               // amber
@@ -176,6 +185,7 @@ enum EditorTheme {
     static let border       = Color(white: 0.18)                                        // subtle divider
     static let textPrimary  = Color(white: 0.88)
     static let textSecondary = Color(white: 0.42)
+    static let danger       = Color(red: 239/255, green: 68/255, blue: 68/255)
 }
 
 // MARK: - NoteEditorViewModel
@@ -197,6 +207,14 @@ final class NoteEditorViewModel: ObservableObject {
     private var fileBOM = Data()
     private var encodingChanged = false
     var triggerSetEditable: ((Bool) -> Void)?
+
+    // ── Syntax ────────────────────────────────────────────────────────────
+    /// Effective language (override, else detected from file name / shebang).
+    @Published private(set) var language: SyntaxLanguage = .plainText
+    /// nil = auto-detect.
+    @Published private(set) var languageOverride: SyntaxLanguage?
+    /// Highlight rules for `language`; read by the coordinator.
+    private(set) var syntaxRules: [SyntaxRule] = []
 
     // ── Apple Writing Tools (iOS 18+; the toggle is hidden on older systems) ──
     @Published var writingTools: Bool =
@@ -255,6 +273,17 @@ final class NoteEditorViewModel: ObservableObject {
         }
     }
 
+    /// Replaces one range as one undo step (keeps scroll, small undo record).
+    private func replaceRange(_ range: NSRange, with string: String, actionName: String, selectResult: Bool = false) {
+        if let replace = triggerReplaceRange {
+            replace(range, string, actionName, selectResult)   // → delegate → editorDidChange
+        } else {
+            let edited = NSMutableString(string: text)
+            edited.replaceCharacters(in: range, with: string)
+            text = edited as String
+        }
+    }
+
     /// True once the buffer has been edited since load/save.
     @Published var isDirty: Bool = false
 
@@ -264,6 +293,17 @@ final class NoteEditorViewModel: ObservableObject {
     @Published var isSearchVisible: Bool = false
     @Published var searchMatches: [NSRange] = []
     @Published var currentMatchIndex: Int = 0
+    /// True when regex mode is on and the pattern does not compile.
+    @Published private(set) var searchError: Bool = false
+
+    enum SearchOption { case caseSensitive, wholeWord, regex }
+
+    @Published private(set) var searchCaseSensitive: Bool =
+        (UserDefaults.standard.object(forKey: "editor.search.caseSensitive") as? Bool) ?? false
+    @Published private(set) var searchWholeWord: Bool =
+        (UserDefaults.standard.object(forKey: "editor.search.wholeWord") as? Bool) ?? false
+    @Published private(set) var searchRegex: Bool =
+        (UserDefaults.standard.object(forKey: "editor.search.regex") as? Bool) ?? false
 
     // ── Word count / selection (isolated observable) ──────────────────────
     let stats = EditorStatsModel()
@@ -279,11 +319,13 @@ final class NoteEditorViewModel: ObservableObject {
     @Published var translateText: String = ""
     @Published var isShowingTranslation: Bool = false
 
-    // ── Font size ─────────────────────────────────────────────────────────
-    @Published var fontSize: CGFloat = 16
-
-    // ── Word wrap ─────────────────────────────────────────────────────────
-    @Published var wordWrap: Bool = false
+    // ── View settings (persisted) ─────────────────────────────────────────
+    @Published var fontSize: CGFloat =
+        CGFloat(min(72, max(9, (UserDefaults.standard.object(forKey: "editor.fontSize") as? Double) ?? 16)))
+    @Published var wordWrap: Bool =
+        (UserDefaults.standard.object(forKey: "editor.wordWrap") as? Bool) ?? false
+    @Published var showLineNumbers: Bool =
+        (UserDefaults.standard.object(forKey: "editor.lineNumbers") as? Bool) ?? true
 
     // ── Toast ─────────────────────────────────────────────────────────────
     let toast = ToastManager()
@@ -294,6 +336,10 @@ final class NoteEditorViewModel: ObservableObject {
     /// Replaces the whole document THROUGH the undo manager (sort, trim,
     /// replace-all…). `triggerSyncText` is for load only and clears undo.
     var triggerReplaceDocument: ((_ newText: String, _ actionName: String) -> Void)?
+    /// Replaces one range through the undo manager; optionally selects the result.
+    var triggerReplaceRange: ((_ range: NSRange, _ text: String, _ actionName: String, _ selectResult: Bool) -> Void)?
+    /// Current UITextView selection (UTF-16).
+    var triggerGetSelection: (() -> NSRange)?
     var scrollToRange: ((NSRange) -> Void)?
     var triggerSelectAll: (() -> Void)?
     var triggerGoToLine: ((Int) -> Void)?
@@ -315,23 +361,30 @@ final class NoteEditorViewModel: ObservableObject {
     var triggerIndent: (() -> Void)?
     /// Called to outdent selected lines by one tab stop.
     var triggerOutdent: (() -> Void)?
-    /// Called when wordWrap changes so UITextView updates its container.
-    var triggerToggleWordWrap: (() -> Void)?
+    /// Moves the selected line block up (true) or down (false).
+    var triggerMoveLine: ((_ up: Bool) -> Void)?
+    /// Toggles a language-aware comment on the selected lines.
+    var triggerToggleComment: (() -> Void)?
+    /// Applies word-wrap on/off to the text container.
+    var triggerSetWordWrap: ((Bool) -> Void)?
+    /// Shows/hides the line-number gutter.
+    var triggerSetLineNumbers: ((Bool) -> Void)?
 
-    // ── Cached syntax regexes ─────────────────────────────────────────────
-    private(set) lazy var syntaxRegexes: [(regex: NSRegularExpression, color: UIColor)] = {
-        let kw = ["func","var","let","if","else","class","return","import",
-                  "struct","extension","true","false","nil","guard","init",
-                  "override","super","self","enum","protocol","switch","case",
-                  "for","while","break","continue","throw","throws","try","catch"]
-        let kwPattern = "\\b(\(kw.joined(separator: "|")))\\b"
-        return [
-            (try! NSRegularExpression(pattern: kwPattern),                EditorTheme.keyword),
-            (try! NSRegularExpression(pattern: #""(?:[^"\\]|\\.)*""#),   EditorTheme.string),
-            (try! NSRegularExpression(pattern: "//.*"),                   EditorTheme.comment),
-            (try! NSRegularExpression(pattern: #"\b\d+\.?\d*\b"#),       EditorTheme.number),
-        ]
-    }()
+    // MARK: Syntax
+
+    private func resolveLanguage(sample: String? = nil) {
+        let lang = languageOverride ?? SyntaxLanguage.detect(fileURL: fileURL, text: sample ?? text)
+        language = lang
+        syntaxRules = SyntaxRules.rules(for: lang)
+    }
+
+    /// Menu: nil = auto-detect.
+    func setLanguage(_ lang: SyntaxLanguage?) {
+        languageOverride = lang
+        resolveLanguage()
+        triggerApplyHighlights?()
+        toast.show("Syntax: \(language.title)\(lang == nil ? " (auto)" : "")", type: .info, duration: 2)
+    }
 
     // MARK: File I/O
 
@@ -424,6 +477,7 @@ final class NoteEditorViewModel: ObservableObject {
         encodingChanged = false
         isReadOnly = d.binary
         triggerSetEditable?(!d.binary)
+        resolveLanguage(sample: d.text)   // before `text` so the first highlight pass is right
         text = d.text
         originalText = d.text
         isDirty = false
@@ -645,42 +699,83 @@ final class NoteEditorViewModel: ObservableObject {
 
     // MARK: Search & Replace
 
+    func toggleSearchOption(_ option: SearchOption) {
+        switch option {
+        case .caseSensitive:
+            searchCaseSensitive.toggle()
+            UserDefaults.standard.set(searchCaseSensitive, forKey: "editor.search.caseSensitive")
+        case .wholeWord:
+            searchWholeWord.toggle()
+            UserDefaults.standard.set(searchWholeWord, forKey: "editor.search.wholeWord")
+        case .regex:
+            searchRegex.toggle()
+            UserDefaults.standard.set(searchRegex, forKey: "editor.search.regex")
+        }
+        performSearch()
+    }
+
+    /// Plain text is escaped; whole-word uses Unicode letter/digit
+    /// boundaries (so `@foo` and Arabic words work, unlike `\b`).
+    nonisolated private static func makeSearchRegex(_ query: String, caseSensitive: Bool,
+                                                    wholeWord: Bool, regex: Bool) -> NSRegularExpression? {
+        var pattern = regex ? query : NSRegularExpression.escapedPattern(for: query)
+        if wholeWord { pattern = #"(?<![\p{L}\p{N}_])(?:"# + pattern + #")(?![\p{L}\p{N}_])"# }
+        var options: NSRegularExpression.Options = []
+        if !caseSensitive { options.insert(.caseInsensitive) }
+        if regex { options.insert(.anchorsMatchLines) }
+        return try? NSRegularExpression(pattern: pattern, options: options)
+    }
+
+    /// nil = invalid pattern. Zero-length matches (e.g. `^`) are skipped.
+    nonisolated private static func findMatches(of query: String, in text: String,
+                                                caseSensitive: Bool, wholeWord: Bool, regex: Bool) -> [NSRange]? {
+        guard let re = makeSearchRegex(query, caseSensitive: caseSensitive, wholeWord: wholeWord, regex: regex) else {
+            return nil
+        }
+        var matches: [NSRange] = []
+        re.enumerateMatches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length)) { result, _, stop in
+            guard let r = result?.range, r.length > 0 else { return }
+            matches.append(r)
+            if matches.count >= 100_000 { stop.pointee = true }
+        }
+        return matches
+    }
+
     /// Matching runs off the main thread. `scroll: false` is used while the
     /// user is typing in the editor so the view isn't yanked to a match.
-    func performSearch(scroll: Bool = true) {
+    /// `preferLocation`: select the first match at/after this offset.
+    func performSearch(scroll: Bool = true, preferLocation: Int? = nil) {
         searchTask?.cancel()
         let query = searchQuery
         guard !query.isEmpty else {
             searchMatches = []
             currentMatchIndex = 0
+            if searchError { searchError = false }
             triggerApplyHighlights?()
             return
         }
         let snapshot = text
+        let caseSensitive = searchCaseSensitive
+        let wholeWord = searchWholeWord
+        let regex = searchRegex
         searchTask = Task { [weak self] in
             let found = await Task.detached(priority: .userInitiated) {
-                NoteEditorViewModel.findMatches(of: query, in: snapshot)
+                NoteEditorViewModel.findMatches(of: query, in: snapshot, caseSensitive: caseSensitive,
+                                                wholeWord: wholeWord, regex: regex)
             }.value
             guard !Task.isCancelled, let self, self.searchQuery == query else { return }
-            self.searchMatches = found
-            if self.currentMatchIndex >= found.count { self.currentMatchIndex = 0 }
-            if scroll, !found.isEmpty { self.scrollToRange?(found[self.currentMatchIndex]) }
+            let invalid = found == nil
+            if self.searchError != invalid { self.searchError = invalid }
+            let matches = found ?? []
+            self.searchMatches = matches
+            if let preferLocation {
+                self.currentMatchIndex = matches.firstIndex(where: { $0.location >= preferLocation }) ?? 0
+            } else if self.currentMatchIndex >= matches.count {
+                self.currentMatchIndex = 0
+            }
+            if scroll, !matches.isEmpty { self.scrollToRange?(matches[self.currentMatchIndex]) }
             self.triggerApplyHighlights?()
         }
-    }
-
-    nonisolated private static func findMatches(of query: String, in text: String) -> [NSRange] {
-        let ns = text as NSString
-        var matches: [NSRange] = []
-        var location = 0
-        while location < ns.length {
-            let found = ns.range(of: query, options: .caseInsensitive,
-                                 range: NSRange(location: location, length: ns.length - location))
-            guard found.location != NSNotFound, found.length > 0 else { break }
-            matches.append(found)
-            location = found.location + found.length
-        }
-        return matches
     }
 
     func nextMatch() {
@@ -697,28 +792,53 @@ final class NoteEditorViewModel: ObservableObject {
         triggerApplyHighlights?()
     }
 
+    /// Range-level replace (no whole-document rewrite). In regex mode the
+    /// replacement is a template: `$1`, `$2`… insert capture groups.
     func replaceCurrent() {
-        guard !searchMatches.isEmpty,
-              let swiftRange = Range(searchMatches[currentMatchIndex], in: text) else { return }
-        var edited = text
-        edited.replaceSubrange(swiftRange, with: replaceQuery)
-        applyUndoableEdit(edited, actionName: "Replace")
+        guard ensureEditable(), currentMatchIndex < searchMatches.count else { return }
+        let range = searchMatches[currentMatchIndex]
+        let source = text
+        let ns = source as NSString
+        guard NSMaxRange(range) <= ns.length,
+              let regex = Self.makeSearchRegex(searchQuery, caseSensitive: searchCaseSensitive,
+                                               wholeWord: searchWholeWord, regex: searchRegex),
+              let match = regex.firstMatch(in: source,
+                                           options: [.withTransparentBounds, .withoutAnchoringBounds],
+                                           range: NSRange(location: range.location, length: ns.length - range.location)),
+              match.range == range
+        else { performSearch(); return }   // matches were stale
+
+        let replacement = searchRegex
+            ? regex.replacementString(for: match, in: source, offset: 0, template: replaceQuery)
+            : replaceQuery
+        replaceRange(range, with: replacement, actionName: "Replace")
         updateWordCount()
-        performSearch()
+        performSearch(preferLocation: range.location + (replacement as NSString).length)
         toast.show("Replaced 1 match", type: .success, duration: 2)
     }
 
     func replaceAll() {
-        guard !searchQuery.isEmpty, !searchMatches.isEmpty else { return }
-        let count = searchMatches.count
-        let edited = (text as NSString).replacingOccurrences(
-            of: searchQuery, with: replaceQuery,
-            options: .caseInsensitive,
-            range: NSRange(location: 0, length: (text as NSString).length)
-        )
-        applyUndoableEdit(edited, actionName: "Replace All")
+        guard ensureEditable(), !searchQuery.isEmpty, !searchMatches.isEmpty,
+              let regex = Self.makeSearchRegex(searchQuery, caseSensitive: searchCaseSensitive,
+                                               wholeWord: searchWholeWord, regex: searchRegex)
+        else { return }
+        let source = text
+        let matches = regex
+            .matches(in: source, options: [], range: NSRange(location: 0, length: (source as NSString).length))
+            .filter { $0.range.length > 0 }
+        guard !matches.isEmpty else { return }
+
+        let output = NSMutableString(string: source)
+        for match in matches.reversed() {
+            let replacement = searchRegex
+                ? regex.replacementString(for: match, in: source, offset: 0, template: replaceQuery)
+                : replaceQuery
+            output.replaceCharacters(in: match.range, with: replacement)
+        }
+        applyUndoableEdit(output as String, actionName: "Replace All")
         updateWordCount()
         performSearch()
+        let count = matches.count
         toast.show("Replaced \(count) match\(count == 1 ? "" : "es")", type: .success, duration: 2)
     }
 
@@ -734,9 +854,26 @@ final class NoteEditorViewModel: ObservableObject {
     // MARK: Clear All
 
     func clearAll() {
+        guard ensureEditable() else { return }
         applyUndoableEdit("", actionName: "Clear All")
         updateWordCount()
         triggerApplyHighlights?()
+    }
+
+    // MARK: Selection
+
+    /// Currently selected text, or nil when nothing is selected.
+    func selectedText() -> String? {
+        guard let sel = triggerGetSelection?(), sel.length > 0 else { return nil }
+        let ns = text as NSString
+        guard NSMaxRange(sel) <= ns.length else { return nil }
+        return ns.substring(with: sel)
+    }
+
+    private func ensureEditable() -> Bool {
+        guard isReadOnly else { return true }
+        toast.show("This file is read-only", type: .warning, duration: 2)
+        return false
     }
 
     // MARK: Translate
@@ -767,6 +904,7 @@ final class NoteEditorViewModel: ObservableObject {
     func increaseFontSize() {
         guard fontSize < 72 else { toast.show("Maximum font size reached", type: .info, duration: 2); return }
         fontSize += fontSize < 24 ? 1 : 2
+        UserDefaults.standard.set(Double(fontSize), forKey: "editor.fontSize")
         triggerFontUpdate?()
         toast.show("Font size: \(Int(fontSize))pt", type: .info, duration: 2)
     }
@@ -774,6 +912,7 @@ final class NoteEditorViewModel: ObservableObject {
     func decreaseFontSize() {
         guard fontSize > 9 else { toast.show("Minimum font size reached", type: .info, duration: 2); return }
         fontSize -= fontSize <= 24 ? 1 : 2
+        UserDefaults.standard.set(Double(fontSize), forKey: "editor.fontSize")
         triggerFontUpdate?()
         toast.show("Font size: \(Int(fontSize))pt", type: .info, duration: 2)
     }
@@ -783,76 +922,122 @@ final class NoteEditorViewModel: ObservableObject {
     func undo() { triggerUndo?() }
     func redo() { triggerRedo?() }
 
+    // MARK: Line Tools (selection-aware)
+
+    /// Runs `transform` on the selected lines — or the whole document when
+    /// nothing is selected — as one undo step. The trailing line break stays
+    /// put (sorting no longer floats a blank line to the top) and CRLF files
+    /// keep CRLF. Returns nil when nothing changed.
+    private func transformLines(_ actionName: String,
+                                _ transform: ([String]) -> [String]) -> (before: Int, after: Int, scoped: Bool)? {
+        let ns = text as NSString
+        guard ns.length > 0 else { return nil }
+        let sel = triggerGetSelection?() ?? NSRange(location: 0, length: 0)
+        let scoped = sel.length > 0 && NSMaxRange(sel) <= ns.length
+        let range = scoped ? LineOps.lineBlock(ns, sel) : NSRange(location: 0, length: ns.length)
+
+        let (body, term) = LineOps.splitTerminator(ns.substring(with: range))
+        var lines = LineOps.splitLines(body)
+        let crlf = term == "\r\n" || (lines.first.map { $0.hasSuffix("\r") } ?? false)
+        if crlf { lines = lines.map(LineOps.dropCR) }
+
+        let result = transform(lines)
+        guard result != lines else { return nil }
+        let joined = result.joined(separator: crlf ? "\r\n" : "\n") + term
+
+        if scoped { replaceRange(range, with: joined, actionName: actionName, selectResult: true) }
+        else      { applyUndoableEdit(joined, actionName: actionName) }
+        updateWordCount()
+        triggerApplyHighlights?()
+        return (lines.count, result.count, scoped)
+    }
+
+    private func scopeNote(_ scoped: Bool) -> String { scoped ? " in selection" : "" }
+
     // MARK: Sort Lines
 
     func sortLines(ascending: Bool) {
-        guard !text.isEmpty else { return }
-        let lines = text.components(separatedBy: "\n")
-        let sorted = ascending
-            ? lines.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-            : lines.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedDescending }
-        applyUndoableEdit(sorted.joined(separator: "\n"), actionName: "Sort Lines")
-        updateWordCount()
-        triggerApplyHighlights?()
-        toast.show(ascending ? "Lines sorted A → Z" : "Lines sorted Z → A", type: .success, duration: 2)
+        guard ensureEditable() else { return }
+        let order: ComparisonResult = ascending ? .orderedAscending : .orderedDescending
+        guard let r = transformLines("Sort Lines", { lines in
+            lines.sorted { $0.localizedCaseInsensitiveCompare($1) == order }
+        }) else {
+            toast.show("Already sorted", type: .info, duration: 2)
+            return
+        }
+        toast.show((ascending ? "Sorted A → Z" : "Sorted Z → A") + scopeNote(r.scoped), type: .success, duration: 2)
     }
 
     // MARK: Trim Trailing Whitespace
 
     func trimTrailingWhitespace() {
-        let trimmed = text
-            .components(separatedBy: "\n")
-            .map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
-            .joined(separator: "\n")
-        guard trimmed != text else {
+        guard ensureEditable() else { return }
+        guard let r = transformLines("Trim Whitespace", { lines in
+            lines.map(LineOps.trimTrailingBlanks)
+        }) else {
             toast.show("No trailing whitespace found", type: .info, duration: 2)
             return
         }
-        applyUndoableEdit(trimmed, actionName: "Trim Whitespace")
-        updateWordCount()
-        triggerApplyHighlights?()
-        toast.show("Trailing whitespace removed", type: .success, duration: 2)
+        toast.show("Trailing whitespace removed" + scopeNote(r.scoped), type: .success, duration: 2)
     }
 
     // MARK: Remove Blank Lines
 
     func removeBlankLines() {
-        let lines = text.components(separatedBy: "\n")
-        let filtered = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        guard filtered.count != lines.count else {
+        guard ensureEditable() else { return }
+        guard let r = transformLines("Remove Blank Lines", { lines in
+            lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }) else {
             toast.show("No blank lines found", type: .info, duration: 2)
             return
         }
-        let removed = lines.count - filtered.count
-        applyUndoableEdit(filtered.joined(separator: "\n"), actionName: "Remove Blank Lines")
-        updateWordCount()
-        triggerApplyHighlights?()
-        toast.show("Removed \(removed) blank line\(removed == 1 ? "" : "s")", type: .success, duration: 2)
+        let removed = r.before - r.after
+        toast.show("Removed \(removed) blank line\(removed == 1 ? "" : "s")" + scopeNote(r.scoped),
+                   type: .success, duration: 2)
     }
 
     // MARK: Remove Duplicate Lines
 
     func removeDuplicateLines() {
-        let lines = text.components(separatedBy: "\n")
-        var seen = Set<String>()
-        let unique = lines.filter { seen.insert($0).inserted }
-        let removed = lines.count - unique.count
-        guard removed > 0 else {
+        guard ensureEditable() else { return }
+        guard let r = transformLines("Remove Duplicates", { lines in
+            var seen = Set<String>()
+            return lines.filter { seen.insert($0).inserted }
+        }) else {
             toast.show("No duplicate lines found", type: .info, duration: 2)
             return
         }
-        applyUndoableEdit(unique.joined(separator: "\n"), actionName: "Remove Duplicates")
-        updateWordCount()
-        triggerApplyHighlights?()
-        toast.show("Removed \(removed) duplicate line\(removed == 1 ? "" : "s")", type: .success, duration: 2)
+        let removed = r.before - r.after
+        toast.show("Removed \(removed) duplicate line\(removed == 1 ? "" : "s")" + scopeNote(r.scoped),
+                   type: .success, duration: 2)
     }
 
-    // MARK: Word Wrap Toggle
+    // MARK: Move Line / Toggle Comment
+
+    func moveLine(up: Bool) {
+        guard ensureEditable() else { return }
+        triggerMoveLine?(up)
+    }
+
+    func toggleComment() {
+        guard ensureEditable() else { return }
+        triggerToggleComment?()
+    }
+
+    // MARK: View Toggles
 
     func toggleWordWrap() {
         wordWrap.toggle()
-        triggerToggleWordWrap?()
+        UserDefaults.standard.set(wordWrap, forKey: "editor.wordWrap")
+        triggerSetWordWrap?(wordWrap)
         toast.show(wordWrap ? "Word wrap on" : "Word wrap off", type: .info, duration: 2)
+    }
+
+    func toggleLineNumbers() {
+        showLineNumbers.toggle()
+        UserDefaults.standard.set(showLineNumbers, forKey: "editor.lineNumbers")
+        triggerSetLineNumbers?(showLineNumbers)
+        toast.show(showLineNumbers ? "Line numbers on" : "Line numbers off", type: .info, duration: 2)
     }
 
     // MARK: Insert Timestamp

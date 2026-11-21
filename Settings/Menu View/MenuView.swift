@@ -34,6 +34,7 @@ enum MenuRoute: String, Hashable {
     case freeAI
     case cleaner
     case settings
+    case linkInspector
 }
 
 // MARK: - VideoManagerView
@@ -181,6 +182,8 @@ struct MenuView: View {
               subtitle: "Temporary links from the share sheet"),
         .init(id: .cleaner, icon: "sparkles.rectangle.stack", title: "Cleaner",
               subtitle: "Clear caches & temp files · largest files"),
+        .init(id: .linkInspector, icon: "scope", title: "Link Inspector",
+              subtitle: "Redirects, size, type & resume support"),
     ]
 
     private let generalRows: [MenuToolRow] = [
@@ -893,6 +896,12 @@ struct MenuView: View {
             AppCleanerView(bottomInset: bottomInset)
                 .toolbar(.hidden, for: .navigationBar)
                 .enableSwipeBack()
+
+        case .linkInspector:
+            // Native large-title nav bar + system back/swipe-back, so the bar stays
+            // visible and no enableSwipeBack() is needed. bottomInset feeds its dock.
+            // Pass `onSendToDownloader:` to hand the final URL to ADM.
+            LinkInspectorView(bottomInset: bottomInset)
 
         case .settings:
             // Native nav bar so the standard back button/title are visible.

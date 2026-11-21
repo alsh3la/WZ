@@ -54,17 +54,18 @@ final class ClipboardDetailSheetViewController: RSCodSheetViewController, UIGest
 
         textView.isEditable = false
         textView.isSelectable = true
-        textView.backgroundColor = CODDS.bgInput
-        textView.textColor = CODDS.textPrimary
+        textView.backgroundColor = ClipTheme.input
+        textView.textColor = ClipTheme.textPrimary
         textView.font = insight.isMonospaced
             ? .monospacedSystemFont(ofSize: 13.5, weight: .regular)
             : .systemFont(ofSize: 15)
-        textView.tintColor = CODDS.accent
+        textView.tintColor = ClipTheme.accent
         textView.dataDetectorTypes = insight.isMonospaced ? [] : [.link, .phoneNumber]
-        textView.linkTextAttributes = [.foregroundColor: CODDS.blue]
+        textView.linkTextAttributes = [.foregroundColor: ClipTheme.link]
+        textView.indicatorStyle = .white
         textView.layer.cornerRadius = 10
         textView.layer.borderWidth = 1
-        textView.layer.borderColor = CODDS.border.cgColor
+        textView.layer.borderColor = ClipTheme.border.cgColor
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         textView.text = entry.copyText
         textView.translatesAutoresizingMaskIntoConstraints = false
@@ -74,7 +75,6 @@ final class ClipboardDetailSheetViewController: RSCodSheetViewController, UIGest
         contentStack.addArrangedSubview(padding(16))
 
         let edit = makeCancelButton(target: self, action: #selector(editTapped))
-        edit.setTitle("Edit", for: .normal)
         let copy = makePrimaryButton(title: "Copy All", target: self, action: #selector(copyTapped))
         let row = UIStackView(arrangedSubviews: [edit, copy])
         row.axis = .horizontal
@@ -82,6 +82,11 @@ final class ClipboardDetailSheetViewController: RSCodSheetViewController, UIGest
         row.distribution = .fillEqually
         contentStack.addArrangedSubview(hPadded(row))
         contentStack.addArrangedSubview(padding(8))
+
+        // Dark, flat, no pink: theme the shared sheet, then the buttons it built.
+        ClipTheme.styleSheet(self)
+        ClipTheme.styleSecondary(edit, title: "Edit")
+        ClipTheme.stylePrimary(copy, title: "Copy All")
     }
 
     // MARK: Meta row (kind badge + one contextual action)
@@ -108,13 +113,13 @@ final class ClipboardDetailSheetViewController: RSCodSheetViewController, UIGest
     private func makeBadge() -> UIView {
         let icon = UIImageView(image: UIImage(systemName: insight.badgeSymbol ?? "doc.text",
                                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
-        icon.tintColor = CODDS.accent
+        icon.tintColor = ClipTheme.textPrimary
         icon.setContentHuggingPriority(.required, for: .horizontal)
 
         let label = UILabel()
         label.text = insight.detail ?? insight.badgeTitle
         label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = CODDS.accent
+        label.textColor = ClipTheme.textPrimary
 
         let stack = UIStackView(arrangedSubviews: [icon, label])
         stack.axis = .horizontal
@@ -123,8 +128,10 @@ final class ClipboardDetailSheetViewController: RSCodSheetViewController, UIGest
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let pill = UIView()
-        pill.backgroundColor = CODDS.accent.withAlphaComponent(0.14)
+        pill.backgroundColor = ClipTheme.accentFill
         pill.layer.cornerRadius = 12
+        pill.layer.borderWidth = 1
+        pill.layer.borderColor = ClipTheme.border.cgColor
         pill.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: pill.topAnchor, constant: 5),
@@ -140,7 +147,7 @@ final class ClipboardDetailSheetViewController: RSCodSheetViewController, UIGest
         cfg.title = title
         if let symbol { cfg.image = UIImage(systemName: symbol) }
         cfg.imagePadding = 5
-        cfg.baseForegroundColor = CODDS.accent
+        cfg.baseForegroundColor = ClipTheme.accent
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
         cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in

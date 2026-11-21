@@ -4,7 +4,7 @@
 //
 //  SwiftUI root: NoteControllerView, search bar, word-count bar, toast overlay, translation sheet.
 //  Requires iOS 17+. Translation sheet requires iOS 17.4+.
-//  Part of the note editor: NoteEditorModels.swift · NoteEditorUIKit.swift · NoteControllerView.swift
+//  Part of the note editor: NoteEditorModels.swift · NoteEditorUIKit.swift · NoteControllerView.swift · NoteEditorSyntax.swift
 //
 
 import SwiftUI
@@ -122,36 +122,47 @@ public struct NoteControllerView: View {
 
     // MARK: Search Bar
 
+    private var matchCounterText: String {
+        if viewModel.searchError { return "ERR" }
+        if viewModel.searchMatches.isEmpty { return "–" }
+        return "\(viewModel.currentMatchIndex + 1) / \(viewModel.searchMatches.count)"
+    }
+
+    private var matchCounterColor: Color {
+        if viewModel.searchError { return EditorTheme.danger }
+        return viewModel.searchMatches.isEmpty ? EditorTheme.textSecondary : EditorTheme.accent
+    }
+
     private var searchBar: some View {
         VStack(spacing: 0) {
             VStack(spacing: 7) {
-                // Row 1 — find field + navigation controls
+                // Row 1 — find field (with Aa / ab / .* chips) + navigation controls
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(EditorTheme.accentDim)
                         .frame(width: 16)
 
-                    searchTextField(placeholder: "Find…", text: $viewModel.searchQuery)
+                    searchTextField(placeholder: "Find…", text: $viewModel.searchQuery,
+                                    isError: viewModel.searchError, trailingInset: 76)
+                        .overlay(alignment: .trailing) {
+                            searchOptionChips.padding(.trailing, 4)
+                        }
                         .onChange(of: viewModel.searchQuery) { _, _ in viewModel.performSearch() }
 
                     // Match counter pill
-                    Text(
-                        viewModel.searchMatches.isEmpty
-                        ? "–"
-                        : "\(viewModel.currentMatchIndex + 1) / \(viewModel.searchMatches.count)"
-                    )
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundColor(viewModel.searchMatches.isEmpty ? EditorTheme.textSecondary : EditorTheme.accent)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(viewModel.searchMatches.isEmpty
-                                  ? Color(white: 0.12)
-                                  : EditorTheme.accent.opacity(0.14))
-                    )
-                    .frame(minWidth: 36)
+                    Text(matchCounterText)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(matchCounterColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(viewModel.searchMatches.isEmpty
+                                      ? Color(white: 0.12)
+                                      : EditorTheme.accent.opacity(0.14))
+                        )
+                        .frame(minWidth: 36)
 
                     searchIconButton("chevron.up",   enabled: !viewModel.searchMatches.isEmpty, action: viewModel.prevMatch)
                     searchIconButton("chevron.down", enabled: !viewModel.searchMatches.isEmpty, action: viewModel.nextMatch)
@@ -175,7 +186,8 @@ public struct NoteControllerView: View {
                         .foregroundColor(Color(white: 0.35))
                         .frame(width: 16)
 
-                    searchTextField(placeholder: "Replace…", text: $viewModel.replaceQuery)
+                    searchTextField(placeholder: viewModel.searchRegex ? "Replace…  ($1 = group)" : "Replace…",
+                                    text: $viewModel.replaceQuery)
 
                     Button(action: viewModel.replaceCurrent) {
                         Text("1×")
@@ -224,22 +236,58 @@ public struct NoteControllerView: View {
         .background(EditorTheme.surfaceRaised)
     }
 
+    /// Match Case · Whole Word · Regex — inside the find field, VS Code style.
+    private var searchOptionChips: some View {
+        HStack(spacing: 1) {
+            optionChip("Aa", isOn: viewModel.searchCaseSensitive, label: "Match case") {
+                viewModel.toggleSearchOption(.caseSensitive)
+            }
+            optionChip("ab", isOn: viewModel.searchWholeWord, underline: true, label: "Whole word") {
+                viewModel.toggleSearchOption(.wholeWord)
+            }
+            optionChip(".*", isOn: viewModel.searchRegex, label: "Regular expression") {
+                viewModel.toggleSearchOption(.regex)
+            }
+        }
+    }
+
+    private func optionChip(_ title: String, isOn: Bool, underline: Bool = false,
+                            label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .underline(underline)
+                .foregroundColor(isOn ? EditorTheme.accent : EditorTheme.textSecondary)
+                .frame(width: 22, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(isOn ? EditorTheme.accent.opacity(0.18) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
     @ViewBuilder
-    private func searchTextField(placeholder: String, text: Binding<String>) -> some View {
+    private func searchTextField(placeholder: String, text: Binding<String>,
+                                 isError: Bool = false, trailingInset: CGFloat = 9) -> some View {
+        let borderColor: Color = isError
+            ? EditorTheme.danger
+            : (text.wrappedValue.isEmpty ? EditorTheme.border : EditorTheme.accentDim)
         TextField("", text: text)
             .placeholder(when: text.wrappedValue.isEmpty) {
                 Text(placeholder).foregroundColor(EditorTheme.textSecondary)
             }
-            .padding(.horizontal, 9)
+            .padding(.leading, 9)
+            .padding(.trailing, trailingInset)
             .padding(.vertical, 6)
             .background(Color(white: 0.06))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(
-                        text.wrappedValue.isEmpty ? EditorTheme.border : EditorTheme.accentDim,
-                        lineWidth: 0.75
-                    )
+                    .stroke(borderColor, lineWidth: 0.75)
             )
             .foregroundColor(EditorTheme.textPrimary)
             .font(.system(size: 13, design: .monospaced))
@@ -340,10 +388,8 @@ public struct NoteControllerView: View {
         }
 
         Button {
-            // The Coordinator exposes the selected text via the stats model;
-            // here we pass the already-tracked selection words back as a
-            // signal to use all text when nothing is selected.
-            viewModel.prepareTranslation(fallback: nil)
+            // Selection if any, else the whole document.
+            viewModel.prepareTranslation(fallback: viewModel.selectedText())
         } label: {
             Label("Translate", systemImage: "translate")
         }
@@ -363,6 +409,29 @@ public struct NoteControllerView: View {
             .disabled(viewModel.fontSize <= 9)
         } label: {
             Label("Font Size  \(Int(viewModel.fontSize))pt", systemImage: "textformat.size")
+        }
+
+        // ── Syntax ────────────────────────────────────────────────────────
+        Menu {
+            Button { viewModel.setLanguage(nil) } label: {
+                if viewModel.languageOverride == nil {
+                    Label("Auto-detect", systemImage: "checkmark")
+                } else {
+                    Text("Auto-detect")
+                }
+            }
+            Divider()
+            ForEach(SyntaxLanguage.allCases) { lang in
+                Button { viewModel.setLanguage(lang) } label: {
+                    if viewModel.languageOverride == lang {
+                        Label(lang.title, systemImage: "checkmark")
+                    } else {
+                        Text(lang.title)
+                    }
+                }
+            }
+        } label: {
+            Label("Syntax  \(viewModel.language.title)", systemImage: "chevron.left.forwardslash.chevron.right")
         }
 
         // ── Encoding ──────────────────────────────────────────────────────
@@ -395,6 +464,15 @@ public struct NoteControllerView: View {
             Divider()
 
             // Line operations
+            Button { viewModel.moveLine(up: true) } label: {
+                Label("Move Line Up", systemImage: "arrow.up.square")
+            }
+            Button { viewModel.moveLine(up: false) } label: {
+                Label("Move Line Down", systemImage: "arrow.down.square")
+            }
+            Button { viewModel.toggleComment() } label: {
+                Label("Toggle Comment", systemImage: "slash.circle")
+            }
             Button { viewModel.duplicateLine() } label: {
                 Label("Duplicate Line", systemImage: "plus.rectangle.on.rectangle")
             }
@@ -407,7 +485,7 @@ public struct NoteControllerView: View {
 
             Divider()
 
-            // Sort
+            // Sort (selection-aware)
             Button { viewModel.sortLines(ascending: true) } label: {
                 Label("Sort Lines A → Z", systemImage: "arrow.up.arrow.down")
             }
@@ -417,7 +495,7 @@ public struct NoteControllerView: View {
 
             Divider()
 
-            // Cleanup
+            // Cleanup (selection-aware)
             Button { viewModel.trimTrailingWhitespace() } label: {
                 Label("Trim Trailing Whitespace", systemImage: "scissors")
             }
@@ -449,6 +527,10 @@ public struct NoteControllerView: View {
                     viewModel.wordWrap ? "Word Wrap: On" : "Word Wrap: Off",
                     systemImage: viewModel.wordWrap ? "text.alignleft" : "arrow.left.and.right.text.vertical"
                 )
+            }
+            Button { viewModel.toggleLineNumbers() } label: {
+                Label(viewModel.showLineNumbers ? "Line Numbers: On" : "Line Numbers: Off",
+                      systemImage: "list.number")
             }
         } label: {
             Label("Text Tools", systemImage: "wand.and.stars")

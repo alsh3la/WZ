@@ -2,8 +2,9 @@
 //  NoteEditorUIKit.swift
 //  Grim
 //
-//  UIKit layer: undoable edits, smart lists, StableTextView, container, keyboard accessory, UIViewRepresentable + Coordinator.
-//  Part of the note editor: NoteEditorModels.swift · NoteEditorUIKit.swift · NoteControllerView.swift
+//  UIKit layer: undoable edits, smart lists, StableTextView, line-number gutter,
+//  container, keyboard accessory, UIViewRepresentable + Coordinator.
+//  Part of the note editor: NoteEditorModels.swift · NoteEditorUIKit.swift · NoteControllerView.swift · NoteEditorSyntax.swift
 //
 
 import SwiftUI
@@ -240,7 +241,8 @@ struct SmartListProcessor {
         return (indent, bullet, content)
     }
 }
-// MARK: - EditorContainerView
+
+// MARK: - StableTextView
 
 /// A UITextView whose auto-scroll-to-caret is opt-IN only.
 ///
@@ -263,6 +265,11 @@ struct SmartListProcessor {
 /// calls from UIKit's internal layout bookkeeping are silently dropped, no
 /// matter when they land.
 final class StableTextView: UITextView {
+    enum KeyAction { case moveLineUp, moveLineDown, toggleComment }
+
+    /// Hardware-keyboard shortcuts: ⌥↑ / ⌥↓ move line, ⌘/ toggle comment.
+    var onKeyAction: ((KeyAction) -> Void)?
+
     private var isProgrammaticScroll = false
 
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
@@ -289,10 +296,154 @@ final class StableTextView: UITextView {
         scrollRangeToVisible(range ?? selectedRange)
         isProgrammaticScroll = false
     }
+
+    // MARK: Hardware keyboard
+
+    private lazy var editorKeyCommands: [UIKeyCommand] = {
+        let up = UIKeyCommand(title: "Move Line Up",
+                              action: #selector(StableTextView.handleEditorKey(_:)),
+                              input: UIKeyCommand.inputUpArrow, modifierFlags: .alternate)
+        let down = UIKeyCommand(title: "Move Line Down",
+                                action: #selector(StableTextView.handleEditorKey(_:)),
+                                input: UIKeyCommand.inputDownArrow, modifierFlags: .alternate)
+        let comment = UIKeyCommand(title: "Toggle Comment",
+                                   action: #selector(StableTextView.handleEditorKey(_:)),
+                                   input: "/", modifierFlags: .command)
+        let commands = [up, down, comment]
+        commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
+        return commands
+    }()
+
+    override var keyCommands: [UIKeyCommand]? {
+        (super.keyCommands ?? []) + editorKeyCommands
+    }
+
+    @objc private func handleEditorKey(_ command: UIKeyCommand) {
+        switch command.input ?? "" {
+        case UIKeyCommand.inputUpArrow:   onKeyAction?(.moveLineUp)
+        case UIKeyCommand.inputDownArrow: onKeyAction?(.moveLineDown)
+        case "/":                         onKeyAction?(.toggleComment)
+        default:                          break
+        }
+    }
 }
 
-/// UIView subclass that holds the main UITextView.
+// MARK: - LineNumberGutterView
+
+/// Draws line numbers for the visible line fragments only. Lives OUTSIDE the
+/// text view, so horizontal scrolling in no-wrap mode never moves it.
+/// Wrapped continuation fragments get no number.
+final class LineNumberGutterView: UIView {
+    weak var textView: UITextView?
+    var lineIndex: LineIndex?
+
+    /// 0-based caret line, drawn highlighted.
+    var currentLine = 0 {
+        didSet { if currentLine != oldValue { setNeedsDisplay() } }
+    }
+
+    private(set) var preferredWidth: CGFloat = 0
+
+    private var textFont   = UIFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+    private var numberFont = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+    private var digitWidth: CGFloat = 8
+    private var digits = 0
+    private var normalAttributes: [NSAttributedString.Key: Any] = [:]
+    private var activeAttributes: [NSAttributedString.Key: Any] = [:]
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = EditorTheme.gutter
+        isOpaque = true
+        contentMode = .redraw
+        isUserInteractionEnabled = false
+        updateMetrics(font: textFont)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
+
+    /// Call when the editor font changes. Returns true if the width changed.
+    @discardableResult
+    func updateMetrics(font: UIFont) -> Bool {
+        textFont   = font
+        numberFont = .monospacedDigitSystemFont(ofSize: max(9, (font.pointSize * 0.8).rounded()), weight: .regular)
+        digitWidth = ("8" as NSString).size(withAttributes: [.font: numberFont]).width
+        normalAttributes = [.font: numberFont, .foregroundColor: EditorTheme.lineNumber]
+        activeAttributes = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: numberFont.pointSize, weight: .semibold),
+            .foregroundColor: EditorTheme.lineNumberActive,
+        ]
+        digits = 0   // force a width recompute
+        setNeedsDisplay()
+        return recomputeWidth()
+    }
+
+    /// Call when the line count may have changed. Returns true if the width changed.
+    @discardableResult
+    func recomputeWidth() -> Bool {
+        let count = max(3, String(lineIndex?.lineCount ?? 1).count)
+        guard count != digits else { return false }
+        digits = count
+        let width = ceil(CGFloat(count) * digitWidth + 16)
+        guard width != preferredWidth else { return false }
+        preferredWidth = width
+        return true
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.setFillColor(EditorTheme.gutter.cgColor)
+        ctx.fill(rect)
+        ctx.setFillColor(EditorTheme.gutterBorder.cgColor)
+        ctx.fill(CGRect(x: bounds.width - 0.5, y: rect.minY, width: 0.5, height: rect.height))
+
+        guard let tv = textView, let index = lineIndex, bounds.width > 0 else { return }
+        let lm      = tv.layoutManager
+        let tc      = tv.textContainer
+        let inset   = tv.textContainerInset
+        let offsetY = tv.contentOffset.y
+        let current = currentLine
+        let right   = bounds.width - 8
+
+        // Gutter y  ==  container y + inset.top - contentOffset.y
+        let visible = CGRect(x: 0, y: offsetY - inset.top + rect.minY,
+                             width: tc.size.width, height: rect.height)
+
+        func drawNumber(_ line: Int, baseline: CGFloat) {
+            let label = String(line + 1) as NSString
+            let isActive = line == current
+            let attrs = isActive ? activeAttributes : normalAttributes
+            let width = isActive
+                ? label.size(withAttributes: attrs).width
+                : CGFloat(label.length) * digitWidth
+            let y = baseline + inset.top - offsetY - numberFont.ascender
+            label.draw(at: CGPoint(x: right - width, y: y), withAttributes: attrs)
+        }
+
+        let glyphs = lm.glyphRange(forBoundingRect: visible, in: tc)
+        if glyphs.length > 0 {
+            lm.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, fragmentGlyphs, _ in
+                let charIndex = lm.characterIndexForGlyph(at: fragmentGlyphs.location)
+                guard index.isLineStart(charIndex) else { return }   // wrapped continuation
+                let baseline = fragment.minY + lm.location(forGlyphAt: fragmentGlyphs.location).y
+                drawNumber(index.line(containing: charIndex), baseline: baseline)
+            }
+        }
+
+        // Empty last line (after a trailing newline, or an empty document).
+        let extra = lm.extraLineFragmentRect
+        if extra.height > 0 {
+            drawNumber(index.lineCount - 1, baseline: extra.minY + textFont.ascender)
+        }
+    }
+}
+
+// MARK: - EditorContainerView
+
+/// UIView subclass that holds the gutter and the main UITextView.
 final class EditorContainerView: UIView {
+    let gutter = LineNumberGutterView()
+
     let textView: UITextView = {
         let tv = StableTextView()
         tv.backgroundColor        = EditorTheme.background
@@ -330,25 +481,48 @@ final class EditorContainerView: UIView {
         tv.isScrollEnabled                    = true
         tv.showsHorizontalScrollIndicator     = true
         return tv
-
     }()
+
+    private lazy var gutterWidth = gutter.widthAnchor.constraint(equalToConstant: 0)
+    private(set) var showsLineNumbers = true
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = EditorTheme.background
         setupLayout()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
 
     private func setupLayout() {
+        gutter.translatesAutoresizingMaskIntoConstraints   = false
         textView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textView)
+        addSubview(gutter)
+        gutter.textView = textView
         NSLayoutConstraint.activate([
+            gutter.topAnchor.constraint(equalTo: topAnchor),
+            gutter.bottomAnchor.constraint(equalTo: bottomAnchor),
+            gutter.leadingAnchor.constraint(equalTo: leadingAnchor),
+            gutterWidth,
+
             textView.topAnchor.constraint(equalTo: topAnchor),
-            textView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            textView.leadingAnchor.constraint(equalTo: gutter.trailingAnchor),
             textView.trailingAnchor.constraint(equalTo: trailingAnchor),
             textView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+    }
+
+    func setLineNumbersVisible(_ visible: Bool) {
+        showsLineNumbers = visible
+        gutter.isHidden = !visible
+        applyGutterWidth()
+    }
+
+    func applyGutterWidth() {
+        let width = showsLineNumbers ? gutter.preferredWidth : 0
+        if gutterWidth.constant != width { gutterWidth.constant = width }
+        gutter.setNeedsDisplay()
     }
 }
 
@@ -360,10 +534,18 @@ final class EditorContainerView: UIView {
 /// - `moveCursorBack` — when true, cursor lands *between* the pair (e.g. `(|)`)
 final class KeyboardAccessoryView: UIInputView {
 
+    enum Action { case moveLineUp, moveLineDown, toggleComment }
+
     var onInsert: ((_ text: String, _ moveCursorBack: Bool) -> Void)?
 
     /// Called when the user taps the dedicated dismiss-keyboard button.
     var onDismiss: (() -> Void)?
+
+    // Callbacks for cursor nudging (no text insert).
+    var onMoveCursor: ((_ offset: Int) -> Void)?
+
+    /// Line actions (move up / down, toggle comment).
+    var onAction: ((Action) -> Void)?
 
     // Keys: (label, insert, moveCursorBack)
     private let keys: [(String, String?, Bool)] = [
@@ -384,12 +566,15 @@ final class KeyboardAccessoryView: UIInputView {
         ("→",    nil,  false),   // cursor right (special)
     ]
 
+    private let actionKeys: [(symbol: String, action: Action, label: String)] = [
+        ("arrow.up.square",   .moveLineUp,    "Move line up"),
+        ("arrow.down.square", .moveLineDown,  "Move line down"),
+        ("slash.circle",      .toggleComment, "Toggle comment"),
+    ]
+
     // Arrow keys use nil insert — handled separately.
     private let scrollView  = UIScrollView()
     private let stackView   = UIStackView()
-
-    // Callbacks for cursor nudging (no text insert).
-    var onMoveCursor: ((_ offset: Int) -> Void)?
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 44),
@@ -449,18 +634,11 @@ final class KeyboardAccessoryView: UIInputView {
             stackView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
         ])
 
-        // Divider before arrow keys.
         let arrowLabels: Set<String> = ["←", "→"]
 
-        for (index, (label, insert, moveCursorBack)) in keys.enumerated() {
+        for (label, insert, moveCursorBack) in keys {
             // Divider before arrow keys.
-            if label == "←" {
-                let divider = UIView()
-                divider.backgroundColor = UIColor(white: 0.35, alpha: 1)
-                divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
-                divider.heightAnchor.constraint(equalToConstant: 26).isActive = true
-                stackView.addArrangedSubview(divider)
-            }
+            if label == "←" { stackView.addArrangedSubview(makeDivider()) }
 
             let btn = makeKey(label: label,
                               insert: insert,
@@ -468,6 +646,20 @@ final class KeyboardAccessoryView: UIInputView {
                               isArrow: arrowLabels.contains(label))
             stackView.addArrangedSubview(btn)
         }
+
+        // Line actions after the arrows.
+        stackView.addArrangedSubview(makeDivider())
+        for item in actionKeys {
+            stackView.addArrangedSubview(makeActionKey(symbol: item.symbol, action: item.action, label: item.label))
+        }
+    }
+
+    private func makeDivider() -> UIView {
+        let divider = UIView()
+        divider.backgroundColor = UIColor(white: 0.35, alpha: 1)
+        divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        divider.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        return divider
     }
 
     private func makeKey(label: String,
@@ -496,6 +688,26 @@ final class KeyboardAccessoryView: UIInputView {
             }
         }
         btn.addAction(action, for: .touchUpInside)
+        return btn
+    }
+
+    private func makeActionKey(symbol: String, action: Action, label: String) -> UIButton {
+        var config                     = UIButton.Configuration.filled()
+        config.image                   = UIImage(systemName: symbol,
+                                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular))
+        config.baseForegroundColor     = .white
+        config.baseBackgroundColor     = UIColor(white: 0.22, alpha: 1)
+        config.contentInsets           = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        config.cornerStyle             = .fixed
+        config.background.cornerRadius = 6
+
+        let btn = UIButton(configuration: config)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.accessibilityLabel = label
+        btn.addAction(UIAction { [weak self] _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self?.onAction?(action)
+        }, for: .touchUpInside)
         return btn
     }
 
@@ -546,22 +758,19 @@ struct TextEditorRepresentable: UIViewRepresentable {
             container?.textView.becomeFirstResponder()
             container?.textView.selectAll(nil)
         }
+        viewModel.triggerGetSelection = { [weak container] in
+            container?.textView.selectedRange ?? NSRange(location: 0, length: 0)
+        }
         viewModel.triggerGoToLine = { [weak container, weak coordinator] lineNumber in
-            guard let tv = container?.textView else { return }
-            // Walk UTF-16 line ranges. The old version summed Character
-            // counts, which drifts for emoji / Arabic combining marks / CRLF.
-            let ns = tv.textStorage.string as NSString
-            var location = 0
-            var line = 1
-            while line < lineNumber, location < ns.length {
-                location = NSMaxRange(ns.lineRange(for: NSRange(location: location, length: 0)))
-                line += 1
-            }
-            let range = NSRange(location: min(location, ns.length), length: 0)
+            guard let tv = container?.textView, let coordinator else { return }
+            // O(log n) via the line index (was a full lineRange walk).
+            let starts = coordinator.lineIndex.starts
+            let location = starts[min(max(lineNumber, 1), starts.count) - 1]
+            let range = NSRange(location: min(location, tv.textStorage.length), length: 0)
             tv.selectedRange = range
             (tv as? StableTextView)?.revealCaret(range)
             tv.becomeFirstResponder()
-            coordinator?.refreshViewportHighlights()
+            coordinator.refreshViewportHighlights()
         }
         viewModel.triggerApplyHighlights = { [weak coordinator] in
             coordinator?.applyHighlights()
@@ -574,10 +783,11 @@ struct TextEditorRepresentable: UIViewRepresentable {
         }
         viewModel.triggerFontUpdate = { [weak container, weak coordinator] in
             guard let container = container, let coordinator = coordinator else { return }
-            let size = coordinator.viewModel.fontSize
-            // Colors are layout-manager temporary attributes, so a font
-            // change needs no re-highlight.
-            container.textView.font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+            let font = UIFont.monospacedSystemFont(ofSize: coordinator.viewModel.fontSize, weight: .regular)
+            // Colors are attribute-only edits, so a font change needs no re-highlight.
+            container.textView.font = font
+            container.gutter.updateMetrics(font: font)
+            container.applyGutterWidth()
         }
 
         // External edits (sort, trim, replace-all, clear, file load…) are
@@ -590,6 +800,16 @@ struct TextEditorRepresentable: UIViewRepresentable {
             tv.performUndoableReplace(NSRange(location: 0, length: tv.textStorage.length),
                                       with: newText,
                                       selection: NSRange(location: min(saved.location, newLength), length: 0),
+                                      actionName: actionName)
+        }
+
+        // Range-level edit (replace one match, selection-scoped line tools):
+        // keeps scroll position and a small undo record.
+        viewModel.triggerReplaceRange = { [weak container] range, string, actionName, selectResult in
+            guard let tv = container?.textView, NSMaxRange(range) <= tv.textStorage.length else { return }
+            let length = (string as NSString).length
+            tv.performUndoableReplace(range, with: string,
+                                      selection: selectResult ? NSRange(location: range.location, length: length) : nil,
                                       actionName: actionName)
         }
 
@@ -659,9 +879,9 @@ struct TextEditorRepresentable: UIViewRepresentable {
 
         viewModel.triggerIndent = { [weak container] in
             guard let tv = container?.textView else { return }
-            let nsText  = tv.text as NSString
-            let block   = nsText.lineRange(for: tv.selectedRange)
-            var lines   = nsText.substring(with: block).components(separatedBy: "\n")
+            let nsText  = tv.textStorage.string as NSString
+            let block   = LineOps.lineBlock(nsText, tv.selectedRange)
+            var lines   = LineOps.splitLines(nsText.substring(with: block))
             let trailing = lines.last == "" && lines.count > 1
             if trailing { lines.removeLast() }
             let result  = (trailing
@@ -674,9 +894,9 @@ struct TextEditorRepresentable: UIViewRepresentable {
 
         viewModel.triggerOutdent = { [weak container] in
             guard let tv = container?.textView else { return }
-            let nsText  = tv.text as NSString
-            let block   = nsText.lineRange(for: tv.selectedRange)
-            var lines   = nsText.substring(with: block).components(separatedBy: "\n")
+            let nsText  = tv.textStorage.string as NSString
+            let block   = LineOps.lineBlock(nsText, tv.selectedRange)
+            var lines   = LineOps.splitLines(nsText.substring(with: block))
             let trailing = lines.last == "" && lines.count > 1
             if trailing { lines.removeLast() }
             let outdented = lines.map { line -> String in
@@ -692,22 +912,52 @@ struct TextEditorRepresentable: UIViewRepresentable {
                                       actionName: "Outdent")
         }
 
-        viewModel.triggerToggleWordWrap = { [weak container] in
-            guard let tv = container?.textView else { return }
-            if tv.textContainer.widthTracksTextView {
-                tv.textContainer.widthTracksTextView = false
-                tv.textContainer.size = CGSize(width: 1_000_000,
-                                               height: CGFloat.greatestFiniteMagnitude)
-                tv.textContainer.lineBreakMode        = .byClipping
-                tv.showsHorizontalScrollIndicator     = true
-            } else {
+        viewModel.triggerMoveLine = { [weak container] up in
+            guard let tv = container?.textView,
+                  let edit = LineOps.moveLines(tv.textStorage.string as NSString, tv.selectedRange, up: up)
+            else { return }
+            tv.performUndoableReplace(edit.range, with: edit.text, selection: edit.selection,
+                                      actionName: up ? "Move Line Up" : "Move Line Down")
+        }
+
+        viewModel.triggerToggleComment = { [weak container, weak coordinator] in
+            guard let tv = container?.textView, let coordinator,
+                  let edit = LineOps.toggleComment(tv.textStorage.string as NSString, tv.selectedRange,
+                                                   style: coordinator.viewModel.language.commentStyle)
+            else { return }
+            tv.performUndoableReplace(edit.range, with: edit.text, selection: edit.selection,
+                                      actionName: "Toggle Comment")
+        }
+
+        let applyWordWrap: (Bool) -> Void = { [weak container] wrap in
+            guard let container else { return }
+            let tv = container.textView
+            if wrap {
                 tv.textContainer.widthTracksTextView = true
-                tv.textContainer.size = CGSize(width: tv.frame.width,
-                                               height: CGFloat.greatestFiniteMagnitude)
-                tv.textContainer.lineBreakMode        = .byWordWrapping
-                tv.showsHorizontalScrollIndicator     = false
+                tv.textContainer.size = CGSize(width: tv.bounds.width, height: CGFloat.greatestFiniteMagnitude)
+                tv.textContainer.lineBreakMode    = .byWordWrapping
+                tv.showsHorizontalScrollIndicator = false
+                tv.setContentOffset(CGPoint(x: 0, y: tv.contentOffset.y), animated: false)
+            } else {
+                tv.textContainer.widthTracksTextView = false
+                tv.textContainer.size = CGSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude)
+                tv.textContainer.lineBreakMode    = .byClipping
+                tv.showsHorizontalScrollIndicator = true
             }
-            tv.layoutManager.ensureLayout(for: tv.textContainer)
+            // Container geometry change already invalidates layout; no full
+            // ensureLayout (that forced end-to-end layout on large files).
+            container.gutter.setNeedsDisplay()
+        }
+        viewModel.triggerSetWordWrap = applyWordWrap
+
+        viewModel.triggerSetLineNumbers = { [weak container] visible in
+            container?.setLineNumbersVisible(visible)
+        }
+
+        // Shared dispatch for accessory buttons and hardware shortcuts.
+        let lineAction: (_ up: Bool?) -> Void = { [weak coordinator] up in
+            guard let vm = coordinator?.viewModel else { return }
+            if let up { vm.moveLine(up: up) } else { vm.toggleComment() }
         }
 
         // Keyboard Input Accessory View
@@ -733,11 +983,27 @@ struct TextEditorRepresentable: UIViewRepresentable {
         accessory.onDismiss = { [weak container] in
             container?.textView.resignFirstResponder()
         }
+        accessory.onAction = { action in
+            switch action {
+            case .moveLineUp:    lineAction(true)
+            case .moveLineDown:  lineAction(false)
+            case .toggleComment: lineAction(nil)
+            }
+        }
         container.textView.inputAccessoryView = accessory
+
+        (container.textView as? StableTextView)?.onKeyAction = { action in
+            switch action {
+            case .moveLineUp:    lineAction(true)
+            case .moveLineDown:  lineAction(false)
+            case .toggleComment: lineAction(nil)
+            }
+        }
 
         // Seed initial content. The font is set here (not by the highlighter,
         // which no longer touches textStorage attributes).
-        container.textView.font = .monospacedSystemFont(ofSize: viewModel.fontSize, weight: .regular)
+        let font = UIFont.monospacedSystemFont(ofSize: viewModel.fontSize, weight: .regular)
+        container.textView.font = font
         container.textView.isEditable = !viewModel.isReadOnly
         viewModel.triggerSetEditable = { [weak container] editable in
             container?.textView.isEditable = editable
@@ -750,6 +1016,11 @@ struct TextEditorRepresentable: UIViewRepresentable {
         viewModel.triggerSetWritingTools = applyWritingTools
         container.textView.text = viewModel.text
         coordinator.applyHighlights()
+        coordinator.attachLineIndex()
+        container.gutter.updateMetrics(font: font)
+        container.gutter.recomputeWidth()
+        container.setLineNumbersVisible(viewModel.showLineNumbers)
+        if viewModel.wordWrap { applyWordWrap(true) }
         coordinator.registerKeyboardObservers()
 
         return container
@@ -770,6 +1041,8 @@ struct TextEditorRepresentable: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         weak var container: EditorContainerView?
         let viewModel: NoteEditorViewModel
+        /// Line starts for the gutter and Go to Line; updated incrementally.
+        let lineIndex = LineIndex()
         private var highlightTimer: Timer?
         private var wordCountTimer: Timer?
         private var selectionTimer: Timer?
@@ -781,6 +1054,8 @@ struct TextEditorRepresentable: UIViewRepresentable {
         private var lastHighlightedRange = NSRange(location: 0, length: 0)
         private var selectionGeneration = 0
         private var keyboardObservers: [NSObjectProtocol] = []
+        private var storageObserver: NSObjectProtocol?
+        private var lastGutterOffsetY: CGFloat = .nan
 
         /// Documents up to this many UTF-16 units are highlighted in full.
         /// Larger ones are highlighted only around the viewport (and
@@ -795,6 +1070,39 @@ struct TextEditorRepresentable: UIViewRepresentable {
             wordCountTimer?.invalidate()
             selectionTimer?.invalidate()
             keyboardObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
+        }
+
+        // MARK: Line index / gutter
+
+        /// Builds the index once, then keeps it in sync from every character
+        /// edit (typing, undo, programmatic replace, file load).
+        func attachLineIndex() {
+            guard let container else { return }
+            let storage = container.textView.textStorage
+            lineIndex.rebuild(storage.string as NSString)
+            container.gutter.lineIndex = lineIndex
+            if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
+            storageObserver = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification,
+                object: storage, queue: nil
+            ) { [weak self] note in
+                // Posted synchronously inside processEditing, so editedRange /
+                // changeInLength are still valid. Attribute-only passes
+                // (the highlighter) are ignored.
+                guard let self, let storage = note.object as? NSTextStorage,
+                      storage.editedMask.contains(.editedCharacters) else { return }
+                self.lineIndex.apply(editedRange: storage.editedRange,
+                                     delta: storage.changeInLength,
+                                     in: storage.mutableString)
+                self.lineCountDidChange()
+            }
+        }
+
+        private func lineCountDidChange() {
+            guard let container else { return }
+            if container.gutter.recomputeWidth() { container.applyGutterWidth() }
+            container.gutter.setNeedsDisplay()
         }
 
         // MARK: UITextViewDelegate
@@ -820,6 +1128,8 @@ struct TextEditorRepresentable: UIViewRepresentable {
             // Plain String assignment — NOT a @Published write.
             viewModel.editorDidChange(textView.text ?? "")
             scheduleWordCount()
+            // Live syntax colouring while typing (debounced).
+            scheduleHighlight()
             // Single choke point for every edit path — follow the caret
             // explicitly (StableTextView blocks implicit auto-scroll).
             (textView as? StableTextView)?.revealCaret()
@@ -842,6 +1152,9 @@ struct TextEditorRepresentable: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            // O(log lines) — cheap enough for every drag tick.
+            container?.gutter.currentLine = lineIndex.line(containing: textView.selectedRange.location)
+
             // Fires on EVERY tick of a selection-handle drag. Do no work here
             // beyond rescheduling: no substring extraction, no word counting,
             // no SwiftUI publish. The stats are computed once the selection
@@ -865,6 +1178,14 @@ struct TextEditorRepresentable: UIViewRepresentable {
             }
             return SmartListProcessor.process(textView: textView, shouldChangeTextIn: range, replacementText: text,
                                               autoIndent: viewModel.smartEditing)
+        }
+
+        // Gutter follows vertical scrolling.
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            let y = scrollView.contentOffset.y
+            guard y != lastGutterOffsetY else { return }
+            lastGutterOffsetY = y
+            container?.gutter.setNeedsDisplay()
         }
 
         // Large documents: re-highlight the new viewport once scrolling stops.
@@ -976,9 +1297,11 @@ struct TextEditorRepresentable: UIViewRepresentable {
             guard total > 0 else { lastHighlightedRange = NSRange(location: 0, length: 0); return }
 
             let text              = tv.text ?? ""
-            let regexes           = viewModel.syntaxRegexes
+            let rules             = viewModel.syntaxRules
             let searchMatches     = viewModel.searchMatches
             let currentMatchIndex = viewModel.currentMatchIndex
+            let matchColor        = EditorTheme.searchMatch
+            let activeColor       = EditorTheme.searchActive
             let rawWindow         = highlightWindow(for: tv, total: total)
 
             // Regex matching is read-only over an immutable String → background.
@@ -986,16 +1309,20 @@ struct TextEditorRepresentable: UIViewRepresentable {
                 let window = (text as NSString).lineRange(for: rawWindow)
 
                 var syntaxRanges: [(NSRange, UIColor)] = []
-                for (regex, color) in regexes {
+                for (regex, color, groups) in rules {
                     regex.enumerateMatches(in: text, options: [], range: window) { match, _, _ in
-                        if let r = match?.range { syntaxRanges.append((r, color)) }
+                        guard let match else { return }
+                        if let color { syntaxRanges.append((match.range, color)) }
+                        for (group, groupColor) in groups {
+                            let r = match.range(at: group)
+                            if r.location != NSNotFound, r.length > 0 { syntaxRanges.append((r, groupColor)) }
+                        }
                     }
                 }
                 var searchRanges: [(NSRange, UIColor)] = []
                 for (i, r) in searchMatches.enumerated()
                 where r.location >= window.location && NSMaxRange(r) <= NSMaxRange(window) {
-                    searchRanges.append((r, i == currentMatchIndex ? EditorTheme.searchActive
-                                                                   : EditorTheme.searchMatch))
+                    searchRanges.append((r, i == currentMatchIndex ? activeColor : matchColor))
                 }
 
                 DispatchQueue.main.async {
@@ -1003,6 +1330,12 @@ struct TextEditorRepresentable: UIViewRepresentable {
                           generation == self.highlightGeneration,
                           let tv = self.container?.textView,
                           tv.textStorage.length == total else { return }
+
+                    // Never restyle under an IME composition (CJK etc.).
+                    if tv.markedTextRange != nil {
+                        self.scheduleHighlight(delay: 0.3, research: false)
+                        return
+                    }
 
                     // UIKit's NSLayoutManager has no temporary-attribute API, so the
                     // highlight is written into textStorage as attribute-only edits

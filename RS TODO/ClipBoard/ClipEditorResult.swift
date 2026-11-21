@@ -82,13 +82,15 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
         contentStack.addArrangedSubview(padding(10))
 
         // Note text
-        textView.backgroundColor = CODDS.bgInput
-        textView.textColor = CODDS.textPrimary
+        textView.backgroundColor = ClipTheme.input
+        textView.textColor = ClipTheme.textPrimary
         textView.font = .systemFont(ofSize: 15)
-        textView.tintColor = CODDS.accent
+        textView.tintColor = ClipTheme.accent
+        textView.keyboardAppearance = .dark
+        textView.indicatorStyle = .white
         textView.layer.cornerRadius = 10
         textView.layer.borderWidth = 1
-        textView.layer.borderColor = CODDS.border.cgColor
+        textView.layer.borderColor = ClipTheme.border.cgColor
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         textView.autocapitalizationType = .none
         textView.text = editingEntry?.text ?? ""
@@ -99,7 +101,7 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
 
         placeholder.text = "Note text…"
         placeholder.font = .systemFont(ofSize: 15)
-        placeholder.textColor = CODDS.textMuted
+        placeholder.textColor = ClipTheme.textMuted
         placeholder.isHidden = !textView.text.isEmpty
         placeholder.translatesAutoresizingMaskIntoConstraints = false
         textView.addSubview(placeholder)
@@ -127,9 +129,9 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
         let pinLabel = UILabel()
         pinLabel.text = "Pin to top"
         pinLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        pinLabel.textColor = CODDS.textPrimary
+        pinLabel.textColor = ClipTheme.textPrimary
         pinSwitch.isOn = editingEntry?.pinned ?? false
-        pinSwitch.onTintColor = CODDS.accent
+        pinSwitch.onTintColor = ClipTheme.success
         let pinRow = UIStackView(arrangedSubviews: [pinLabel, UIView(), pinSwitch])
         pinRow.axis = .horizontal
         pinRow.alignment = .center
@@ -137,7 +139,7 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
 
         // Error
         errorLabel.font = .systemFont(ofSize: 13)
-        errorLabel.textColor = CODDS.danger
+        errorLabel.textColor = ClipTheme.danger
         errorLabel.numberOfLines = 0
         errorLabel.isHidden = true
         contentStack.addArrangedSubview(padding(8))
@@ -147,15 +149,19 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
         // Buttons
         saveButton = makePrimaryButton(title: editingEntry == nil ? "Save" : "Update",
                                        target: self, action: #selector(saveTapped))
-        let row = UIStackView(arrangedSubviews: [
-            makeCancelButton(target: self, action: #selector(cancelTapped)),
-            saveButton,
-        ])
+        let cancelButton = makeCancelButton(target: self, action: #selector(cancelTapped))
+        let row = UIStackView(arrangedSubviews: [cancelButton, saveButton])
         row.axis = .horizontal
         row.spacing = 10
         row.distribution = .fillEqually
         contentStack.addArrangedSubview(hPadded(row))
         contentStack.addArrangedSubview(padding(8))
+
+        // Dark, flat, no pink: theme the shared sheet, then the controls it built.
+        ClipTheme.styleSheet(self)
+        ClipTheme.styleInput(titleField)
+        ClipTheme.stylePrimary(saveButton, title: editingEntry == nil ? "Save" : "Update")
+        ClipTheme.styleSecondary(cancelButton)
     }
 
     private func buildChips() {
@@ -188,7 +194,7 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
         var cfg = UIButton.Configuration.plain()
         cfg.title = title
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-        cfg.baseForegroundColor = selected ? CODDS.accent : CODDS.textSecond
+        cfg.baseForegroundColor = selected ? ClipTheme.onAccent : ClipTheme.textSecond
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
             var a = attrs
             a.font = .systemFont(ofSize: 13, weight: .medium)
@@ -201,8 +207,8 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
         })
         b.layer.cornerRadius = 10
         b.layer.borderWidth = 1
-        b.backgroundColor = selected ? CODDS.accent.withAlphaComponent(0.18) : CODDS.bgInput
-        b.layer.borderColor = (selected ? CODDS.accent.withAlphaComponent(0.4) : CODDS.border).cgColor
+        b.backgroundColor = selected ? ClipTheme.accent : ClipTheme.input
+        b.layer.borderColor = (selected ? ClipTheme.accent : ClipTheme.border).cgColor
         b.translatesAutoresizingMaskIntoConstraints = false
         b.heightAnchor.constraint(equalToConstant: 32).isActive = true
         return b
@@ -247,7 +253,7 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
         setError(nil)
         isSaving = true
         view.endEditing(true)
-        saveButton.setTitle("Saving…", for: .normal)
+        ClipTheme.setTitle("Saving…", on: saveButton)
         saveButton.isEnabled = false
 
         Task { @MainActor [self] in
@@ -255,7 +261,7 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
             isSaving = false
             if let error {
                 setError(error)
-                saveButton.setTitle(editingEntry == nil ? "Save" : "Update", for: .normal)
+                ClipTheme.setTitle(editingEntry == nil ? "Save" : "Update", on: saveButton)
                 saveButton.isEnabled = true
             } else {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -284,6 +290,7 @@ final class ClipboardEditorSheetViewController: RSCodSheetViewController,
             self?.allowClose = true
             self?.animateOut()
         })
+        ClipTheme.styleAlert(alert)
         present(alert, animated: true)
     }
 
