@@ -75,6 +75,19 @@ enum PluginError: LocalizedError {
     }
 }
 
+/// Why the plugin `fetch` bridge refused a request (reported to the script as `{ error }`).
+enum PluginFetchError: LocalizedError {
+    case tooLarge
+    case blockedHost
+
+    var errorDescription: String? {
+        switch self {
+        case .tooLarge: return "Response too large"
+        case .blockedHost: return "Local network addresses are not allowed"
+        }
+    }
+}
+
 // MARK: - Host
 
 actor PluginHost {
@@ -93,8 +106,6 @@ actor PluginHost {
     private var manifests: [URL: (at: Date, value: PluginManifest)] = [:]
     private var scripts: [String: (at: Date, text: String)] = [:]
     private var tmdbCache: [String: (id: String, type: String)] = [:]
-
-    private static let scraperStateKey = "qrmzi.plugins.scrapers.v1"
 
     private static let polyfillSource: String? = {
         guard let url = Bundle.main.url(forResource: "plugin-polyfills", withExtension: "js") else { return nil }
@@ -124,7 +135,7 @@ actor PluginHost {
     // MARK: Provider state (per-provider on/off, kept on this device)
 
     static func scraperState() -> [String: Bool] {
-        UserDefaults.standard.dictionary(forKey: scraperStateKey) as? [String: Bool] ?? [:]
+        GrimStore.shared.load([String: Bool].self, .pluginProviders) ?? [:]
     }
 
     static func stateKey(_ repo: URL, _ id: String) -> String { repo.absoluteString + "|" + id }
@@ -132,7 +143,7 @@ actor PluginHost {
     static func setScraperEnabled(_ repo: URL, _ id: String, _ on: Bool) {
         var state = scraperState()
         state[stateKey(repo, id)] = on
-        UserDefaults.standard.set(state, forKey: scraperStateKey)
+        GrimStore.shared.save(state, .pluginProviders)
     }
 
     static func disabledOnIOS(_ s: PluginManifest.Scraper) -> Bool {
@@ -272,20 +283,69 @@ enum PluginStreamMapper {
 
 // MARK: - JavaScriptCore runner
 
-/// Runs one scraper in a fresh JSContext. Every JS touch happens on one serial queue; the only
-/// native services JS gets are fetch (URLSession), timers and console.
+/// Runs one scraper in a fresh JSContext on its OWN serial queue, so a script that never yields
+/// (endless loop, runaway regex) can only block itself: the timeout is armed off that queue and
+/// always returns "[]" on time. The only native services JS gets are fetch (URLSession, size-capped,
+/// public hosts only), timers and console.
 final class PluginJSRunner: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "grim.plugin.js", qos: .userInitiated)
+    /// Largest single response handed to a script, and the most one run may download in total.
+    static let maxResponseBytes = 8 * 1024 * 1024
+    static let maxRunBytes = 24 * 1024 * 1024
 
     private final class Run: @unchecked Sendable {
-        var context: JSContext?
-        var finished = false
-        var tasks: [URLSessionDataTask] = []
+        /// Every JS touch for this run happens here.
+        let queue = DispatchQueue(label: "grim.plugin.js.run", qos: .userInitiated)
+        let delegate = PluginFetchDelegate()
         let session: URLSession
-        init() {
+        /// Touched on `queue` only.
+        var context: JSContext?
+
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<String, Never>?
+        private var bytesUsed = 0
+
+        init(_ continuation: CheckedContinuation<String, Never>) {
+            self.continuation = continuation
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = 25
-            session = URLSession(configuration: c)
+            session = URLSession(configuration: c, delegate: delegate, delegateQueue: nil)
+            delegate.reserve = { [weak self] n in self?.reserve(n) ?? false }
+        }
+
+        var isFinished: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return continuation == nil
+        }
+
+        /// Safe from any thread; only the first call wins. Called by `__done`, a setup failure, or the watchdog.
+        func finish(_ json: String?) {
+            lock.lock()
+            let c = continuation
+            continuation = nil
+            if c != nil { session.invalidateAndCancel() }   // under the lock: no task can be created after this
+            lock.unlock()
+            guard let c else { return }
+            // Released on its own queue: after the script returns (if a stuck one ever does).
+            // Breaks the context <-> block <-> run cycle.
+            queue.async { self.context = nil }
+            c.resume(returning: json ?? "[]")
+        }
+
+        /// Creates and starts a request unless the run is over (an invalidated session must not get new tasks).
+        func start(_ request: URLRequest, done: @escaping PluginFetchDelegate.Done) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard continuation != nil else { return false }
+            let task = session.dataTask(with: request)
+            delegate.register(task, done: done)
+            task.resume()
+            return true
+        }
+
+        /// Run-wide download budget.
+        private func reserve(_ n: Int) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            bytesUsed += n
+            return bytesUsed <= PluginJSRunner.maxRunBytes
         }
     }
 
@@ -302,105 +362,221 @@ final class PluginJSRunner: @unchecked Sendable {
     func run(script: String, polyfills: String, tmdbID: String, mediaType: String,
              season: Int?, episode: Int?, timeout: TimeInterval) async -> String {
         await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-            queue.async { [queue] in
-                let state = Run()
-                guard let ctx = JSContext() else { cont.resume(returning: "[]"); return }
-                state.context = ctx
-
-                func finish(_ json: String?) {
-                    guard !state.finished else { return }
-                    state.finished = true
-                    state.tasks.forEach { $0.cancel() }
-                    state.session.invalidateAndCancel()
-                    state.context = nil   // breaks the context <-> block cycle
-                    cont.resume(returning: json ?? "[]")
-                }
-
-                ctx.exceptionHandler = { _, exception in
-                    #if DEBUG
-                    print("[plugin] JS exception: \(exception?.toString() ?? "?")")
-                    #endif
-                }
-
-                let log: @convention(block) (String, String) -> Void = { level, message in
-                    #if DEBUG
-                    print("[plugin.\(level)] \(message)")
-                    #endif
-                }
-                ctx.setObject(log, forKeyedSubscript: "__nativeLog" as NSString)
-
-                let timer: @convention(block) (JSValue, Double) -> Void = { callback, ms in
-                    queue.asyncAfter(deadline: .now() + max(ms, 0) / 1000) {
-                        if !state.finished { callback.call(withArguments: []) }
-                    }
-                }
-                ctx.setObject(timer, forKeyedSubscript: "__nativeTimer" as NSString)
-
-                let fetch: @convention(block) (String, String, JSValue) -> Void = { urlString, optionsJSON, callback in
-                    func reply(_ object: [String: Any]) {
-                        guard let data = try? JSONSerialization.data(withJSONObject: object),
-                              let text = String(data: data, encoding: .utf8) else { return }
-                        queue.async { if !state.finished { callback.call(withArguments: [text]) } }
-                    }
-                    guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
-                          scheme == "http" || scheme == "https" else {
-                        reply(["error": "Invalid URL"]); return
-                    }
-                    var request = URLRequest(url: url, timeoutInterval: 25)
-                    if let options = (try? JSONSerialization.jsonObject(with: Data(optionsJSON.utf8))) as? [String: Any] {
-                        let method = (options["method"] as? String) ?? "GET"
-                        request.httpMethod = method
-                        let skipped: Set<String> = ["accept-encoding", "connection", "host", "content-length"]
-                        if let headers = options["headers"] as? [String: Any] {
-                            for (k, v) in headers where !skipped.contains(k.lowercased()) {
-                                request.setValue("\(v)", forHTTPHeaderField: k)
-                            }
-                        }
-                        if let body = options["body"] as? String, method != "GET", method != "HEAD" {
-                            request.httpBody = body.data(using: .utf8)
-                        }
-                    }
-                    let task = state.session.dataTask(with: request) { data, response, error in
-                        if let error { reply(["error": error.localizedDescription]); return }
-                        guard let http = response as? HTTPURLResponse else { reply(["error": "No response"]); return }
-                        let body = data ?? Data()
-                        var headers: [String: String] = [:]
-                        for (k, v) in http.allHeaderFields { if let k = k as? String { headers[k.lowercased()] = "\(v)" } }
-                        let type = headers["content-type"] ?? ""
-                        var out: [String: Any] = [
-                            "status": http.statusCode,
-                            "statusText": HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
-                            "url": http.url?.absoluteString ?? urlString,
-                            "headers": headers,
-                            "text": String(decoding: body, as: UTF8.self),
-                        ]
-                        let texty = ["text", "json", "xml", "javascript", "mpegurl"].contains { type.contains($0) }
-                        if !texty { out["base64"] = body.base64EncodedString() }
-                        reply(out)
-                    }
-                    state.tasks.append(task)
-                    task.resume()
-                }
-                ctx.setObject(fetch, forKeyedSubscript: "__nativeFetch" as NSString)
-
-                let done: @convention(block) (String?, String?) -> Void = { json, _ in finish(json) }
-                ctx.setObject(done, forKeyedSubscript: "__done" as NSString)
-
-                ctx.evaluateScript(polyfills)
-                ctx.setObject(script, forKeyedSubscript: "__src" as NSString)
-                ctx.evaluateScript(Self.loader)
-
-                guard let runFn = ctx.objectForKeyedSubscript("__run"), !runFn.isUndefined,
-                      let doneFn = ctx.objectForKeyedSubscript("__done") else { finish(nil); return }
-                runFn.call(withArguments: [
-                    tmdbID, mediaType,
-                    season.map { $0 as Any } ?? NSNull(),
-                    episode.map { $0 as Any } ?? NSNull(),
-                    doneFn,
-                ])
-
-                queue.asyncAfter(deadline: .now() + timeout) { finish(nil) }
+            let state = Run(cont)
+            // Watchdog OFF the JS queue: fires even if the script never gives the queue back.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { state.finish(nil) }
+            state.queue.async {
+                Self.start(state, script: script, polyfills: polyfills, tmdbID: tmdbID,
+                           mediaType: mediaType, season: season, episode: episode)
             }
         }
+    }
+
+    /// Runs on `state.queue`.
+    private static func start(_ state: Run, script: String, polyfills: String, tmdbID: String,
+                              mediaType: String, season: Int?, episode: Int?) {
+        guard !state.isFinished, let ctx = JSContext() else { state.finish(nil); return }
+        state.context = ctx
+        let queue = state.queue
+
+        ctx.exceptionHandler = { _, exception in
+            #if DEBUG
+            print("[plugin] JS exception: \(exception?.toString() ?? "?")")
+            #endif
+        }
+
+        let log: @convention(block) (String, String) -> Void = { level, message in
+            #if DEBUG
+            print("[plugin.\(level)] \(message)")
+            #endif
+        }
+        ctx.setObject(log, forKeyedSubscript: "__nativeLog" as NSString)
+
+        let timer: @convention(block) (JSValue, Double) -> Void = { callback, ms in
+            queue.asyncAfter(deadline: .now() + max(ms, 0) / 1000) {
+                if !state.isFinished { callback.call(withArguments: []) }
+            }
+        }
+        ctx.setObject(timer, forKeyedSubscript: "__nativeTimer" as NSString)
+
+        let fetch: @convention(block) (String, String, JSValue) -> Void = { urlString, optionsJSON, callback in
+            func reply(_ object: [String: Any]) {
+                guard let data = try? JSONSerialization.data(withJSONObject: object),
+                      let text = String(data: data, encoding: .utf8) else { return }
+                queue.async { if !state.isFinished { callback.call(withArguments: [text]) } }
+            }
+            guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else {
+                reply(["error": "Invalid URL"]); return
+            }
+            if Self.isBlockedHost(host) { reply(["error": PluginFetchError.blockedHost.localizedDescription]); return }
+
+            var request = URLRequest(url: url, timeoutInterval: 25)
+            if let options = (try? JSONSerialization.jsonObject(with: Data(optionsJSON.utf8))) as? [String: Any] {
+                let method = (options["method"] as? String) ?? "GET"
+                request.httpMethod = method
+                let skipped: Set<String> = ["accept-encoding", "connection", "host", "content-length"]
+                if let headers = options["headers"] as? [String: Any] {
+                    for (k, v) in headers where !skipped.contains(k.lowercased()) {
+                        request.setValue("\(v)", forHTTPHeaderField: k)
+                    }
+                }
+                if let body = options["body"] as? String, method != "GET", method != "HEAD" {
+                    request.httpBody = body.data(using: .utf8)
+                }
+            }
+            let started = state.start(request) { result in
+                switch result {
+                case .failure(let error):
+                    reply(["error": error.localizedDescription])
+                case .success(let (body, http)):
+                    var headers: [String: String] = [:]
+                    for (k, v) in http.allHeaderFields { if let k = k as? String { headers[k.lowercased()] = "\(v)" } }
+                    let type = headers["content-type"] ?? ""
+                    var out: [String: Any] = [
+                        "status": http.statusCode,
+                        "statusText": HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                        "url": http.url?.absoluteString ?? urlString,
+                        "headers": headers,
+                        "text": String(decoding: body, as: UTF8.self),
+                    ]
+                    let texty = ["text", "json", "xml", "javascript", "mpegurl"].contains { type.contains($0) }
+                    if !texty { out["base64"] = body.base64EncodedString() }
+                    reply(out)
+                }
+            }
+            if !started { reply(["error": "Cancelled"]) }
+        }
+        ctx.setObject(fetch, forKeyedSubscript: "__nativeFetch" as NSString)
+
+        let done: @convention(block) (String?, String?) -> Void = { json, _ in state.finish(json) }
+        ctx.setObject(done, forKeyedSubscript: "__done" as NSString)
+
+        ctx.evaluateScript(polyfills)
+        ctx.setObject(script, forKeyedSubscript: "__src" as NSString)
+        ctx.evaluateScript(Self.loader)
+
+        guard !state.isFinished,
+              let runFn = ctx.objectForKeyedSubscript("__run"), !runFn.isUndefined,
+              let doneFn = ctx.objectForKeyedSubscript("__done") else { state.finish(nil); return }
+        runFn.call(withArguments: [
+            tmdbID, mediaType,
+            season.map { $0 as Any } ?? NSNull(),
+            episode.map { $0 as Any } ?? NSNull(),
+            doneFn,
+        ])
+    }
+
+    // MARK: Host filter
+
+    /// Loopback, private, link-local and CGNAT addresses, plus localhost / .local names. Scripts are
+    /// third-party code: they must not reach the user's router, NAS or other LAN devices.
+    /// (Names that resolve to a private address via DNS are not caught here.)
+    static func isBlockedHost(_ rawHost: String) -> Bool {
+        let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local")
+            || host.hasSuffix(".internal") || host.hasSuffix(".lan") || host.hasSuffix(".home.arpa") { return true }
+
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            return isPrivateV4(withUnsafeBytes(of: &v4) { Array($0) })   // network byte order: [a, b, c, d]
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            let b = withUnsafeBytes(of: &v6) { Array($0) }
+            if b.allSatisfy({ $0 == 0 }) { return true }                                   // ::
+            if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }             // ::1
+            if b[0] & 0xfe == 0xfc { return true }                                         // fc00::/7
+            if b[0] == 0xfe && b[1] & 0xc0 == 0x80 { return true }                         // fe80::/10
+            if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {       // ::ffff:a.b.c.d
+                return isPrivateV4(Array(b[12..<16]))
+            }
+        }
+        return false
+    }
+
+    private static func isPrivateV4(_ b: [UInt8]) -> Bool {
+        guard b.count == 4 else { return false }
+        switch (b[0], b[1]) {
+        case (0, _), (10, _), (127, _): return true
+        case (169, 254), (192, 168): return true
+        case (172, 16...31): return true
+        case (100, 64...127): return true   // carrier-grade NAT
+        default: return false
+        }
+    }
+}
+
+// MARK: - Fetch delegate (size cap + redirect filter)
+
+/// Collects each response with a hard size cap (checked against Content-Length first, then while
+/// streaming), and refuses redirects to local addresses. One per run.
+final class PluginFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    typealias Done = (Result<(Data, HTTPURLResponse), Error>) -> Void
+
+    private final class Pending {
+        var data = Data()
+        var failure: Error?
+        let done: Done
+        init(done: @escaping Done) { self.done = done }
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: Pending] = [:]
+    /// Run-wide byte budget; set by the owner. Called OUTSIDE this delegate's lock.
+    var reserve: (Int) -> Bool = { _ in true }
+
+    func register(_ task: URLSessionTask, done: @escaping Done) {
+        lock.lock(); defer { lock.unlock() }
+        pending[task.taskIdentifier] = Pending(done: done)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if response.expectedContentLength > Int64(PluginJSRunner.maxResponseBytes) {
+            lock.lock(); pending[dataTask.taskIdentifier]?.failure = PluginFetchError.tooLarge; lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let withinBudget = reserve(data.count)
+        var over = false
+        lock.lock()
+        if let p = pending[dataTask.taskIdentifier], p.failure == nil {
+            p.data.append(data)
+            if !withinBudget || p.data.count > PluginJSRunner.maxResponseBytes {
+                p.failure = PluginFetchError.tooLarge
+                p.data = Data()
+                over = true
+            }
+        }
+        lock.unlock()
+        if over { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let host = request.url?.host ?? ""
+        let scheme = request.url?.scheme?.lowercased() ?? ""
+        if host.isEmpty || PluginJSRunner.isBlockedHost(host) || (scheme != "http" && scheme != "https") {
+            lock.lock(); pending[task.taskIdentifier]?.failure = PluginFetchError.blockedHost; lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let p = pending.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let p else { return }
+        if let failure = p.failure { p.done(.failure(failure)); return }
+        if let error { p.done(.failure(error)); return }
+        guard let http = task.response as? HTTPURLResponse else { p.done(.failure(URLError(.badServerResponse))); return }
+        p.done(.success((p.data, http)))
     }
 }

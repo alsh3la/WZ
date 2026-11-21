@@ -304,8 +304,8 @@ enum StreamDriveSync {
 
     static func currentBundle() -> StreamBundle {
         let hub = StreamingHub.shared
-        let plugins = UserDefaults.standard.data(forKey: QrmziClient.pluginKey)
-            .flatMap { try? JSONDecoder().decode([PluginLink].self, from: $0) } ?? []
+        // Plugins live in GrimStore now (the old UserDefaults copy is no longer updated).
+        let plugins = GrimStore.shared.load([PluginLink].self, .plugins) ?? []
         return StreamBundle(
             // Cards synthesized from Trakt stay local: each device builds them from its own Trakt account.
             entries: hub.history.entries.filter { $0.addonID != TraktSyncManager.syntheticAddonID },

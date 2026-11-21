@@ -163,6 +163,43 @@ public final class PlaybackEngine {
     @ObservationIgnored private var lastSyncNudge = Date.distantPast
     @ObservationIgnored private var seekHoldUntil = Date.distantPast
     @ObservationIgnored private var endHandled = false
+    /// `.ended` with no known length, this episode. Treated as drops (reconnect) a couple of times, then given up
+    /// on without marking anything watched (a stream that never reports a length can't be judged "finished").
+    @ObservationIgnored private var unknownLengthEnds = 0
+    private static let maxUnknownLengthEnds = 2
+    /// Ticks since the track lists were last re-read (VLC's track arrays are bridged on every read: once a second is enough).
+    @ObservationIgnored private var trackRefreshTick = 0
+
+    // MARK: Keep-alive state (app switching / disconnects)
+
+    /// Until this time the stall watchdog uses `fastStallTimeout` (armed after resume, network change, return to app).
+    @ObservationIgnored private var fastWatchUntil = Date.distantPast
+    private static let fastStallTimeout: TimeInterval = 8
+    private static let fastWatchWindow: TimeInterval = 12
+    /// Last moment the picture actually moved forward. A long gap = the connection / signed link is probably stale.
+    @ObservationIgnored private var lastAdvanceAt = Date()
+    @ObservationIgnored private var lastTickSeconds: TimeInterval = -1
+    /// Idle longer than this before a drop: the old link is skipped and a fresh one fetched first (tokens expire).
+    private static let staleLinkAfter: TimeInterval = 5 * 60
+    /// User pressed play on a paused stream and VLC hasn't reported `.playing` yet (the watchdog covers this gap too).
+    @ObservationIgnored private var resumePending = false
+    /// Recent recovery starts: a server that keeps dying right after reconnecting is abandoned for the others.
+    @ObservationIgnored private var recoveryStamps: [Date] = []
+    private static let flapWindow: TimeInterval = 120
+    private static let flapLimit = 3
+    /// Current network interface (Wi-Fi / cellular / wired). A switch while staying online kills the old socket.
+    @ObservationIgnored private var interfaceType: NWInterface.InterfaceType?
+    /// Background time held while (re)starting a stream in the background: there is no audio during a reconnect,
+    /// and without this iOS suspends the app mid-attempt and the stream stays dead until you come back.
+    @ObservationIgnored private var keepAliveTask: BackgroundTaskBox?
+    /// The current attempt / stream is a downloaded file: no network involved, never "waiting for network".
+    @ObservationIgnored private var attemptingLocal = false
+
+    private enum RecoveryPlan {
+        case sameLinkFirst     // normal drop: same link, then a fresh link of the same server, then the others
+        case freshLinkFirst    // after a long idle: the old link has likely expired, skip it
+        case otherServers      // this server keeps dying: go straight to the others
+    }
     @ObservationIgnored private var cues: [SSubtitleCue] = []
     @ObservationIgnored private var subtitleFetchTask: Task<Void, Never>?
     @ObservationIgnored private var subtitleLoadTask: Task<Void, Never>?
@@ -188,6 +225,7 @@ public final class PlaybackEngine {
         startTicker()
         observeLifecycle()
         observeNetwork()
+        NowPlayingController.shared.attach(self)
     }
 
     /// Call once at app start (or before first playback).
@@ -241,8 +279,12 @@ public final class PlaybackEngine {
     private func appDidEnterBackground() {
         isBackgrounded = true
         resyncTask?.cancel()
-        guard episode != nil else { return }
+        guard episode != nil else {
+            progress.flush()   // marks made outside the player (episode lists) must reach disk too
+            return
+        }
         saveProgress(force: true)
+        progress.flush()
         // Push this position to the other devices now; ask iOS for a little time to finish the upload.
         let bg = BackgroundTaskBox()
         bg.id = UIApplication.shared.beginBackgroundTask(withName: "progress-sync") { MainActor.assumeIsolated { bg.end() } }
@@ -259,7 +301,10 @@ public final class PlaybackEngine {
 
     private func appDidBecomeActive() {
         isBackgrounded = false
+        releaseBackgroundTime()
         Self.activateAudioSession()
+        // "Playing" but nothing moved for a while: the app was suspended mid-stall. Check it quickly.
+        if state == .playing, Date().timeIntervalSince(lastAdvanceAt) > 20 { armFastWatch() }
         guard videoSuspended else { return }
         videoSuspended = false      // PlayerSurface re-attaches the drawable on its next update
         scheduleResync()
@@ -273,7 +318,7 @@ public final class PlaybackEngine {
         case .ended:
             Self.activateAudioSession()
             if resumeAfterInterruption, options.contains(.shouldResume) {
-                player.play()
+                resume()   // a long call may have let the connection die: resume() arms the quick check
                 scheduleResync()
             }
             resumeAfterInterruption = false
@@ -327,6 +372,11 @@ public final class PlaybackEngine {
         duration = 0
         lastSavedPosition = 0
         prefetchedFor = nil
+        unknownLengthEnds = 0
+        lastAdvanceAt = Date()
+        recoveryStamps = []
+        resumePending = false
+        holdBackgroundTimeIfNeeded()   // auto-advance in the background: keep running until the next one starts
         resetSubtitles()
         clearAudio()
         reconnectLabel = nil
@@ -354,7 +404,7 @@ public final class PlaybackEngine {
             guard let self else { return }
             do {
                 try await self.startFirstWorking([candidate], resume: resume)
-                if remember { self.rememberSource(candidate) }   // only a pick that actually played is remembered
+                if remember, !Self.isPinned(candidate) { self.rememberSource(candidate) }   // only a pick that actually played is remembered
             }
             catch is CancellationError {}
             catch {
@@ -547,7 +597,56 @@ public final class PlaybackEngine {
     }
 
     public func togglePlayPause() {
-        if player.isPlaying { player.pause() } else { player.play() }
+        if player.isPlaying { pause() } else { resume() }
+    }
+
+    public func pause() {
+        resumePending = false
+        if player.isPlaying { player.pause() }
+    }
+
+    /// Resumes a paused stream. After a long pause (or a stay in the background) the socket or the signed link
+    /// may be dead: the quick watchdog then reconnects within seconds instead of sitting on a frozen frame.
+    public func resume() {
+        guard episode != nil, !player.isPlaying else { return }
+        let idle = Date().timeIntervalSince(lastAdvanceAt)
+        resumePending = true
+        resetWatchdog()
+        player.play()
+        if idle > 20 || !online { armFastWatch() }
+    }
+
+    // MARK: Keep-alive helpers
+
+    private func armFastWatch() {
+        fastWatchUntil = Date().addingTimeInterval(Self.fastWatchWindow)
+        resetWatchdog()
+    }
+
+    /// States in which work is still going on that must not be frozen by iOS suspending the app.
+    private var needsBackgroundTime: Bool {
+        switch state {
+        case .resolving, .starting, .reconnecting, .waitingForNetwork: return true
+        case .playing: return !player.isPlaying
+        default: return false
+        }
+    }
+
+    private func holdBackgroundTimeIfNeeded() {
+        guard isBackgrounded, keepAliveTask == nil else { return }
+        let box = BackgroundTaskBox()
+        box.id = UIApplication.shared.beginBackgroundTask(withName: "stream-keepalive") { [weak self] in
+            MainActor.assumeIsolated {
+                box.end()
+                if self?.keepAliveTask === box { self?.keepAliveTask = nil }
+            }
+        }
+        keepAliveTask = box
+    }
+
+    private func releaseBackgroundTime() {
+        keepAliveTask?.end()
+        keepAliveTask = nil
     }
 
     public func seek(to seconds: TimeInterval) {
@@ -569,6 +668,7 @@ public final class PlaybackEngine {
         reconnectLabel = nil
         networkCaching = 1500
         saveProgress(force: true)
+        progress.flush()   // the player is closing: the last position must be on disk now
         cancelCollecting()
         player.stop()
         setRate(1)
@@ -579,7 +679,10 @@ public final class PlaybackEngine {
         resetSkipLookup()
         resetSubtitles()
         clearAudio()
+        resumePending = false
         state = .idle
+        releaseBackgroundTime()
+        NowPlayingController.shared.clear()
     }
 
     private func currentSeconds() -> TimeInterval {
@@ -595,11 +698,19 @@ public final class PlaybackEngine {
 
     private func run(_ episode: Episode, startAt: TimeInterval?) async {
         offerSubtitles(embedded: [], for: episode)   // subtitle search runs alongside the stream search
+        let local = DownloadManager.shared.localSource(scope: progressScope, episodeID: episode.id)
+        if let local { sources = [local] }           // listed first in Sources
         startCollecting(for: episode)
         do {
             let resume = startAt ?? progress.resumePosition(for: pkey(episode.id))
             pendingFraction = (startAt == nil && resume == 0) ? remoteResumeFraction?(episode) : nil
-            try await startProgressive(resume: resume, tried: [], grace: true)
+            // Downloaded: play the file (works offline). If it won't open, stream as usual.
+            if let local {
+                do { try await startFirstWorking([local], resume: resume); return }
+                catch is CancellationError { return }
+                catch { /* fall through to the add-ons */ }
+            }
+            try await startProgressive(resume: resume, tried: local.map { [$0.id] } ?? [], grace: true)
         } catch is CancellationError {
             // superseded by a newer play()
         } catch {
@@ -696,6 +807,7 @@ public final class PlaybackEngine {
                     state = .playing
                     applyAspect()
                     resetWatchdog()
+                    lastAdvanceAt = Date()
                     return
                 }
                 if !online { state = .waitingForNetwork; throw CancellationError() }   // offline: don't blame the server
@@ -724,9 +836,10 @@ public final class PlaybackEngine {
                 state = .playing
                 applyAspect()
                 resetWatchdog()
+                lastAdvanceAt = Date()
                 return
             }
-            if !online { state = .waitingForNetwork; throw CancellationError() }   // offline: don't blame the server
+            if !online, !attemptingLocal { state = .waitingForNetwork; throw CancellationError() }   // offline: don't blame the server
             await health.failure(candidate.healthKey)
         }
         if let episode { await client.invalidateStreams(for: episode) } // tokens may have expired
@@ -736,6 +849,8 @@ public final class PlaybackEngine {
     /// True once VLC is playing, time is advancing and a video picture exists (not just audio).
     private func attempt(_ candidate: StreamSource, resume: TimeInterval) async -> Bool {
         endHandled = false
+        resumePending = false
+        attemptingLocal = candidate.url.isFileURL
         clearAudio()
         player.stop()
 
@@ -761,6 +876,7 @@ public final class PlaybackEngine {
         var sought = resume <= 5 && pendingFraction == nil
         while Date() < deadline {
             if Task.isCancelled { return false }
+            if !online, !attemptingLocal { return false }   // the caller turns this into "waiting for network" (no server blamed)
             let vs = player.state
             if vs == .error { return false }
             if vs == .stopped || vs == .ended {
@@ -807,6 +923,7 @@ public final class PlaybackEngine {
         embeddedSubtitles = []
         selectedEmbeddedID = nil
         embeddedPrefApplied = false
+        trackRefreshTick = 0
     }
 
     /// "Track 1 - [English]" -> "English".
@@ -1074,41 +1191,104 @@ public final class PlaybackEngine {
         guard let ep = episode else { return }
         endHandled = true
         playTask?.cancel()
-        enterRecoveryStep(1)
+
+        // A stream the user picked from Plugins / Custom URL is repaired on its own link only: the add-on
+        // list is never used as a fallback for it (that list may be the very thing that is dead).
+        if Self.isPinned(current) {
+            holdBackgroundTimeIfNeeded()
+            enterRecoveryStep(1)
+            playTask = Task { [weak self] in
+                guard let self else { return }
+                await self.runPinnedRecovery(current, resume: resume)
+            }
+            return
+        }
+
+        let now = Date()
+        recoveryStamps = recoveryStamps.filter { now.timeIntervalSince($0) < Self.flapWindow } + [now]
+        let plan: RecoveryPlan
+        if recoveryStamps.count > Self.flapLimit {
+            plan = .otherServers
+            recoveryStamps = []   // the next server starts with a clean slate
+        } else if now.timeIntervalSince(lastAdvanceAt) > Self.staleLinkAfter {
+            plan = .freshLinkFirst
+        } else {
+            plan = .sameLinkFirst
+        }
+
+        holdBackgroundTimeIfNeeded()
+        enterRecoveryStep(plan == .otherServers ? Self.recoverySteps : (plan == .freshLinkFirst ? 2 : 1))
         playTask = Task { [weak self] in
             guard let self else { return }
-            await self.runRecovery(current, resume: resume, episode: ep)
+            await self.runRecovery(current, resume: resume, episode: ep, plan: plan)
         }
     }
 
-    /// 1) the same source again (most drops are transient), 2) a fresh stream list (signed URLs expire) and that
-    /// server's new link, 3) the other servers. Only sources actually tried here count as tried: if the user had
-    /// picked source #5 by hand, #1-4 are still candidates.
-    private func runRecovery(_ current: StreamSource, resume: TimeInterval, episode ep: Episode) async {
+    /// Plugin and Custom URL streams aren't in the add-on list and have no "fresh link" path.
+    static func isPinned(_ s: StreamSource) -> Bool { s.isPlugin || s.addonID == "custom" || s.addonID == "download" }
+
+    /// Same link, up to `recoverySteps` times, with a short back-off and a bigger cache each time.
+    /// If it stays dead the player stops with a clear message instead of jumping to another add-on.
+    private func runPinnedRecovery(_ current: StreamSource, resume: TimeInterval) async {
         defer { reconnectLabel = nil; networkCaching = 1500 }
-        var tried: Set<String> = [current.id]
-        do {
-            enterRecoveryStep(1)
+        for step in 1...Self.recoverySteps {
+            enterRecoveryStep(step)
+            if step > 1 { try? await Task.sleep(for: .seconds(Double(step))) }
+            if Task.isCancelled { return }
             if await attempt(current, resume: resume) {
-                try Task.checkCancellation()
+                if Task.isCancelled { return }
                 await recovered(on: current)
                 return
             }
-            try Task.checkCancellation()
-            if !online { state = .waitingForNetwork; return }
+            if Task.isCancelled { return }
+            if !online, !attemptingLocal { state = .waitingForNetwork; return }
+        }
+        await health.failure(current.healthKey)
+        state = .failed("\(current.server) stopped responding. Tap Retry, or pick another source in Options › Sources.")
+    }
 
-            enterRecoveryStep(2)
-            if let fresh = await refreshedCopy(of: current, episode: ep), tried.insert(fresh.id).inserted {
-                if await attempt(fresh, resume: resume) {
+    /// Retry after a failure: a plugin / custom stream retries ITS link; anything else re-resolves the episode.
+    public func retry() {
+        guard let episode else { return }
+        if let s = source, Self.isPinned(s) { reconnect(); return }
+        play(episode, startAt: position > 5 ? position : nil)
+    }
+
+    /// 1) the same link again (most drops are transient), 2) a fresh stream list (signed URLs expire) and that
+    /// server's new link, 3) the other servers. Only sources actually tried here count as tried: if the user had
+    /// picked source #5 by hand, #1-4 are still candidates.
+    /// `.freshLinkFirst` starts at 2 (after a long pause the old link is usually dead) and leaves the old link
+    /// as a last-resort candidate; `.otherServers` goes straight to 3.
+    private func runRecovery(_ current: StreamSource, resume: TimeInterval, episode ep: Episode, plan: RecoveryPlan) async {
+        defer { reconnectLabel = nil; networkCaching = 1500 }
+        var tried: Set<String> = plan == .freshLinkFirst ? [] : [current.id]
+        do {
+            if plan == .sameLinkFirst {
+                enterRecoveryStep(1)
+                if await attempt(current, resume: resume) {
                     try Task.checkCancellation()
-                    await recovered(on: fresh)
+                    await recovered(on: current)
                     return
                 }
                 try Task.checkCancellation()
                 if !online { state = .waitingForNetwork; return }
             }
-            try Task.checkCancellation()
-            await health.failure(current.healthKey)
+
+            if plan != .otherServers {
+                enterRecoveryStep(2)
+                if let fresh = await refreshedCopy(of: current, episode: ep), tried.insert(fresh.id).inserted {
+                    if await attempt(fresh, resume: resume) {
+                        try Task.checkCancellation()
+                        await recovered(on: fresh)
+                        return
+                    }
+                    try Task.checkCancellation()
+                    if !online { state = .waitingForNetwork; return }
+                }
+                try Task.checkCancellation()
+            }
+            // An expired link after a long pause isn't the server's fault.
+            if plan != .freshLinkFirst { await health.failure(current.healthKey) }
 
             enterRecoveryStep(Self.recoverySteps)
             try await startProgressive(resume: resume, tried: tried, grace: false)
@@ -1131,6 +1311,7 @@ public final class PlaybackEngine {
         state = .playing
         applyAspect()
         resetWatchdog()
+        lastAdvanceAt = Date()
     }
 
     /// Drops the cached stream lists for this episode, asks the add-ons again, and returns the NEW link of the
@@ -1159,9 +1340,27 @@ public final class PlaybackEngine {
     }
 
     /// `.ended` far from the end means the server closed the connection early: a drop, not a finished episode.
+    /// Unknown length is never "the end" (handled separately in `tick`).
     private func reachedEnd() -> Bool {
-        guard duration > 0 else { return true }   // unknown length: can't tell, keep the old behavior
+        guard duration > 0 else { return false }
         return position >= duration * 0.97 || duration - position < 10
+    }
+
+    /// `.ended` from VLC. Known length: finished or a drop, by position. Unknown length: retried as a drop
+    /// a couple of times, then left paused (nothing marked watched, no auto-advance).
+    private func handleEnded() {
+        guard !endHandled else { return }
+        if duration > 0 {
+            if reachedEnd() { didFinish() } else { recover() }
+            return
+        }
+        unknownLengthEnds += 1
+        if unknownLengthEnds > Self.maxUnknownLengthEnds || source == nil {
+            endHandled = true
+            state = .paused
+        } else {
+            recover()
+        }
     }
 
     // MARK: Stall watchdog
@@ -1174,7 +1373,8 @@ public final class PlaybackEngine {
     /// True when playing / buffering has shown no progress for `stallTimeout` seconds.
     private func watchdogTripped() -> Bool {
         let vs = player.state
-        guard state == .playing, vs == .playing || vs == .buffering || vs == .opening else {
+        let active = state == .playing || (state == .paused && resumePending)
+        guard active, vs == .playing || vs == .buffering || vs == .opening else {
             watchSince = Date()   // paused / not playing: not a stall
             return false
         }
@@ -1183,7 +1383,10 @@ public final class PlaybackEngine {
         let t = raw / 1000
         if abs(t - watchPosition) > 0.2 { watchPosition = t; watchSince = Date(); return false }
         if duration > 0, duration - t < 5 { return false }   // the very end: `.ended` is on its way
-        return Date().timeIntervalSince(watchSince) >= Self.stallTimeout
+        // Right after a resume / network change, or while offline (playing out the buffer), a frozen
+        // picture is almost certainly a dead connection: act sooner.
+        let limit = (!online || Date() < fastWatchUntil) ? Self.fastStallTimeout : Self.stallTimeout
+        return Date().timeIntervalSince(watchSince) >= limit
     }
 
     // MARK: Network
@@ -1191,37 +1394,53 @@ public final class PlaybackEngine {
     private func observeNetwork() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let ok = path.status == .satisfied
-            Task { @MainActor [weak self] in self?.networkChanged(online: ok) }
+            let type: NWInterface.InterfaceType? = ok
+                ? [NWInterface.InterfaceType.wifi, .cellular, .wiredEthernet].first { path.usesInterfaceType($0) }
+                : nil
+            Task { @MainActor [weak self] in self?.networkChanged(online: ok, interface: type) }
         }
         pathMonitor.start(queue: DispatchQueue(label: "player.network"))
     }
 
-    private func networkChanged(online ok: Bool) {
+    private func networkChanged(online ok: Bool, interface: NWInterface.InterfaceType?) {
+        // Wi-Fi <-> cellular without ever going offline: the stream's socket belonged to the old interface.
+        let switched = ok && online && interfaceType != nil && interface != nil && interface != interfaceType
+        if ok, let interface { interfaceType = interface }
+        if switched, state == .playing { armFastWatch() }
+
         guard ok != online else { return }
         online = ok
         offlineTask?.cancel()
         if !ok {
-            // Wi-Fi <-> cellular hand-offs blink offline for a moment: act only if it lasts.
+            // Hand-offs blink offline for a moment: act only if it lasts. Even then, a stream that is still
+            // playing from VLC's buffer keeps playing (soft offline); the watchdog (short limit while offline)
+            // switches to "waiting" the moment the buffer runs dry, and nothing is restarted if the network
+            // comes back first.
             offlineTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(1500))
                 guard !Task.isCancelled, let self, !self.online else { return }
+                if self.state == .playing, self.player.isPlaying { return }
                 self.enterWaitingForNetwork()
             }
         } else if state == .waitingForNetwork, let ep = episode {
             if let current = source { startRecovery(current, resume: position) }   // reconnect where we were
             else { play(ep, startAt: position > 5 ? position : nil) }
+        } else if state == .playing {
+            armFastWatch()   // back online while still playing: make sure the stream really picked up again
         }
     }
 
     private func enterWaitingForNetwork() {
-        guard episode != nil else { return }
+        guard episode != nil, !attemptingLocal else { return }   // a downloaded file doesn't need the network
         switch state {
         case .playing, .reconnecting, .starting, .resolving: break
         default: return   // paused / failed / idle: nothing running that needs protecting
         }
         playTask?.cancel()
-        if source != nil, player.isPlaying { player.pause() }   // don't play the buffer out under a "waiting" overlay
+        if source != nil, player.isPlaying { player.pause() }   // the buffer already ran dry (or nothing started yet)
+        resumePending = false
         state = .waitingForNetwork
+        holdBackgroundTimeIfNeeded()   // backgrounded: stay alive a little longer in case the network comes right back
     }
 
     private func didFinish() {
@@ -1246,6 +1465,7 @@ public final class PlaybackEngine {
     }
 
     private func tick() {
+        if keepAliveTask != nil, !needsBackgroundTime { releaseBackgroundTime() }   // stream is up (or given up): let iOS manage us again
         guard state == .playing || state == .paused else { return }
 
         if player.state == .buffering {
@@ -1259,16 +1479,22 @@ public final class PlaybackEngine {
 
         switch player.state {
         case .ended:
-            if reachedEnd() { didFinish() } else { recover() }   // a server closing early is a drop, not the end
+            handleEnded()   // a server closing early is a drop, not the end
             return
         case .error: recover(); return
-        case .playing: if state != .playing { state = .playing }
-        case .paused: if state != .paused { state = .paused }
+        case .playing:
+            resumePending = false
+            if state != .playing { state = .playing }
+        case .paused: if state != .paused, !resumePending { state = .paused }
+        case .stopped where resumePending:
+            recover(); return   // pressed play on a stream whose connection died while paused
         default: break   // buffering / opening: keep the current state (the watchdog below catches a dead one)
         }
         if watchdogTripped() { recover(); return }
 
         let now = currentSeconds()
+        if player.isPlaying, now.isFinite, abs(now - lastTickSeconds) > 0.2 { lastAdvanceAt = Date() }
+        lastTickSeconds = now
         if Date() >= seekHoldUntil, now.isFinite, abs(now - position) >= 0.5 { position = now }
         let length = mediaLength()
         if length > 0, abs(length - duration) >= 0.5 { duration = length }
@@ -1276,10 +1502,16 @@ public final class PlaybackEngine {
 
         if !isBackgrounded {   // nothing is drawn in the background; skip the UI-only work
             updateSubtitle(at: now)
-            refreshAudioTracks()
-            refreshEmbeddedSubtitles()
+            // Track lists: every tick until a new stream's tracks show up, then once a second.
+            trackRefreshTick += 1
+            if trackRefreshTick >= 4 || audioTracks.isEmpty {
+                trackRefreshTick = 0
+                refreshAudioTracks()
+                refreshEmbeddedSubtitles()
+            }
         }
         saveProgress(force: false)
+        NowPlayingController.shared.update(self)   // lock screen / Control Center (publishes changes only)
 
         // Warm the next episode's stream list so auto-advance starts instantly.
         if duration > 0, duration - position < 90, let next = nextEpisode, prefetchedFor != next.id {
@@ -1333,18 +1565,11 @@ final class TrackPreferenceStore: @unchecked Sendable {
     }
 
     private static let maxEntries = 300
-    private let defaults = UserDefaults.standard
-    private let key = "qrmzi.trackPrefs.v1"
     private let lock = NSLock()
     private var entries: [String: Entry]
 
     private init() {
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
-            entries = decoded
-        } else {
-            entries = [:]
-        }
+        entries = GrimStore.shared.load([String: Entry].self, .trackPreferences) ?? [:]
     }
 
     func audio(for id: String) -> String? { lock.lock(); defer { lock.unlock() }; return entries[id]?.audio }
@@ -1374,7 +1599,7 @@ final class TrackPreferenceStore: @unchecked Sendable {
             let oldest = entries.sorted { $0.value.updated < $1.value.updated }.prefix(entries.count - Self.maxEntries)
             for (k, _) in oldest { entries[k] = nil }
         }
-        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
+        GrimStore.shared.save(entries, .trackPreferences)
     }
 }
 

@@ -7,6 +7,15 @@
 
 import SwiftUI
 
+/// An add-on configuration page to show in-app (AddonConfigureSheet).
+struct AddonConfigureTarget: Identifiable, Hashable {
+    var id: URL { page }
+    let page: URL
+    let title: String
+    /// Installed add-on the configured link replaces (nil: a new install).
+    let replacing: URL?
+}
+
 @MainActor
 @Observable
 final class AddonsModel {
@@ -19,7 +28,11 @@ final class AddonsModel {
     private(set) var didChange = false
     private(set) var needsCatalogReload = false
     private(set) var updates: [URL: AddonUpdate] = [:]
+    /// Set when an install failed because the add-on must be configured first.
     private(set) var configureURL: URL?
+    private(set) var configureName: String?
+    /// The configuration page being shown in-app.
+    var configureTarget: AddonConfigureTarget?
     private(set) var plugins: [AddonInfo] = []
     private(set) var pluginScrapers: [URL: [PluginScraperInfo]] = [:]
     private(set) var isInstallingPlugin = false
@@ -78,6 +91,10 @@ final class AddonsModel {
             needsCatalogReload = true
             note = !r.ok ? "Couldn't reach" : (r.update.map { "Updated \($0.text)" } ?? "Up to date")
         }
+        flash(note, for: url)
+    }
+
+    private func flash(_ note: String, for url: URL) {
         notes[url] = note
         Task {
             try? await Task.sleep(for: .seconds(4))
@@ -89,6 +106,7 @@ final class AddonsModel {
         isInstalling = true
         errorMessage = nil
         configureURL = nil
+        configureName = nil
         defer { isInstalling = false }
         do {
             try await client.addAddon(from: text)
@@ -96,13 +114,58 @@ final class AddonsModel {
             await load()
             return true
         } catch {
-            errorMessage = error.localizedDescription
-            if case AddonError.needsConfiguration = error, let manifest = try? QrmziClient.normalize(text) {
-                configureURL = manifest.deletingLastPathComponent().appendingPathComponent("configure")
+            if case AddonError.needsConfiguration(let name) = error, let manifest = try? QrmziClient.normalize(text) {
+                configureURL = AddonManifest.configurePage(for: manifest)
+                configureName = name
+                errorMessage = "\(name) needs to be set up first. Configure it here, and Grim installs the configured link."
+                // Open the page in-app right away.
+                configureTarget = AddonConfigureTarget(page: configureURL!, title: name, replacing: nil)
+            } else {
+                errorMessage = error.localizedDescription
             }
             return false
         }
     }
+
+    // MARK: Configuration
+
+    /// Re-opens the configuration page from the last failed install.
+    func presentPendingConfigure() {
+        guard let configureURL else { return }
+        configureTarget = AddonConfigureTarget(page: configureURL, title: configureName ?? "Add-on", replacing: nil)
+    }
+
+    /// Configuration page of an installed add-on. The configured link replaces it (same place, same on/off).
+    func configure(_ item: AddonInfo) {
+        configureTarget = AddonConfigureTarget(page: AddonManifest.configurePage(for: item.manifestURL),
+                                               title: item.name, replacing: item.manifestURL)
+    }
+
+    /// Installs the link caught on a configuration page. Returns true on success.
+    @discardableResult
+    func installConfigured(_ link: URL, replacing old: URL?) async -> Bool {
+        guard let old else {
+            let ok = await install(link.absoluteString)
+            if ok { configureURL = nil; configureName = nil }
+            return ok
+        }
+        refreshing.insert(old)
+        defer { refreshing.remove(old) }
+        do {
+            try await client.replaceAddon(old, with: link.absoluteString)
+            didChange = true
+            needsCatalogReload = true
+            await load()
+            let new = (try? QrmziClient.normalize(link.absoluteString)) ?? link
+            flash("Configured", for: new)
+            return true
+        } catch {
+            flash("Couldn't apply: \(error.localizedDescription)", for: old)
+            return false
+        }
+    }
+
+    // MARK: Plugins
 
     func installPlugin(_ text: String) async -> Bool {
         isInstallingPlugin = true
@@ -135,6 +198,8 @@ final class AddonsModel {
         NotificationCenter.default.post(name: .streamSyncDirty, object: nil)
         await load()
     }
+
+    // MARK: Add-ons
 
     func remove(_ addon: AddonInfo) async {
         await client.removeAddon(manifestURL: addon.manifestURL)

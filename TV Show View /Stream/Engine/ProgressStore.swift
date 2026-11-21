@@ -1,6 +1,8 @@
 import Foundation
 
-/// Resume positions and watched flags, persisted in UserDefaults. Thread-safe.
+/// Resume positions and watched flags, persisted in GrimStore (`StoreKey.progress`). Thread-safe.
+/// Writes are batched: a change marks the store dirty and one encode + write runs ~1.5 s later on a
+/// background queue (never on the caller's thread). Call `flush()` when the app backgrounds or the player closes.
 public final class ProgressStore: @unchecked Sendable {
     public struct Entry: Codable, Sendable {
         public var position: TimeInterval
@@ -12,20 +14,20 @@ public final class ProgressStore: @unchecked Sendable {
         public var reset: Bool? = nil
     }
 
-    private let defaults: UserDefaults
-    private let key: String
+    private let store: GrimStore
+    private let storeKey: StoreKey
     private let lock = NSLock()
     private var entries: [String: Entry]
 
-    public init(defaults: UserDefaults = .standard, key: String = "qrmzi.progress.v1") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
-            entries = decoded
-        } else {
-            entries = [:]
-        }
+    private let writeQueue = DispatchQueue(label: "grim.progress.write", qos: .utility)
+    private var dirty = false            // guarded by `lock`
+    private var writeScheduled = false   // guarded by `lock`
+    private static let writeDelay: TimeInterval = 1.5
+
+    public init(store: GrimStore = .shared, key: StoreKey = .progress) {
+        self.store = store
+        self.storeKey = key
+        entries = store.load([String: Entry].self, key) ?? [:]
     }
 
     /// Progress is kept per add-on: the same episode id from two add-ons is two separate records.
@@ -47,11 +49,15 @@ public final class ProgressStore: @unchecked Sendable {
     public func isWatched(_ episodeID: String) -> Bool { entry(for: episodeID)?.watched ?? false }
 
     /// Marks the episode watched at 92% or more.
+    /// An "unwatched" tombstone survives partial playback: it is only replaced by a real new watch, so a
+    /// removal that hasn't reached Trakt yet can't be undone by just opening the episode again.
     public func save(id: String, position: TimeInterval, duration: TimeInterval) {
         guard position.isFinite, duration.isFinite, duration > 0 else { return }
         lock.lock()
-        entries[id] = Entry(position: position, duration: duration,
-                            watched: position / duration >= 0.92 || (entries[id]?.watched ?? false), updated: Date())
+        let old = entries[id]
+        let watched = position / duration >= 0.92 || (old?.watched ?? false)
+        entries[id] = Entry(position: position, duration: duration, watched: watched, updated: Date(),
+                            reset: watched ? nil : old?.reset)
         persistLocked()
         lock.unlock()
     }
@@ -135,6 +141,12 @@ public final class ProgressStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Writes any pending change now (blocks briefly). Call on app background and when the player closes.
+    public func flush() {
+        writeQueue.sync { self.write() }
+        store.flush()
+    }
+
     /// Only unfinished entries (resume positions) are capped. A watched mark is a few bytes and is never
     /// trimmed by that cap; the high total cap only guards against runaway growth.
     private static let maxResumeEntries = 500
@@ -161,8 +173,23 @@ public final class ProgressStore: @unchecked Sendable {
         }
     }
 
+    /// Called with `lock` held: marks dirty and schedules one deferred write.
     private func persistLocked() {
+        dirty = true
+        guard !writeScheduled else { return }
+        writeScheduled = true
+        writeQueue.asyncAfter(deadline: .now() + Self.writeDelay) { [weak self] in self?.write() }
+    }
+
+    /// Runs on `writeQueue` only. Trims, snapshots under the lock, encodes and writes outside it.
+    private func write() {
+        lock.lock()
+        writeScheduled = false
+        guard dirty else { lock.unlock(); return }
+        dirty = false
         trimLocked()
-        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
+        let snapshot = entries
+        lock.unlock()
+        if let data = try? JSONEncoder().encode(snapshot) { store.write(data, for: storeKey) }
     }
 }

@@ -607,7 +607,8 @@ struct StreamPlayerView: View {
                     .tracking(1.5)
                     .foregroundColor(theme.soft)
                 Spacer(minLength: 0)
-                Button { dismissUpNext(engine.episode!) } label: {
+                // The episode can be cleared (player closing) between render and tap: never force-unwrap it.
+                Button { if let ep = engine.episode { dismissUpNext(ep) } } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.white.opacity(0.7))
@@ -765,12 +766,71 @@ struct StreamPlayerView: View {
             Spacer()
             // Aspect ratio cycles Fit / Fill / 16:9 / 4:3; the other icon opens PlayerOptionsPanel (Episodes is a tab inside it).
             HStack(spacing: 4) {
+                downloadButton
                 roundButton("aspectratio") { cycleAspect() }
                 roundButton("slider.horizontal.3") { optionsTab = .sources; showOptions = true }
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
+    }
+
+    // MARK: Download
+
+    /// Shown for direct-file streams (and for an episode that's already downloaded). Tap: start / pause / resume.
+    @ViewBuilder private var downloadButton: some View {
+        let manager = DownloadManager.shared
+        if let ep = engine.episode {
+            let record = manager.record(scope: engine.progressScope, episodeID: ep.id)
+            let source = engine.source.flatMap { DownloadManager.canDownload($0) ? $0 : nil }
+            if record != nil || source != nil {
+                roundButton(downloadSymbol(record)) { tapDownload(ep, record: record, source: source) }
+                    .accessibilityLabel(record?.state == .done ? "Downloaded" : "Download")
+            }
+        }
+    }
+
+    private func downloadSymbol(_ r: DownloadRecord?) -> String {
+        switch r?.state {
+        case .done: return "checkmark.circle.fill"
+        case .downloading: return "arrow.down.circle.dotted"
+        case .paused: return "arrow.down.to.line.circle"
+        case .failed: return "exclamationmark.circle"
+        case nil: return "arrow.down.circle"
+        }
+    }
+
+    private func tapDownload(_ ep: Episode, record: DownloadRecord?, source: StreamSource?) {
+        let manager = DownloadManager.shared
+        let message: String
+        switch record?.state {
+        case .done:
+            message = "Downloaded"
+        case .downloading:
+            if let record { manager.pause(record.id) }
+            message = "Download paused"
+        case .paused, .failed:
+            if let record, let source, source.url != record.sourceURL {
+                manager.start(ep, source: source, scope: engine.progressScope, showName: hub.playingTitle,
+                              poster: nil, thumbnail: ep.thumbnail ?? hub.playingBackdrop)
+            } else if let record {
+                manager.resume(record.id)
+            }
+            message = "Downloading"
+        case nil:
+            guard let source else { return }
+            manager.start(ep, source: source, scope: engine.progressScope, showName: hub.playingTitle,
+                          poster: nil, thumbnail: ep.thumbnail ?? hub.playingBackdrop)
+            message = "Downloading · Library › Downloads"
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        aspectFlash = message
+        aspectTask?.cancel()
+        aspectTask = Task {
+            try? await Task.sleep(for: .milliseconds(1600))
+            if !Task.isCancelled { aspectFlash = nil }
+        }
+        interact()
     }
 
     private var transport: some View {
@@ -825,7 +885,7 @@ struct StreamPlayerView: View {
                     .padding(.horizontal, 40)
                 HStack(spacing: 12) {
                     pill("Retry", primary: true) {
-                        if let ep = engine.episode { engine.play(ep, startAt: engine.position > 5 ? engine.position : nil) }   // not up to 5s stale
+                        engine.retry()   // plugin / custom stream: same link; otherwise re-resolves the episode
                     }
                     pill("Close", primary: false) { hub.closePlayer() }
                 }

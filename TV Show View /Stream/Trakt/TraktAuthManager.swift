@@ -161,14 +161,38 @@ actor TraktSession: TraktTokenProviding {
     private var tokens: TraktTokens?
     private var refreshTask: Task<TraktTokens, Error>?
     private var invalidationHandler: (@Sendable () async -> Void)?
+    /// Bumped whenever the token set is replaced or cleared. A refresh that started before the bump
+    /// must not write its result back (e.g. the user disconnected while it was in flight).
+    private var generation = 0
+    /// The Keychain read failed at launch (e.g. locked before first unlock): retried on next use
+    /// instead of treating the account as signed out for the whole run.
+    private var loadFailed = false
 
     init(store: TraktTokenStoring, service: TraktAuthService) {
         self.store = store
         self.service = service
-        self.tokens = try? store.load()
+        do {
+            self.tokens = try store.load()
+        } catch {
+            self.tokens = nil
+            self.loadFailed = true
+        }
     }
 
-    var isAuthenticated: Bool { tokens != nil }
+    private func reloadIfNeeded() {
+        guard tokens == nil, loadFailed else { return }
+        do {
+            tokens = try store.load()
+            loadFailed = false
+        } catch {
+            // still unreadable; try again next time
+        }
+    }
+
+    var isAuthenticated: Bool {
+        reloadIfNeeded()
+        return tokens != nil
+    }
 
     func currentAccessToken() -> String? { tokens?.accessToken }
 
@@ -177,19 +201,26 @@ actor TraktSession: TraktTokenProviding {
     }
 
     func setTokens(_ newTokens: TraktTokens) throws {
+        generation += 1
+        refreshTask?.cancel()
+        refreshTask = nil
         tokens = newTokens
+        loadFailed = false
         try store.save(newTokens)
     }
 
     /// Clears memory first so the session is dead even if the Keychain delete fails.
     func clear() throws {
+        generation += 1
         refreshTask?.cancel()
         refreshTask = nil
         tokens = nil
+        loadFailed = false
         try store.clear()
     }
 
     func validAccessToken() async throws -> String {
+        reloadIfNeeded()
         guard let current = tokens else { throw TraktError.notAuthenticated }
         guard current.needsRefresh() else { return current.accessToken }
         return try await refresh().accessToken
@@ -209,16 +240,22 @@ actor TraktSession: TraktTokenProviding {
 
         let service = self.service
         let refreshToken = current.refreshToken
+        let startedGeneration = generation
         let task = Task { try await service.refresh(refreshToken: refreshToken) }
         refreshTask = task
-        defer { refreshTask = nil }
+        defer { if generation == startedGeneration { refreshTask = nil } }
 
         do {
             let renewed = try await task.value
+            // Disconnected or re-signed-in while this was in flight: drop the result.
+            guard generation == startedGeneration else { throw TraktError.notAuthenticated }
             tokens = renewed
             try store.save(renewed)
             return renewed
         } catch TraktError.sessionExpired {
+            guard generation == startedGeneration else { throw TraktError.notAuthenticated }
+            refreshTask = nil
+            generation += 1
             tokens = nil
             try? store.clear()
             await invalidationHandler?()
@@ -386,6 +423,9 @@ final class TraktAuthManager {
         }
     }
 
+    /// Consecutive 5xx answers tolerated while polling before the sign-in is reported as failed.
+    private static let maxPollServerErrors = 5
+
     private func runDeviceAuthorization() async {
         defer { deviceCode = nil }
         do {
@@ -393,6 +433,7 @@ final class TraktAuthManager {
             deviceCode = code
             var interval = max(code.interval, 1)
             let deadline = Date().addingTimeInterval(TimeInterval(code.expiresIn))
+            var serverErrors = 0
 
             while Date() < deadline {
                 try await Task.sleep(for: .seconds(interval))
@@ -403,7 +444,16 @@ final class TraktAuthManager {
                     result = try await service.pollDeviceToken(deviceCode: code.deviceCode)
                 } catch is URLError {
                     continue   // transient network error (or app was suspended): try again next tick
+                } catch TraktError.http(let status) where status >= 500 {
+                    // Trakt / Cloudflare hiccup (502, 520...): keep the code alive and try again.
+                    serverErrors += 1
+                    if serverErrors >= Self.maxPollServerErrors { throw TraktError.http(status: status) }
+                    continue
+                } catch TraktError.rateLimited {
+                    interval += 1
+                    continue
                 }
+                serverErrors = 0
 
                 switch result {
                 case .pending:

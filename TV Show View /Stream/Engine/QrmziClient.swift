@@ -65,8 +65,8 @@ public actor QrmziClient {
         let manifest: AddonManifest?
     }
 
-    private let defaults: UserDefaults
-    private let storageKey: String
+    /// Add-ons and plugins live in GrimStore (`StoreKey.addons` / `.plugins`).
+    private let store: GrimStore
     private var saved: [Saved]
     private var clients: [URL: AddonClient] = [:]
     private var byManifestID: [String: AddonClient] = [:]
@@ -77,21 +77,13 @@ public actor QrmziClient {
     private var updates: [URL: AddonUpdate] = [:]
     /// Plugins: stream-only providers kept apart from add-ons (not in Discover, search, auto-play or failover).
     private var pluginSaved: [Saved] = []
+    /// The pre-GrimStore UserDefaults key of the plugin list (still read once by the migration).
     static let pluginKey = "qrmzi.plugins.v1"
 
-    public init(defaults: UserDefaults = .standard, key: String = "qrmzi.addons.v1") {
-        self.defaults = defaults
-        self.storageKey = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([Saved].self, from: data) {
-            saved = decoded
-        } else {
-            saved = []
-        }
-        if let data = defaults.data(forKey: Self.pluginKey),
-           let decoded = try? JSONDecoder().decode([Saved].self, from: data) {
-            pluginSaved = decoded
-        }
+    public init(store: GrimStore = .shared) {
+        self.store = store
+        saved = store.load([Saved].self, .addons) ?? []
+        pluginSaved = store.load([Saved].self, .plugins) ?? []
     }
 
     // MARK: Add-ons
@@ -107,6 +99,7 @@ public actor QrmziClient {
                 resources: m?.resources.map(\.name) ?? [], types: m?.types ?? []
             )
             info.status = m == nil ? .unreachable : await client(for: l.url).status()
+            info.configurable = m?.behaviorHints?.configurable == true || m?.behaviorHints?.configurationRequired == true
             out.append(info)
         }
         return out
@@ -190,6 +183,31 @@ public actor QrmziClient {
         guard !saved.contains(where: { $0.url == url }) else { return }
         clients[url] = candidate
         saved.append(Saved(url: url, enabled: true))
+        persist()
+    }
+
+    /// Swaps an installed add-on for its re-configured link, in the same position and on/off state.
+    /// The new link is checked like a fresh install first; on any error nothing changes.
+    public func replaceAddon(_ old: URL, with text: String) async throws {
+        let url = try Self.normalize(text)
+        guard saved.contains(where: { $0.url == old }) else { return try await addAddon(from: text) }
+        if url == old {   // same link: just reload it
+            _ = try await client(for: old).manifest(refresh: true)
+            return
+        }
+        if saved.contains(where: { $0.url == url }) { throw AddonError.alreadyInstalled }
+        let candidate = AddonClient(manifestURL: url)
+        let manifest = try await candidate.manifest(refresh: true)
+        guard !manifest.resources.isEmpty else { throw AddonError.invalidManifest("It provides no resources.") }
+        if manifest.behaviorHints?.configurationRequired == true { throw AddonError.needsConfiguration(manifest.name) }
+        // Re-find it: the list may have changed while the manifest was loading (actor reentrancy).
+        guard let j = saved.firstIndex(where: { $0.url == old }) else { return }
+        saved[j] = Saved(url: url, enabled: saved[j].enabled)
+        clients[old] = nil
+        byManifestID[old.absoluteString] = nil
+        updates[old] = nil
+        AddonDiskCache.remove(old)
+        clients[url] = candidate
         persist()
     }
 
@@ -387,7 +405,7 @@ public actor QrmziClient {
     }
 
     private func persistPlugins() {
-        if let data = try? JSONEncoder().encode(pluginSaved) { defaults.set(data, forKey: Self.pluginKey) }
+        store.save(pluginSaved, .plugins)
     }
 
     // MARK: Catalogs
@@ -723,7 +741,7 @@ public actor QrmziClient {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: storageKey) }
+        store.save(saved, .addons)
     }
 
     // MARK: Search ranking

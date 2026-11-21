@@ -20,7 +20,7 @@
 //
 //  Keyed by CatalogItem.id like BackdropOverrideStore. Records keep a "removed" flag and a timestamp (newest wins
 //  when merging devices). snapshot() / merge() are ready for StreamContinueBundle; until it carries them, links
-//  stay on this device.
+//  stay on this device. Stored in GrimStore (`StoreKey.linkedSources`).
 //
 
 import SwiftUI
@@ -53,14 +53,11 @@ struct LinkedSourceEntry: Codable, Identifiable, Hashable {
 final class LinkedSourceStore {
     private(set) var records: [String: LinkedSourceEntry] = [:]
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
+    @ObservationIgnored private let store: GrimStore
 
-    init(defaults: UserDefaults = .standard, key: String = "qrmzi.linkedSources.v1") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([LinkedSourceEntry].self, from: data) {
+    init(store: GrimStore = .shared) {
+        self.store = store
+        if let decoded = store.load([LinkedSourceEntry].self, .linkedSources) {
             records = Self.byID(Self.pruned(decoded))
         }
     }
@@ -112,7 +109,7 @@ final class LinkedSourceStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(Array(records.values)) { defaults.set(data, forKey: key) }
+        store.save(Array(records.values), .linkedSources)
     }
 }
 

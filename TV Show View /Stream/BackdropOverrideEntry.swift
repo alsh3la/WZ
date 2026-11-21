@@ -7,6 +7,7 @@
 //
 //  Records keep a "removed" flag and a timestamp (same shape as PosterOverrideStore). A reset syncs as a
 //  "removed" record and the newest record wins when merging devices (StreamContinueBundle.backdrops).
+//  Stored in GrimStore (`StoreKey.backdrops`).
 //
 
 import SwiftUI
@@ -27,14 +28,11 @@ struct BackdropOverrideEntry: Codable, Identifiable, Hashable {
 final class BackdropOverrideStore {
     private(set) var records: [String: BackdropOverrideEntry] = [:]
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
+    @ObservationIgnored private let store: GrimStore
 
-    init(defaults: UserDefaults = .standard, key: String = "qrmzi.backdropOverrides.v1") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([BackdropOverrideEntry].self, from: data) {
+    init(store: GrimStore = .shared) {
+        self.store = store
+        if let decoded = store.load([BackdropOverrideEntry].self, .backdrops) {
             records = Self.byID(Self.pruned(decoded))
         }
     }
@@ -80,7 +78,7 @@ final class BackdropOverrideStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(Array(records.values)) { defaults.set(data, forKey: key) }
+        store.save(Array(records.values), .backdrops)
     }
 }
 

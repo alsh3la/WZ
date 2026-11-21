@@ -97,7 +97,25 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
     /// True when it came from a plugin (Add-ons > Plugins). Kept out of the normal source list.
     public var isPlugin = false
 
-    public var healthKey: String { "\(addonID)|\(server)" }
+    /// Identifies the *server* for health penalties and "remember this server": add-on + the host's site
+    /// ("s12.cdn.net" and "s7.cdn.net" are one server). The display label isn't used because add-ons put
+    /// release names ("Show.S01E02.1080p…", unique per stream) or just "1080p" (shared by unrelated hosts) there.
+    /// Relayed streams all come from the add-on's own Worker host, so for them the label is what tells servers apart.
+    public var healthKey: String {
+        if kind == .relayed { return "\(addonID)|\(server)" }
+        guard let host = url.host, !host.isEmpty else { return "\(addonID)|\(server)" }
+        return "\(addonID)|\(Self.siteKey(host))"
+    }
+
+    /// "s12.edge.cdn.net" -> "cdn.net", "a.b.co.uk" -> "b.co.uk". IP addresses and short hosts are kept whole.
+    static func siteKey(_ host: String) -> String {
+        let h = host.lowercased()
+        let labels = h.split(separator: ".")
+        if labels.count <= 2 || labels.allSatisfy({ $0.allSatisfy(\.isNumber) }) { return h }
+        let last = labels[labels.count - 1], second = labels[labels.count - 2]
+        let keep = (last.count == 2 && second.count <= 3) ? 3 : 2   // co.uk, com.br, ...
+        return labels.suffix(keep).joined(separator: ".")
+    }
 }
 
 public enum AddonError: LocalizedError {

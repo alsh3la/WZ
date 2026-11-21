@@ -499,9 +499,12 @@ extension StreamSource {
 
 // MARK: - Tiny TTL cache (actor-confined)
 
+/// Expired entries are dropped when read, and swept in one pass whenever the cache grows past
+/// `sweepThreshold`, so keys that are never read again (old searches, skipped pages) don't pile up.
 struct TTLCache<Value> {
     let ttl: TimeInterval
     private var store: [String: (stamp: Date, value: Value)] = [:]
+    private static var sweepThreshold: Int { 200 }
 
     init(ttl: TimeInterval) { self.ttl = ttl }
 
@@ -512,7 +515,14 @@ struct TTLCache<Value> {
         return nil
     }
 
-    mutating func set(_ key: String, _ value: Value) { store[key] = (Date(), value) }
+    mutating func set(_ key: String, _ value: Value) {
+        let now = Date()
+        if store.count >= Self.sweepThreshold {
+            store = store.filter { now.timeIntervalSince($0.value.stamp) < ttl }
+        }
+        store[key] = (now, value)
+    }
+
     mutating func remove(_ key: String) { store[key] = nil }
 }
 

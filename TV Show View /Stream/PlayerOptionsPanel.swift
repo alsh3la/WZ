@@ -35,6 +35,7 @@ struct PlayerOptionsPanel: View {
     @State private var season: Int?
     @State private var logos: [String: URL] = [:]       // addonID (manifest URL) -> logo
     @State private var penalties: [String: Int] = [:]   // healthKey (add-on + server) -> failure strikes this session
+    @State private var sizes: [String: Int64] = [:]     // StreamSource.id -> file size the server reported
     @State private var qualityFilter: QualityFilter = .all
     @State private var addonFilter: String?              // addonID
     @State private var hideFailing = false
@@ -54,6 +55,10 @@ struct PlayerOptionsPanel: View {
         ("ar", "Arabic"), ("en", "English"), ("fr", "French"), ("es", "Spanish"), ("de", "German"),
         ("tr", "Turkish"), ("hi", "Hindi"), ("fa", "Persian"), ("ur", "Urdu"), ("pt", "Portuguese"), ("ru", "Russian"),
     ]
+
+    /// Sources whose size is asked from the server at once (the rest wait their turn), and per list.
+    private static let sizeProbeParallel = 4
+    private static let sizeProbeLimit = 40
 
     @State private var prefTick = 0   // re-reads the per-title choices after "Forget"
     // Same UserDefaults keys StreamSubtitleOverlay.Style and the local VLC player use.
@@ -117,6 +122,7 @@ struct PlayerOptionsPanel: View {
             for s in engine.sources { out[s.healthKey] = await engine.healthPenalty(s.healthKey) }
             penalties = out
         }
+        .task(id: sizeProbeKey) { await probeSizes() }
     }
 
     // MARK: Card
@@ -493,6 +499,42 @@ struct PlayerOptionsPanel: View {
         }
     }
 
+    // MARK: Media size
+
+    /// Changes when the Sources tab shows a different list (filters, Plugins chip, new sources): re-probes it.
+    private var sizeProbeKey: [String] {
+        guard tab == .sources else { return [] }
+        return visibleSources.prefix(Self.sizeProbeLimit).map(\.id)
+    }
+
+    /// Size shown on a row: the stream's own text / the file on disk first, else what the server reported.
+    private func mediaSize(_ s: StreamSource) -> Int64? {
+        MediaSize.known(s) ?? sizes[s.id]
+    }
+
+    /// Asks the servers of the visible direct sources that don't state a size (4 at a time, each link once per session).
+    private func probeSizes() async {
+        let targets = visibleSources.prefix(Self.sizeProbeLimit).filter {
+            sizes[$0.id] == nil && MediaSize.known($0) == nil && MediaSize.canProbe($0)
+        }
+        guard !targets.isEmpty else { return }
+        await withTaskGroup(of: (String, Int64?).self) { group in
+            var next = 0
+            func addNext() {
+                guard next < targets.count else { return }
+                let s = targets[next]
+                next += 1
+                group.addTask { (s.id, await MediaSizeProbe.shared.size(of: s)) }
+            }
+            for _ in 0..<Self.sizeProbeParallel { addNext() }
+            for await (id, size) in group {
+                if Task.isCancelled { group.cancelAll(); return }
+                if let size { sizes[id] = size }
+                addNext()
+            }
+        }
+    }
+
     @ViewBuilder private var audioTab: some View {
         if let server = engine.source?.server { caption(server) }
         if engine.audioTracks.isEmpty {
@@ -864,12 +906,13 @@ struct PlayerOptionsPanel: View {
         .buttonStyle(BSRowButtonStyle())
     }
 
-    // MARK: Source row (logo, health dot, quality pill)
+    // MARK: Source row (logo, health dot, quality + size pills)
 
     private func sourceRow(_ s: StreamSource) -> some View {
         let selected = s.id == engine.source?.id
         let penalty = penalties[s.healthKey] ?? 0
         let detail = sourceDetail(s)
+        let size = mediaSize(s)
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
             engine.switchSource(s)
@@ -893,6 +936,7 @@ struct PlayerOptionsPanel: View {
                             .foregroundColor(.white)
                             .lineLimit(1)
                         if let q = s.quality { qualityPill(q) }
+                        if let size { sizePill(size) }
                         if s.healthKey == engine.preferredSourceKey {
                             Image(systemName: "pin.fill").font(.system(size: 10)).foregroundColor(BS.link)
                         }
@@ -915,6 +959,7 @@ struct PlayerOptionsPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(BSRowButtonStyle())
+        .animation(.easeOut(duration: 0.2), value: size)
     }
 
     private func qualityPill(_ q: Int) -> some View {
@@ -926,6 +971,22 @@ struct PlayerOptionsPanel: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(Capsule().fill(high ? AnyShapeStyle(BS.link) : AnyShapeStyle(Color.white.opacity(0.12))))
+            .fixedSize()
+    }
+
+    /// "1.4 GB" next to the quality pill. Never squeezed: the server name truncates first.
+    private func sizePill(_ bytes: Int64) -> some View {
+        Text(MediaSize.format(bytes))
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundColor(BS.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .lineLimit(1)
+            .fixedSize()
+            .transition(.opacity)
+            .accessibilityLabel("Size \(MediaSize.format(bytes))")
     }
 
     private func healthColor(_ penalty: Int) -> Color {

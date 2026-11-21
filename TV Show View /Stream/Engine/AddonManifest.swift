@@ -80,6 +80,11 @@ public struct AddonManifest: Decodable, Sendable {
         }
         return false
     }
+
+    /// Stremio convention: the configuration page sits next to the manifest (`…/manifest.json` -> `…/configure`).
+    public static func configurePage(for manifestURL: URL) -> URL {
+        manifestURL.deletingLastPathComponent().appendingPathComponent("configure")
+    }
 }
 
 /// What the app shows in an "installed addons" list.
@@ -98,6 +103,8 @@ public struct AddonInfo: Identifiable, Hashable, Sendable {
     public let resources: [String]
     public let types: [String]
     public var status: AddonStatus = .unknown
+    /// The manifest says it has a configuration page (`behaviorHints.configurable` / `configurationRequired`).
+    public var configurable = false
 }
 
 /// One browsable/searchable catalog of one addon.

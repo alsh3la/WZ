@@ -8,7 +8,7 @@ enum TraktMediaKind: String, Sendable {
     case movie, show
 }
 
-/// What Grim knows about the Trakt account. Persisted as JSON in Application Support.
+/// What Grim knows about the Trakt account. Persisted in GrimStore (`StoreKey.traktCache`).
 struct TraktCache: Codable, Sendable {
     struct Playback: Codable, Equatable, Sendable {
         let imdb: String
@@ -20,14 +20,27 @@ struct TraktCache: Codable, Sendable {
         let title: String
     }
 
+    /// A "mark unwatched" that hasn't reached Trakt yet (offline, server error). Retried on every sync.
+    struct PendingRemoval: Codable, Hashable, Sendable {
+        let imdb: String
+        let season: Int?     // nil for a movie
+        let number: Int?
+    }
+
     var activities: TraktLastActivities?
     /// IMDb ids of movies Trakt has as watched (pulled + pushed).
     var watchedMovies: Set<String> = []
     /// IMDb show id -> "season:number" keys Trakt has as watched.
     var watchedEpisodes: [String: Set<String>] = [:]
     var playback: [Playback] = []
-    /// IMDb ids Trakt could not match; never resubmitted.
+    /// Legacy (permanent) "could not match" list. Migrated into `unmatchedAt` on load; kept so old caches decode.
     var unmatched: Set<String> = []
+    /// Keys Trakt could not match -> when. Movie / show: the IMDb id. Episode: "imdb|season:number".
+    /// Skipped by the bulk push for `TraktSyncManager.unmatchedTTL`, then tried again.
+    var unmatchedAt: [String: Date]?
+    /// Pushed in a batch whose `added` count came back short: the next pull decides which ones Trakt really took.
+    var unconfirmed: Set<String>?
+    var pendingRemovals: Set<PendingRemoval>?
     /// "kind|imdb" keys Trakt is known to have on its watchlist (pulled or pushed). Optional so old caches decode.
     var watchlistKeys: Set<String>?
     /// Continue Watching cards Grim inserted from Trakt: card id -> the pausedAt it was built from.
@@ -40,22 +53,13 @@ struct TraktCache: Codable, Sendable {
 }
 
 enum TraktCacheFile {
-    private static var url: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Trakt", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.appendingPathComponent("cache.json")
-    }
-
+    /// The old Application Support/Trakt/cache.json is read once (first launch) by GrimStore's migration.
     static func load() -> TraktCache {
-        guard let data = try? Data(contentsOf: url),
-              let cache = try? JSONDecoder().decode(TraktCache.self, from: data) else { return TraktCache() }
-        return cache
+        GrimStore.shared.load(TraktCache.self, .traktCache) ?? TraktCache()
     }
 
     static func save(_ cache: TraktCache) {
-        guard let data = try? JSONEncoder().encode(cache) else { return }
-        try? data.write(to: url, options: .atomic)
+        GrimStore.shared.save(cache, .traktCache)
     }
 }
 
@@ -88,6 +92,11 @@ final class TraktSyncManager {
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var persistTask: Task<Void, Never>?
     @ObservationIgnored private var lastAutoSync = Date.distantPast
+    /// A sync was asked for while one was running: run again once it finishes (the request isn't dropped).
+    @ObservationIgnored private var pendingResync = false
+
+    /// How long a "Trakt couldn't match this" answer keeps a title / episode out of the bulk push.
+    static let unmatchedTTL: TimeInterval = 7 * 24 * 60 * 60
 
     private var api: TraktAPIClient { auth.api }
     private var hub: StreamingHub { hubProvider() }
@@ -136,10 +145,22 @@ final class TraktSyncManager {
         guard !cacheLoaded else { return }
         cache = await Task.detached(priority: .utility) { TraktCacheFile.load() }.value
         cacheLoaded = true
+        migrateUnmatched()
+    }
+
+    /// Old caches kept "unmatched" forever; move them to the timed list and drop expired entries.
+    private func migrateUnmatched() {
+        let now = Date()
+        var timed = cache.unmatchedAt ?? [:]
+        for id in cache.unmatched where timed[id] == nil { timed[id] = now }
+        cache.unmatched = []
+        timed = timed.filter { now.timeIntervalSince($0.value) < Self.unmatchedTTL }
+        cache.unmatchedAt = timed
     }
 
     func scheduleSync(after delay: TimeInterval, force: Bool = false) {
-        guard auth.isConnected, !isSyncing else { return }
+        guard auth.isConnected else { return }
+        if isSyncing { pendingResync = true; return }   // picked up when the running sync ends
         let sinceLast = Date().timeIntervalSince(lastAutoSync)
         let wait = force ? delay : max(delay, 60 - sinceLast)   // at most one automatic sync per minute
         debounceTask?.cancel()
@@ -153,6 +174,7 @@ final class TraktSyncManager {
     /// Clears everything Trakt-derived. Call before disconnecting.
     func resetForDisconnect() {
         debounceTask?.cancel()
+        pendingResync = false
         cache = TraktCache()
         persistNow()
         let history = hub.history
@@ -166,16 +188,25 @@ final class TraktSyncManager {
     // MARK: Sync
 
     func syncNow(force: Bool = true) async {
-        guard auth.isConnected, !isSyncing else { return }
+        guard auth.isConnected else { return }
+        if isSyncing { pendingResync = true; return }
         await ensureCacheLoaded()
         isSyncing = true
+        pendingResync = false
         lastError = nil
         lastAutoSync = Date()
-        defer {
-            isSyncing = false
-            statusText = nil
-        }
 
+        await runSync(force: force)
+
+        isSyncing = false
+        statusText = nil
+        if pendingResync {
+            pendingResync = false
+            scheduleSync(after: 5)   // still rate-limited to one automatic sync per minute
+        }
+    }
+
+    private func runSync(force: Bool) async {
         let activities: TraktLastActivities
         do {
             statusText = "Checking Trakt…"
@@ -336,8 +367,26 @@ final class TraktSyncManager {
 
     static func episodeKey(_ season: Int, _ number: Int) -> String { "\(season):\(number)" }
 
+    /// Key used by `unmatchedAt` / `unconfirmed` for one episode.
+    private static func episodeRef(_ imdb: String, _ season: Int, _ number: Int) -> String {
+        "\(imdb)|\(episodeKey(season, number))"
+    }
+
+    private func isUnmatched(_ key: String) -> Bool {
+        guard let at = cache.unmatchedAt?[key] else { return false }
+        return Date().timeIntervalSince(at) < Self.unmatchedTTL
+    }
+
+    /// True when the cache (just pulled) says Trakt has this movie id / episode ref as watched.
+    private func cacheHasWatched(_ key: String) -> Bool {
+        let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+        if parts.count == 2 { return cache.watchedEpisodes[parts[0]]?.contains(parts[1]) ?? false }
+        return cache.watchedMovies.contains(key)
+    }
+
     private func syncHistory(activities: TraktLastActivities, previous: TraktLastActivities?, force: Bool) async throws {
-        let needsPull = force || cache.historySyncedAt == nil
+        let needsVerify = !(cache.unconfirmed ?? []).isEmpty
+        let needsPull = force || needsVerify || cache.historySyncedAt == nil
             || activities.movies?.watchedAt != previous?.movies?.watchedAt
             || activities.episodes?.watchedAt != previous?.episodes?.watchedAt
 
@@ -359,8 +408,18 @@ final class TraktSyncManager {
             }
             cache.watchedMovies = movieSet
             cache.watchedEpisodes = episodeMap
+
+            // A short `added` count earlier: whatever Trakt still doesn't list was not accepted.
+            if let pending = cache.unconfirmed, !pending.isEmpty {
+                var timed = cache.unmatchedAt ?? [:]
+                let now = Date()
+                for key in pending where !cacheHasWatched(key) { timed[key] = now }
+                cache.unmatchedAt = timed
+                cache.unconfirmed = nil
+            }
         }
 
+        try await pushPendingRemovals()
         try await pushLocalHistory()
         cache.historySyncedAt = Date()
     }
@@ -377,12 +436,13 @@ final class TraktSyncManager {
             let id = Self.rawID(key)
             guard pushed.insert(id).inserted else { continue }
             if let parsed = TraktMediaResolver.parseEpisodeID(id) {
-                guard !cache.unmatched.contains(parsed.imdb),
+                guard !isUnmatched(parsed.imdb),
+                      !isUnmatched(Self.episodeRef(parsed.imdb, parsed.season, parsed.number)),
                       !(cache.watchedEpisodes[parsed.imdb]?.contains(Self.episodeKey(parsed.season, parsed.number)) ?? false)
                 else { continue }
                 episodes.append(EpisodePush(imdb: parsed.imdb, season: parsed.season, number: parsed.number, date: entry.updated))
             } else if TraktMediaResolver.isIMDbID(id) {
-                guard !cache.unmatched.contains(id), !cache.watchedMovies.contains(id) else { continue }
+                guard !isUnmatched(id), !cache.watchedMovies.contains(id) else { continue }
                 movies.append((id, entry.updated))
             }
         }
@@ -397,6 +457,25 @@ final class TraktSyncManager {
             let payload = makePayload(movies: [], episodes: chunk)
             let response = try await api.addToHistory(payload)
             applyHistoryResult(movies: [], episodes: chunk, response: response)
+            try await Task.sleep(for: .milliseconds(1100))
+        }
+    }
+
+    /// Sends the queued "mark unwatched" removals. Stops at the first failure (the rest stay queued).
+    private func pushPendingRemovals() async throws {
+        let pending = Array(cache.pendingRemovals ?? [])
+        guard !pending.isEmpty else { return }
+        for chunk in pending.traktChunks(200) {
+            let movies = chunk.filter { $0.season == nil }.map { (imdb: $0.imdb, date: Date?.none) }
+            let episodes = chunk.compactMap { p -> EpisodePush? in
+                guard let s = p.season, let n = p.number else { return nil }
+                return EpisodePush(imdb: p.imdb, season: s, number: n, date: nil)
+            }
+            _ = try await api.removeFromHistory(makePayload(movies: movies, episodes: episodes))
+            for m in movies { cache.watchedMovies.remove(m.imdb) }
+            for e in episodes { cache.watchedEpisodes[e.imdb]?.remove(Self.episodeKey(e.season, e.number)) }
+            cache.pendingRemovals?.subtract(chunk)
+            persist()
             try await Task.sleep(for: .milliseconds(1100))
         }
     }
@@ -424,13 +503,36 @@ final class TraktSyncManager {
         return payload
     }
 
+    /// Records what Trakt accepted. Ids in `not_found` are parked for `unmatchedTTL`. When the `added`
+    /// count is lower than what was sent (an unknown episode inside a known show isn't always listed in
+    /// `not_found`), the batch is marked unconfirmed and the next sync pulls to see which ones really landed.
     private func applyHistoryResult(movies: [String], episodes: [EpisodePush], response: TraktSyncResponse) {
         let missing = response.notFoundIMDbIDs
-        cache.unmatched.formUnion(missing)
-        for imdb in movies where !missing.contains(imdb) { cache.watchedMovies.insert(imdb) }
-        for item in episodes where !missing.contains(item.imdb) {
-            cache.watchedEpisodes[item.imdb, default: []].insert(Self.episodeKey(item.season, item.number))
+        let now = Date()
+        var timed = cache.unmatchedAt ?? [:]
+        for id in missing { timed[id] = now }
+
+        let acceptedMovies = movies.filter { !missing.contains($0) }
+        let acceptedEpisodes = episodes.filter { !missing.contains($0.imdb) }
+        for imdb in acceptedMovies {
+            cache.watchedMovies.insert(imdb)
+            timed[imdb] = nil
         }
+        for item in acceptedEpisodes {
+            cache.watchedEpisodes[item.imdb, default: []].insert(Self.episodeKey(item.season, item.number))
+            timed[item.imdb] = nil
+            timed[Self.episodeRef(item.imdb, item.season, item.number)] = nil
+        }
+        cache.unmatchedAt = timed
+
+        var unconfirmed = cache.unconfirmed ?? []
+        if let added = response.added?.movies, added < acceptedMovies.count {
+            unconfirmed.formUnion(acceptedMovies)
+        }
+        if let added = response.added?.episodes, added < acceptedEpisodes.count {
+            unconfirmed.formUnion(acceptedEpisodes.map { Self.episodeRef($0.imdb, $0.season, $0.number) })
+        }
+        cache.unconfirmed = unconfirmed.isEmpty ? nil : unconfirmed
     }
 
     /// "addonURL|tt…:1:2" -> "tt…:1:2". Unscoped (older) keys are returned as they are.
@@ -473,7 +575,7 @@ final class TraktSyncManager {
     }
 
     /// Pushes a manual "mark watched / unwatched" to Trakt. Fire and forget; duplicates are filtered
-    /// against what Trakt already has.
+    /// against what Trakt already has. A removal that fails is queued and retried on the next sync.
     func setWatched(_ watched: Bool, episodeIDs: [String], in detail: MediaDetail) {
         guard prefs.syncHistory, auth.isConnected else { return }
         Task { [weak self] in
@@ -484,8 +586,8 @@ final class TraktSyncManager {
     private func pushManualWatched(_ watched: Bool, episodeIDs: [String], detail: MediaDetail) async {
         await ensureCacheLoaded()
         let isMovie = detail.type.lowercased() == "movie"
-        guard let imdb = resolver.imdbID(itemID: detail.itemID, title: detail.name, isSeries: !isMovie),
-              !cache.unmatched.contains(imdb) else { return }
+        // A manual action is always tried, even for a title parked as unmatched: one request, and a success clears it.
+        guard let imdb = resolver.imdbID(itemID: detail.itemID, title: detail.name, isSeries: !isMovie) else { return }
 
         let now = watched ? Date() : nil
         var movies: [(imdb: String, date: Date?)] = []
@@ -504,6 +606,12 @@ final class TraktSyncManager {
             guard !episodes.isEmpty else { return }
         }
 
+        let refs: Set<TraktCache.PendingRemoval> = isMovie
+            ? [TraktCache.PendingRemoval(imdb: imdb, season: nil, number: nil)]
+            : Set(episodes.map { TraktCache.PendingRemoval(imdb: $0.imdb, season: $0.season, number: $0.number) })
+        // The newest manual action wins: a fresh watch cancels a queued removal of the same item.
+        cache.pendingRemovals?.subtract(refs)
+
         do {
             let payload = makePayload(movies: movies, episodes: episodes)
             if watched {
@@ -517,6 +625,10 @@ final class TraktSyncManager {
             persist()
         } catch {
             lastError = error.localizedDescription
+            if !watched {
+                cache.pendingRemovals = (cache.pendingRemovals ?? []).union(refs)
+                persist()
+            }
         }
     }
 
@@ -527,6 +639,7 @@ final class TraktSyncManager {
         } else {
             cache.watchedMovies.insert(imdb)
         }
+        cache.pendingRemovals?.remove(TraktCache.PendingRemoval(imdb: imdb, season: season, number: number))
         cache.playback.removeAll { $0.imdb == imdb && $0.season == season && $0.number == number }
         persist()
     }

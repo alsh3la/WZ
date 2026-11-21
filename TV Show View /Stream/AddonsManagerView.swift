@@ -10,7 +10,8 @@
 //  AddonsManagerView.swift
 //  Grim
 //
-//  Add-ons / Plugins screen: tabbed, card per item, per-item Refresh / Copy Link / Remove.
+//  Add-ons / Plugins screen: tabbed, card per item, per-item Refresh / Configure / Copy Link / Remove.
+//  Configuration pages open in-app (AddonConfigureSheet) and the configured link is installed directly.
 //
 
 import SwiftUI
@@ -53,6 +54,14 @@ struct AddonsManagerView: View {
         .onDisappear {
             if model.didChange || model.needsCatalogReload { hub.catalogVersion += 1 }
             if model.didChange { NotificationCenter.default.post(name: .streamSyncDirty, object: nil) }
+        }
+        .sheet(item: $model.configureTarget) { target in
+            AddonConfigureSheet(pageURL: target.page, title: target.title) { link in
+                Task {
+                    let ok = await model.installConfigured(link, replacing: target.replacing)
+                    if ok, target.replacing == nil { urlText = "" }
+                }
+            }
         }
         .confirmationDialog(
             "Remove \"\(removeTarget?.name ?? "add-on")\"?",
@@ -111,12 +120,22 @@ struct AddonsManagerView: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
 
         if let url = model.configureURL {
-            Button { openURL(url) } label: {
-                Label("Open Configuration Page", systemImage: "gearshape")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(BS.link)
+            HStack(spacing: 16) {
+                Button { model.presentPendingConfigure() } label: {
+                    Label("Configure in Grim", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(BS.link)
+                }
+                .buttonStyle(.plain)
+                Button { openURL(url) } label: {
+                    Label("Open in Safari", systemImage: "safari")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(BS.tertiary)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
         }
 
         if model.isLoading {
@@ -308,64 +327,10 @@ struct AddonsManagerView: View {
                 }
             }
 
-            // Actions
-            HStack(spacing: 8) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await model.refreshOne(item, isPlugin: isPlugin) }
-                } label: {
-                    actionLabel(busy ? "Refreshing…" : "Refresh", symbol: "arrow.clockwise", busy: busy)
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
-
-                Menu {
-                    Button { copyLink(item, stremio: false) } label: { Label("Copy https:// Link", systemImage: "link") }
-                    if !isPlugin {
-                        Button { copyLink(item, stremio: true) } label: { Label("Copy stremio:// Link", systemImage: "arrow.up.forward.app") }
-                    }
-                } label: {
-                    actionLabel(copied == item.manifestURL ? "Copied" : "Copy Link",
-                                symbol: copied == item.manifestURL ? "checkmark" : "doc.on.doc",
-                                tint: copied == item.manifestURL ? .green : BS.secondary)
-                } primaryAction: {
-                    copyLink(item, stremio: false)
-                }
-
-                if !isPlugin, let idx = model.addons.firstIndex(where: { $0.manifestURL == item.manifestURL }) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await model.move(item, by: -1) }
-                    } label: { actionLabel("", symbol: "arrow.up") }
-                        .buttonStyle(.plain).disabled(idx == 0).opacity(idx == 0 ? 0.35 : 1)
-                        .accessibilityLabel("Move up")
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await model.move(item, by: 1) }
-                    } label: { actionLabel("", symbol: "arrow.down") }
-                        .buttonStyle(.plain).disabled(idx == model.addons.count - 1).opacity(idx == model.addons.count - 1 ? 0.35 : 1)
-                        .accessibilityLabel("Move down")
-                }
-
-                Spacer(minLength: 0)
-
-                if let note {
-                    Text(note)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(note.hasPrefix("Couldn't") ? .orange : BS.link)
-                        .lineLimit(1)
-                        .transition(.opacity)
-                }
-
-                Button { removeTarget = item } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(BS.red)
-                        .frame(width: 34, height: 30)
-                        .background(Capsule().fill(Color.white.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove")
+            // Actions: full labels when they fit; otherwise icons only (Configure + Copy + arrows don't fit on narrow phones).
+            ViewThatFits(in: .horizontal) {
+                actionsRow(item, isPlugin: isPlugin, busy: busy, note: note, compact: false)
+                actionsRow(item, isPlugin: isPlugin, busy: busy, note: note, compact: true)
             }
             .animation(.easeInOut(duration: 0.2), value: note)
         }
@@ -376,7 +341,88 @@ struct AddonsManagerView: View {
         .contextMenu {
             Button { copyLink(item, stremio: false) } label: { Label("Copy Link", systemImage: "doc.on.doc") }
             Button { Task { await model.refreshOne(item, isPlugin: isPlugin) } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+            if !isPlugin, item.configurable {
+                Button { model.configure(item) } label: { Label("Configure", systemImage: "slider.horizontal.3") }
+            }
             Button(role: .destructive) { removeTarget = item } label: { Label("Remove", systemImage: "trash") }
+        }
+    }
+
+    @ViewBuilder
+    private func actionsRow(_ item: AddonInfo, isPlugin: Bool, busy: Bool, note: String?, compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await model.refreshOne(item, isPlugin: isPlugin) }
+            } label: {
+                actionLabel(compact ? "" : (busy ? "Refreshing…" : "Refresh"), symbol: "arrow.clockwise", busy: busy)
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .accessibilityLabel("Refresh")
+
+            if !isPlugin, item.configurable {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    model.configure(item)
+                } label: {
+                    actionLabel(compact ? "" : "Configure", symbol: "slider.horizontal.3")
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel("Configure")
+            }
+
+            Menu {
+                Button { copyLink(item, stremio: false) } label: { Label("Copy https:// Link", systemImage: "link") }
+                if !isPlugin {
+                    Button { copyLink(item, stremio: true) } label: { Label("Copy stremio:// Link", systemImage: "arrow.up.forward.app") }
+                }
+            } label: {
+                actionLabel(compact ? "" : (copied == item.manifestURL ? "Copied" : "Copy Link"),
+                            symbol: copied == item.manifestURL ? "checkmark" : "doc.on.doc",
+                            tint: copied == item.manifestURL ? .green : BS.secondary)
+            } primaryAction: {
+                copyLink(item, stremio: false)
+            }
+            .accessibilityLabel("Copy Link")
+
+            if !isPlugin, let idx = model.addons.firstIndex(where: { $0.manifestURL == item.manifestURL }) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await model.move(item, by: -1) }
+                } label: { actionLabel("", symbol: "arrow.up") }
+                    .buttonStyle(.plain).disabled(idx == 0).opacity(idx == 0 ? 0.35 : 1)
+                    .accessibilityLabel("Move up")
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await model.move(item, by: 1) }
+                } label: { actionLabel("", symbol: "arrow.down") }
+                    .buttonStyle(.plain).disabled(idx == model.addons.count - 1).opacity(idx == model.addons.count - 1 ? 0.35 : 1)
+                    .accessibilityLabel("Move down")
+            }
+
+            Spacer(minLength: 0)
+
+            if let note {
+                Text(note)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(note.hasPrefix("Couldn't") ? .orange : BS.link)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)   // the note gives way first, never the buttons
+                    .transition(.opacity)
+            }
+
+            Button { removeTarget = item } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(BS.red)
+                    .frame(width: 34, height: 30)
+                    .background(Capsule().fill(Color.white.opacity(0.06)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove")
         }
     }
 
@@ -415,7 +461,12 @@ struct AddonsManagerView: View {
         HStack(spacing: 6) {
             if busy { ProgressView().tint(tint).scaleEffect(0.65) }
             else { Image(systemName: symbol).font(.system(size: 12, weight: .semibold)) }
-            Text(title).font(.system(size: 12, weight: .semibold, design: .rounded))
+            if !title.isEmpty {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .fixedSize()   // never wrap a label onto several lines
+            }
         }
         .foregroundColor(tint)
         .padding(.horizontal, 12)

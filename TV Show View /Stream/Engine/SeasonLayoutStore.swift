@@ -10,7 +10,7 @@
 //  Saved per title as episode counts per season, e.g. [29, 31].
 //
 //  Synced through StreamContinueBundle (Drive): a reset stays as a "removed" record,
-//  and the newest record wins when merging devices.
+//  and the newest record wins when merging devices. Stored in GrimStore (`StoreKey.seasonLayouts`).
 //
 
 import Foundation
@@ -33,18 +33,15 @@ struct SeasonLayoutEntry: Codable, Identifiable, Hashable {
 final class SeasonLayoutStore {
     static let shared = SeasonLayoutStore()
 
-    private let defaults = UserDefaults.standard
-    private let key = "qrmzi.seasonLayouts.v2"
+    private let store = GrimStore.shared
     /// Every record, including removed ones (needed for sync).
     private var records: [String: SeasonLayoutEntry]
 
     private init() {
-        let d = UserDefaults.standard
-        if let data = d.data(forKey: "qrmzi.seasonLayouts.v2"),
-           let decoded = try? JSONDecoder().decode([SeasonLayoutEntry].self, from: data) {
+        if let decoded = GrimStore.shared.load([SeasonLayoutEntry].self, .seasonLayouts) {
             records = Self.byID(Self.pruned(decoded))
-        } else if let old = d.dictionary(forKey: "qrmzi.seasonLayouts.v1") as? [String: [Int]] {
-            // First launch after the sync upgrade: carry the v1 layouts over.
+        } else if let old = UserDefaults.standard.dictionary(forKey: "qrmzi.seasonLayouts.v1") as? [String: [Int]] {
+            // Very old installs: carry the v1 layouts over.
             let now = Date()
             records = old.reduce(into: [:]) { out, pair in
                 out[pair.key] = SeasonLayoutEntry(id: pair.key, sizes: pair.value, updated: now, removed: false)
@@ -133,7 +130,7 @@ final class SeasonLayoutStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(Array(records.values)) { defaults.set(data, forKey: key) }
+        store.save(Array(records.values), .seasonLayouts)
     }
 
     /// Fits the sizes to `total` episodes: too many are cut off, and the last season takes any rest.

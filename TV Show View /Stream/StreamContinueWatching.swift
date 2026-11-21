@@ -54,35 +54,47 @@ struct ContinueEntry: Codable, Identifiable, Hashable {
 final class ContinueStore {
     private(set) var entries: [ContinueEntry] = []
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
+    @ObservationIgnored private let store: GrimStore
+    /// Titles removed on this device: titleKey -> removal time. A merged copy from another device is only
+    /// accepted when it is newer than the removal (watched again there), so a removed card stays removed.
+    @ObservationIgnored private var tombstones: [String: Date] = [:]
+    private static let tombstoneLifetime: TimeInterval = 180 * 24 * 60 * 60
+    private static let maxTombstones = 300
 
-    init(defaults: UserDefaults = .standard, key: String = "qrmzi.continue.v1") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([ContinueEntry].self, from: data) {
+    init(store: GrimStore = .shared) {
+        self.store = store
+        if let decoded = store.load([ContinueEntry].self, .continueWatching) {
             entries = Self.deduped(decoded)
             if entries.count != decoded.count { persist() }   // clean up old duplicates on disk too
         }
+        tombstones = store.load([String: Date].self, .continueRemoved) ?? [:]
     }
 
     func record(_ entry: ContinueEntry) {
         entries.removeAll { $0.id == entry.id || $0.titleKey == entry.titleKey }
         entries.insert(entry, at: 0)
         if entries.count > 20 { entries = Array(entries.prefix(20)) }
+        if tombstones.removeValue(forKey: entry.titleKey) != nil { persistTombstones() }
         persist()
     }
 
     /// Merges entries from another device: per title the most recently updated one wins.
+    /// Titles removed here are skipped unless the remote copy is newer than the removal.
     func merge(_ remote: [ContinueEntry]) {
         var byID: [String: ContinueEntry] = [:]
         for e in entries { byID[e.id] = e }
+        var tombstonesChanged = false
         for r in remote {
+            if let removedAt = tombstones[r.titleKey] {
+                if removedAt >= r.updated { continue }
+                tombstones[r.titleKey] = nil   // watched again elsewhere after the removal
+                tombstonesChanged = true
+            }
             if let l = byID[r.id], l.updated >= r.updated { continue }
             byID[r.id] = r
         }
         entries = Array(Self.deduped(Array(byID.values)).prefix(20))
+        if tombstonesChanged { persistTombstones() }
         persist()
     }
 
@@ -96,15 +108,27 @@ final class ContinueStore {
         NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
     }
 
+    /// Removes one card. A user removal leaves a tombstone and pushes the change to the backup.
+    /// Trakt-built cards are left alone here: TraktSyncManager tracks their dismissal itself
+    /// (and removes stale ones through this same call).
     func remove(_ id: String) {
+        let removed = entries.filter { $0.id == id }
         entries.removeAll { $0.id == id }
         persist()
+        let user = removed.filter { $0.addonID != TraktSyncManager.syntheticAddonID }
+        guard !user.isEmpty else { return }
+        let now = Date()
+        for e in user { tombstones[e.titleKey] = now }
+        persistTombstones()
+        NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
     }
 
     /// Removes every entry of this title, whichever add-on it was opened from.
     func removeTitle(_ itemID: String, type: String) {
         let key = ContinueEntry.titleKey(itemID: itemID, type: type)
         entries.removeAll { $0.titleKey == key }
+        tombstones[key] = Date()   // another device's older copy must not bring it back
+        persistTombstones()
         persist()
     }
 
@@ -115,7 +139,17 @@ final class ContinueStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
+        store.save(entries, .continueWatching)
+    }
+
+    private func persistTombstones() {
+        let cutoff = Date().addingTimeInterval(-Self.tombstoneLifetime)
+        tombstones = tombstones.filter { $0.value >= cutoff }
+        if tombstones.count > Self.maxTombstones {
+            let keep = tombstones.sorted { $0.value > $1.value }.prefix(Self.maxTombstones)
+            tombstones = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        store.save(tombstones, .continueRemoved)
     }
 }
 

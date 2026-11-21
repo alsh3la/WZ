@@ -17,21 +17,20 @@
 
 import Foundation
 
-/// Per-title switch. On by default; only the titles switched OFF are stored.
+/// Per-title switch. On by default; only the titles switched OFF are stored (GrimStore `StoreKey.upcomingOff`).
 /// Local to this device (not part of the Drive sync).
 @MainActor
 final class UpcomingStore {
     static let shared = UpcomingStore()
-    private let key = "qrmzi.upcomingOff.v1"
     private var off: Set<String>
 
-    private init() { off = Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+    private init() { off = Set(GrimStore.shared.load([String].self, .upcomingOff) ?? []) }
 
     func isOn(_ id: String) -> Bool { !off.contains(id) }
 
     func set(_ on: Bool, for id: String) {
         if on { off.remove(id) } else { off.insert(id) }
-        UserDefaults.standard.set(Array(off), forKey: key)
+        GrimStore.shared.save(off.sorted(), .upcomingOff)
     }
 }
 

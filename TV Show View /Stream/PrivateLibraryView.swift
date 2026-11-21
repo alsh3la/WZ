@@ -10,9 +10,9 @@
 //  PrivateLibraryView.swift
 //  "My Private Library": favorite TV shows and movies, plus your own collections.
 //  • FavoriteEntry      – one saved title (Codable, persisted, synced)
-//  • FavoritesStore     – the saved list (UserDefaults), owned by StreamingHub
+//  • FavoritesStore     – the saved list (GrimStore `StoreKey.favorites`), owned by StreamingHub
 //  • LibraryCollection  – a named, user-made group of favorites
-//  • CollectionsStore   – the collections (UserDefaults), owned by StreamingHub
+//  • CollectionsStore   – the collections (GrimStore `StoreKey.collections`), owned by StreamingHub
 //  • LibraryRoute       – navigation value pushed from Discover
 //  • PrivateLibraryView – poster grid with All / TV Shows / Movies / your collections
 //
@@ -89,14 +89,11 @@ final class FavoritesStore {
         records.filter { !$0.removed }.sorted { $0.added > $1.added }
     }
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
+    @ObservationIgnored private let store: GrimStore
 
-    init(defaults: UserDefaults = .standard, key: String = "qrmzi.favorites.v1") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([FavoriteEntry].self, from: data) {
+    init(store: GrimStore = .shared) {
+        self.store = store
+        if let decoded = store.load([FavoriteEntry].self, .favorites) {
             records = Self.pruned(decoded)
         }
     }
@@ -158,7 +155,7 @@ final class FavoritesStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: key) }
+        store.save(records, .favorites)
     }
 }
 
@@ -209,16 +206,13 @@ final class CollectionsStore {
         records.filter { !$0.removed }.sorted { $0.created < $1.created }
     }
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
+    @ObservationIgnored private let store: GrimStore
 
     static let maxNameLength = 40
 
-    init(defaults: UserDefaults = .standard, key: String = "qrmzi.collections.v1") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([LibraryCollection].self, from: data) {
+    init(store: GrimStore = .shared) {
+        self.store = store
+        if let decoded = store.load([LibraryCollection].self, .collections) {
             records = Self.pruned(decoded)
         }
     }
@@ -339,7 +333,7 @@ final class CollectionsStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: key) }
+        store.save(records, .collections)
     }
 }
 
@@ -396,6 +390,7 @@ struct PrivateLibraryView: View {
             onBack: { dismiss() }
         ) {
             calendarLink
+            downloadsLink
             filterChips
             if visible.isEmpty {
                 BSEmpty(symbol: emptySymbol, text: emptyText)
@@ -410,6 +405,7 @@ struct PrivateLibraryView: View {
         }
         .swipeBack()
         .navigationDestination(for: TVCalendarRoute.self) { _ in TVCalendarView() }
+        .navigationDestination(for: DownloadsRoute.self) { _ in DownloadsView() }
         .alert(editorTitle, isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })) {
             TextField("Collection name", text: $draftName)
             Button("Save") { commitEditor() }
@@ -463,6 +459,47 @@ struct PrivateLibraryView: View {
                         .foregroundColor(.white)
                     Text(count == 0 ? "Favorite a TV show to see when it airs"
                                     : "Air times for \(count) favorite \(count == 1 ? "show" : "shows")")
+                        .font(.system(size: 12))
+                        .foregroundColor(BS.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(BS.tertiary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BS.cardFill))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CardPressStyle())
+    }
+
+    // MARK: Downloads
+
+    /// Pushes Downloads (offline episodes and movies).
+    private var downloadsLink: some View {
+        let manager = DownloadManager.shared
+        let ready = manager.records.values.filter { $0.state == .done }.count
+        let active = manager.activeCount
+        let detail: String = {
+            if active > 0 { return "Downloading \(active) · \(ready) ready" }
+            if ready > 0 { return "\(ready) ready to watch offline" }
+            return "Save episodes and movies to watch offline"
+        }()
+        return NavigationLink(value: DownloadsRoute()) {
+            HStack(spacing: 12) {
+                Image(systemName: active > 0 ? "arrow.down.circle.dotted" : "arrow.down.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Downloads")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(detail)
                         .font(.system(size: 12))
                         .foregroundColor(BS.tertiary)
                         .lineLimit(1)

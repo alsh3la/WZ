@@ -20,6 +20,7 @@ struct DiscoverView: View {
     @State private var search = SearchModel()
     @State private var showAPIs = false
     @State private var showTrakt = false   // Trakt settings sheet
+    @State private var showStorage = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -55,6 +56,7 @@ struct DiscoverView: View {
         .sheet(isPresented: $showTrakt) {
             NavigationStack { TraktSettingsView(isModal: true) }
         }
+        .sheet(isPresented: $showStorage) { StorageSettingsView() }   // has its own Done button (BSScreen)
     }
 
     private var header: some View {
@@ -85,6 +87,7 @@ struct DiscoverView: View {
                 Menu {
                     Button { showTrakt = true } label: { Label("Trakt", systemImage: "arrow.triangle.2.circlepath") }
                     Button { showAPIs = true } label: { Label("API Keys", systemImage: "key.fill") }
+                    Button { showStorage = true } label: { Label("Storage", systemImage: "internaldrive") }
                 } label: {
                     headerIcon("gearshape.fill", tinted: TraktAuthManager.shared.isConnected)
                 }

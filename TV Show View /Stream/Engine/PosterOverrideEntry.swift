@@ -11,6 +11,7 @@
 //  Custom poster per title (TMDB pick or any image URL), the long-press menu,
 //  and the picker sheet. Overrides are keyed by CatalogItem.id, the same id that
 //  ContinueEntry and FavoriteEntry use, so one pick covers every screen.
+//  Stored in GrimStore (`StoreKey.posters`).
 //
 
 import SwiftUI
@@ -33,17 +34,14 @@ final class PosterOverrideStore {
     /// Every record, including removed ones (needed for sync).
     private(set) var records: [String: PosterOverrideEntry] = [:]
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
+    @ObservationIgnored private let store: GrimStore
 
-    init(defaults: UserDefaults = .standard, key: String = "qrmzi.posterOverrides.v2") {
-        self.defaults = defaults
-        self.key = key
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([PosterOverrideEntry].self, from: data) {
+    init(store: GrimStore = .shared) {
+        self.store = store
+        if let decoded = store.load([PosterOverrideEntry].self, .posters) {
             records = Self.byID(Self.pruned(decoded))
-        } else if let old = defaults.dictionary(forKey: "qrmzi.posterOverrides.v1") as? [String: String] {
-            // First launch after the sync upgrade: carry the v1 picks over.
+        } else if let old = UserDefaults.standard.dictionary(forKey: "qrmzi.posterOverrides.v1") as? [String: String] {
+            // Very old installs: carry the v1 picks over.
             let now = Date()
             records = old.reduce(into: [:]) { out, pair in
                 if let u = URL(string: pair.value) {
@@ -106,7 +104,7 @@ final class PosterOverrideStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(Array(records.values)) { defaults.set(data, forKey: key) }
+        store.save(Array(records.values), .posters)
     }
 }
 
