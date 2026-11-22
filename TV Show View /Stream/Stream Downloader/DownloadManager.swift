@@ -113,6 +113,50 @@ enum DownloadFiles {
     }
 }
 
+// MARK: - Local files (Library tab)
+
+/// Plays a video from the Library file manager (Documents or a mounted folder) through the same player as
+/// Downloads. The episode id encodes the file: "localfile:~/<path inside Documents>" or "localfile:<absolute path>",
+/// so watch progress survives app updates (the container path changes, the Documents-relative path doesn't).
+enum LocalMediaPlayback {
+    static let scope = "local-file"
+    private static let prefix = "localfile:"
+    /// Played with AVPlayer; everything else (mkv, avi, webm…) goes to VLC.
+    private static let avExtensions: Set<String> = ["mp4", "m4v", "mov"]
+
+    private static var documentsPath: String {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].resolvingSymlinksInPath().path
+    }
+
+    static func episodeID(for url: URL) -> String {
+        let full = url.resolvingSymlinksInPath().path
+        let base = documentsPath
+        if full.hasPrefix(base + "/") { return prefix + "~/" + String(full.dropFirst(base.count + 1)) }
+        return prefix + full
+    }
+
+    static func fileURL(episodeID: String) -> URL? {
+        guard episodeID.hasPrefix(prefix) else { return nil }
+        let rest = String(episodeID.dropFirst(prefix.count))
+        if rest.hasPrefix("~/") {
+            return URL(fileURLWithPath: documentsPath).appendingPathComponent(String(rest.dropFirst(2)))
+        }
+        return URL(fileURLWithPath: rest)
+    }
+
+    /// The file as a source the player can open (nil when the id isn't a local file or the file is gone).
+    static func source(episodeID: String) -> StreamSource? {
+        guard let url = fileURL(episodeID: episodeID), FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let name = url.lastPathComponent
+        return StreamSource(
+            addonID: scope, addonName: "Library", server: "On This Device",
+            detail: name, kind: .direct, url: url, headers: [:], subtitles: [],
+            quality: StreamSource.parseQuality(name),
+            avFriendly: avExtensions.contains(url.pathExtension.lowercased()), audio: nil
+        )
+    }
+}
+
 // MARK: - Manager
 
 @MainActor
@@ -174,6 +218,7 @@ final class DownloadManager {
 
     /// The finished file of this episode, as a source the player can open (nil when not downloaded).
     func localSource(scope: String, episodeID: String) -> StreamSource? {
+        if let file = LocalMediaPlayback.source(episodeID: episodeID) { return file }   // Library tab video
         guard let r = record(scope: scope, episodeID: episodeID), r.state == .done, let name = r.fileName else { return nil }
         let url = DownloadFiles.url(name)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }

@@ -85,6 +85,8 @@ final class TraktScrobbleManager {
             endSession(finalProgress: current.lastProgress)
         }
         guard prefs.autoScrobble, auth.isConnected, let episode = engine.episode else { return }
+        // A video opened from the Library tab is a file, not a title: never scrobbled.
+        guard LocalMediaPlayback.fileURL(episodeID: episode.id) == nil else { return }
 
         switch engine.state {
         case .playing:

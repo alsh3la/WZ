@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 // MARK: - Actions
 
 enum LibraryAction: String, CaseIterable, Identifiable {
-    case newFolder, newFile, importFiles, cloud, wifi, drop, terminal
+    case newFolder, newFile, importFiles, mountFolder, cloud, wifi, drop, terminal
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .newFolder:   return "New Folder"
         case .newFile:     return "New Text File"
         case .importFiles: return "Import Files"
+        case .mountFolder: return "Mount Folder"
         case .cloud:       return "Cloud"
         case .wifi:        return "Wi-Fi Transfer"
         case .drop:        return "Mac Drop"
@@ -30,6 +31,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .newFolder:   return "folder.badge.plus"
         case .newFile:     return "doc.badge.plus"
         case .importFiles: return "square.and.arrow.down"
+        case .mountFolder: return "externaldrive.badge.plus"
         case .cloud:       return "icloud"
         case .wifi:        return "wifi"
         case .drop:        return "macbook.and.iphone"
@@ -42,6 +44,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .newFolder:   return .blue
         case .newFile:     return .teal
         case .importFiles: return .orange
+        case .mountFolder: return .mint
         case .cloud:       return .cyan
         case .wifi:        return .purple
         case .drop:        return .pink
@@ -96,12 +99,21 @@ private struct LibraryActionsModifier: ViewModifier {
 
     @State private var open = false
     @State private var showImporter = false
+    @State private var showMountPicker = false
     @State private var showCloud = false
     @State private var showWiFi = false
     @State private var showDrop = false
     @State private var showNewFile = false
     @State private var newFileName = "Untitled.txt"
     @State private var errorText: String?
+
+    /// "Mount Folder" is offered at the Library root and in Documents/Mount.
+    private var actions: [LibraryAction] {
+        if cloud { return [.newFolder, .importFiles] }
+        let atRoot = directory.standardizedFileURL.path == LibraryStore.documents.standardizedFileURL.path
+        let atList = LibraryMounts.isListFolder(directory)
+        return LibraryAction.allCases.filter { atRoot || atList || $0 != .mountFolder }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -117,7 +129,7 @@ private struct LibraryActionsModifier: ViewModifier {
                     }
                     if !hidden {
                         LibraryActionsFAB(open: $open,
-                                          actions: cloud ? [.newFolder, .importFiles] : LibraryAction.allCases,
+                                          actions: actions,
                                           perform: perform,
                                           showsScrim: false)
                             .padding(.trailing, 20)
@@ -141,6 +153,21 @@ private struct LibraryActionsModifier: ViewModifier {
                     let err = await Task.detached { LibraryFileOps.importItems(urls, into: dir) }.value
                     errorText = err
                     reload()
+                }
+            }
+            // Mount Folder: pick a folder in the Files app and keep a bookmark to it. Nothing is copied.
+            // (Own importer on a background view: two .fileImporter modifiers on one view clash in SwiftUI.)
+            .background {
+                Color.clear.fileImporter(isPresented: $showMountPicker,
+                                         allowedContentTypes: [.folder],
+                                         allowsMultipleSelection: true) { result in
+                    guard case .success(let urls) = result else { return }
+                    Task {
+                        let err = await Task.detached { LibraryMounts.shared.add(urls) }.value
+                        if let err { errorText = err }
+                        else { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+                        reload()
+                    }
                 }
             }
             .sheet(isPresented: $showCloud, onDismiss: reload) {
@@ -174,6 +201,7 @@ private struct LibraryActionsModifier: ViewModifier {
         case .newFolder:   onNewFolder()
         case .newFile:     newFileName = "Untitled.txt"; showNewFile = true
         case .importFiles: if cloud { onCloudImport() } else { showImporter = true }
+        case .mountFolder: showMountPicker = true
         case .cloud:       showCloud = true
         case .wifi:        showWiFi = true
         case .drop:        showDrop = true

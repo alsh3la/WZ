@@ -511,6 +511,7 @@ public final class PlaybackEngine {
     /// answer is merged into `pluginSources` as it arrives; pick one with `switchSource`.
     public func loadPluginSources() {
         guard let episode, !pluginsLoading, !pluginsLoaded else { return }
+        if LocalMediaPlayback.fileURL(episodeID: episode.id) != nil { pluginsLoaded = true; return }   // Library file
         pluginsLoading = true
         let id = episode.id
         pluginTask = Task { [weak self] in
@@ -697,8 +698,14 @@ public final class PlaybackEngine {
     // MARK: Pipeline
 
     private func run(_ episode: Episode, startAt: TimeInterval?) async {
-        offerSubtitles(embedded: [], for: episode)   // subtitle search runs alongside the stream search
         let local = DownloadManager.shared.localSource(scope: progressScope, episodeID: episode.id)
+        // A video opened from the Library tab: play the file and nothing else. No add-on or subtitle service
+        // is asked, since the episode id is a file path, not a title id.
+        if LocalMediaPlayback.fileURL(episodeID: episode.id) != nil {
+            await runLibraryFile(episode, source: local, startAt: startAt)
+            return
+        }
+        offerSubtitles(embedded: [], for: episode)   // subtitle search runs alongside the stream search
         if let local { sources = [local] }           // listed first in Sources
         startCollecting(for: episode)
         do {
@@ -715,6 +722,23 @@ public final class PlaybackEngine {
             // superseded by a newer play()
         } catch {
             state = .failed(error.localizedDescription)
+        }
+    }
+
+    private func runLibraryFile(_ episode: Episode, source local: StreamSource?, startAt: TimeInterval?) async {
+        guard let local else {
+            state = .failed("“\(episode.title)” is no longer in the Library.")
+            return
+        }
+        sources = [local]
+        pendingFraction = nil
+        do {
+            let resume = startAt ?? progress.resumePosition(for: pkey(episode.id))
+            try await startFirstWorking([local], resume: resume)
+        } catch is CancellationError {
+            // superseded by a newer play()
+        } catch {
+            state = .failed("Couldn't play “\(episode.title)”. The file may be damaged or in a format VLC can't read.")
         }
     }
 
@@ -1225,7 +1249,9 @@ public final class PlaybackEngine {
     }
 
     /// Plugin and Custom URL streams aren't in the add-on list and have no "fresh link" path.
-    static func isPinned(_ s: StreamSource) -> Bool { s.isPlugin || s.addonID == "custom" || s.addonID == "download" }
+    static func isPinned(_ s: StreamSource) -> Bool {
+        s.isPlugin || s.addonID == "custom" || s.addonID == "download" || s.addonID == LocalMediaPlayback.scope
+    }
 
     /// Same link, up to `recoverySteps` times, with a short back-off and a bigger cache each time.
     /// If it stays dead the player stops with a clear message instead of jumping to another add-on.

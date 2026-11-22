@@ -119,6 +119,7 @@
 		53F4D05E3085CF560019CA91 /* RSChatFileBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D05D3085CF560019CA91 /* RSChatFileBridge.swift */; };
 		53F4D0833085F9920019CA91 /* DropTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D0823085F9920019CA91 /* DropTransfer.swift */; };
 		53F4D0853085F9D90019CA91 /* LibraryDropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D0843085F9D90019CA91 /* LibraryDropView.swift */; };
+		53F8126D30B2E3820040FD28 /* LibraryMountItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F8126C30B2E3810040FD28 /* LibraryMountItem.swift */; };
 		53F92955308960250079E1A5 /* LibraryAudioPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F92954308960250079E1A5 /* LibraryAudioPicker.swift */; };
 		53F92957308964B70079E1A5 /* LyricsEmbedder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F92956308964B70079E1A5 /* LyricsEmbedder.swift */; };
 		53F9295930897A0F0079E1A5 /* TranscribedLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F9295830897A0F0079E1A5 /* TranscribedLine.swift */; };
@@ -357,6 +358,7 @@
 		53F4D05D3085CF560019CA91 /* RSChatFileBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSChatFileBridge.swift; sourceTree = "<group>"; };
 		53F4D0823085F9920019CA91 /* DropTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropTransfer.swift; sourceTree = "<group>"; };
 		53F4D0843085F9D90019CA91 /* LibraryDropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDropView.swift; sourceTree = "<group>"; };
+		53F8126C30B2E3810040FD28 /* LibraryMountItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMountItem.swift; sourceTree = "<group>"; };
 		53F92954308960250079E1A5 /* LibraryAudioPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAudioPicker.swift; sourceTree = "<group>"; };
 		53F92956308964B70079E1A5 /* LyricsEmbedder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsEmbedder.swift; sourceTree = "<group>"; };
 		53F9295830897A0F0079E1A5 /* TranscribedLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscribedLine.swift; sourceTree = "<group>"; };
@@ -981,6 +983,7 @@
 		E7B50E638E7374DAD096A936 /* FileManager */ = {
 			isa = PBXGroup;
 			children = (
+				53F8126C30B2E3810040FD28 /* LibraryMountItem.swift */,
 				534CABBA309C01C20027DA51 /* LibraryWeather.swift */,
 				53F7670A308AE1C500624479 /* Build-in text Editor */,
 				53F4D06A3085DA360019CA91 /* Core */,
@@ -1294,6 +1297,7 @@
 				2D346C6A2328C188BF8C3F1B /* LibraryZip.swift in Sources */,
 				AC12947C90C6E1FDF2A47259 /* LoadoutChangeMonitor.swift in Sources */,
 				DC4D69EC8303C05CB7FE97DA /* LocalSubtitleMatcher.swift in Sources */,
+				53F8126D30B2E3820040FD28 /* LibraryMountItem.swift in Sources */,
 				53C4571C30A70940000F615F /* BrowserTopBarStyle.swift in Sources */,
 				53A0C8B0308D291D005E3AAE /* StremioRules.swift in Sources */,
 				816337BB8E267AA8104E3ADF /* LyricsCorrectorHostView.swift in Sources */,

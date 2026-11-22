@@ -91,7 +91,10 @@ final class StreamingHub {
         engine.ownAddonID = AddonMixing.isOn ? nil : detail.addonID
         engine.linkedAddonID = links.link(for: Self.itemKey(for: detail))?.addonID
         beginBackdrop(for: detail)
-        history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
+        // Library files have no add-on page to return to, so they stay out of Continue Watching.
+        if detail.addonID != LocalMediaPlayback.scope {
+            history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
+        }
         engine.play(episode, queue: detail.episodes.filter { !$0.isFiller }, scope: detail.addonID)   // added rows never auto-play
         OrientationController.lockLandscape()   // landscape from the first frame of the boot screen
         showPlayer = true
@@ -123,6 +126,8 @@ final class StreamingHub {
     private func beginBackdrop(for detail: MediaDetail) {
         let tmdb = TMDBStore.shared
         let fallback = detail.background ?? detail.poster
+        // Library file: no TMDB lookup (the "title" is just a file name).
+        guard detail.addonID != LocalMediaPlayback.scope else { playingBackdrop = nil; return }
         if let custom = backdrops.url(for: Self.itemKey(for: detail)) {   // the user's own pick wins
             playingBackdrop = custom
             return
@@ -310,6 +315,8 @@ final class StreamingHub {
         engine.progress.save(id: ProgressStore.key(detail.addonID, ep.id), position: engine.position, duration: engine.duration)
         let entry = engine.progress.entry(for: ProgressStore.key(detail.addonID, ep.id))
         let finished = entry?.watched ?? false
+        // Library file: progress is saved above (resume works), but no Continue Watching tile.
+        guard detail.addonID != LocalMediaPlayback.scope else { return }
 
         let itemKey = Self.itemKey(for: detail)
 

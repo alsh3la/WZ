@@ -66,6 +66,9 @@ private struct LibraryActionsHost: ViewModifier {
 struct LibraryView: View {
     @Binding var path: NavigationPath
     var bottomInset: CGFloat = 0
+    /// The app's one player hub. The Library presents the player itself: StreamingRootView (which normally
+    /// does) isn't on screen while this tab is.
+    @State private var hub = StreamingHub.shared
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -83,6 +86,10 @@ struct LibraryView: View {
                                       onOpen: { path.append($0) },
                                       onPop: { n in path.removeLast(min(n, path.count)) })
                 }
+        }
+        .environment(hub)
+        .fullScreenCover(isPresented: $hub.showPlayer) {
+            StreamPlayerView().environment(hub)
         }
         .preferredColorScheme(.dark)
         .tint(LibraryTheme.accent)
@@ -124,6 +131,7 @@ struct LibraryFolderView: View {
     @State private var selecting = false
     @State private var selection: Set<URL> = []
     @State private var confirmDelete = false
+    @State private var externalDelete: [URL] = []   // items inside mounted folders (permanent delete, confirmed)
     @State private var moveItems: [URL] = []
     @State private var copyItems: [URL] = []
     @State private var chatFiles: [URL] = []
@@ -272,7 +280,10 @@ struct LibraryFolderView: View {
         rememberSearch()
         let e = entry(for: h)
         if e.isDirectory { pushChain(to: e.url) }
-        else { open(e, query: h.snippet != nil ? LibraryQuery(trimmedQuery).texts.first : nil) }
+        else {
+            let q = h.snippet != nil ? LibraryQuery(trimmedQuery).texts.first : nil
+            ensureLocal(e) { open(e, query: q) }
+        }
     }
 
     /// Pushes every folder between here and `dir`, so Back walks up one level at a time.
@@ -409,14 +420,14 @@ struct LibraryFolderView: View {
         }
         .sheet(isPresented: Binding(get: { !moveItems.isEmpty },
                                     set: { if !$0 { moveItems = [] } })) {
-            LibraryMovePicker(items: moveItems, startAt: url) { items, dest in
+            LibraryMovePicker(items: moveItems, startAt: pickerStart) { items, dest in
                 move(items, to: dest)
             }
             .presentationDetents([.large])
         }
         .sheet(isPresented: Binding(get: { !copyItems.isEmpty },
                                     set: { if !$0 { copyItems = [] } })) {
-            LibraryMovePicker(items: copyItems, startAt: url, mode: .copy) { items, dest in
+            LibraryMovePicker(items: copyItems, startAt: pickerStart, mode: .copy) { items, dest in
                 copy(items, to: dest)
             }
             .presentationDetents([.large])
@@ -436,7 +447,7 @@ struct LibraryFolderView: View {
             }
         }
         .sheet(item: $extractItem) { e in
-            LibraryMovePicker(items: [e.url], startAt: url, mode: .extract) { _, dest in
+            LibraryMovePicker(items: [e.url], startAt: pickerStart, mode: .extract) { _, dest in
                 unzip(e, into: dest)
             }
             .presentationDetents([.large])
@@ -480,6 +491,16 @@ struct LibraryFolderView: View {
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Move to Trash", role: .destructive) { deleteSelected() }
             Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Permanently delete \(externalDelete.count) item\(externalDelete.count == 1 ? "" : "s")?",
+                            isPresented: Binding(get: { !externalDelete.isEmpty },
+                                                 set: { if !$0 { externalDelete = [] } }),
+                            titleVisibility: .visible,
+                            presenting: externalDelete) { items in
+            Button("Delete Permanently", role: .destructive) { deleteExternal(items) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Items inside a mounted folder skip the Library Trash and can't be restored.")
         }
     }
 
@@ -545,6 +566,7 @@ struct LibraryFolderView: View {
     private var heroEyebrow: String? {
         if selecting { return "Selection" }
         if !isRoot {
+            if LibraryMounts.shared.isRoot(url) { return "Mounted folder" }
             let parent = url.deletingLastPathComponent()
             return parent.path == LibraryStore.documents.path ? "Library" : parent.lastPathComponent
         }
@@ -577,6 +599,7 @@ struct LibraryFolderView: View {
     }
 
     private var pathComponents: [String] {
+        if let mounted = LibraryMounts.shared.components(for: url) { return mounted }
         let base = LibraryStore.documents.path
         guard url.path.hasPrefix(base) else { return [url.lastPathComponent] }
         return url.path.dropFirst(base.count).split(separator: "/").map(String.init)
@@ -868,7 +891,9 @@ struct LibraryFolderView: View {
         } else {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                fileSheet = e
+                ensureLocal(e) {
+                    if LibraryFileType.quick(e.url) == .video { playVideo(e) } else { fileSheet = e }
+                }
             } label: { content() }.buttonStyle(OrbitPressStyle(scale: 0.98))
         }
     }
@@ -878,6 +903,7 @@ struct LibraryFolderView: View {
     private func open(_ e: LibraryEntry, query: String? = nil) {
         let info = LibraryFileDetector.info(for: e.url)
         if info.type == .audio { playInMusicTab(e); return }
+        if info.type == .video { playVideo(e); return }
         if info.prefersEditor || (query != nil && info.isText) { openEditor(e, query: query); return }
         if QLPreviewController.canPreview(e.url as NSURL) { preview(e); return }
         if info.isText { openEditor(e, query: query); return }
@@ -900,6 +926,19 @@ struct LibraryFolderView: View {
                                         userInfo: ["url": e.url, "queue": queue])
     }
 
+    /// Opens a video (mkv, mp4, avi…) in Grim's player, the same call Downloads makes.
+    private func playVideo(_ e: LibraryEntry) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let id = LocalMediaPlayback.episodeID(for: e.url)
+        let title = e.url.deletingPathExtension().lastPathComponent
+        let episode = Episode(id: id, mediaID: id, type: "movie", title: title, season: 0, number: 0,
+                              thumbnail: nil, overview: nil)
+        let detail = MediaDetail(itemID: id, type: "movie", name: title, overview: "",
+                                 poster: nil, background: nil, genres: [], releaseInfo: nil,
+                                 episodes: [episode], addonID: LocalMediaPlayback.scope)
+        StreamingHub.shared.play(episode, in: detail)
+    }
+
     private func openEditor(_ e: LibraryEntry, query: String? = nil) {
         guard LibraryFileDetector.info(for: e.url).isText else {
             errorText = "\"\(e.name)\" isn't a text file, so it can't be opened in the editor."
@@ -913,7 +952,14 @@ struct LibraryFolderView: View {
     }
 
     private func subtitle(_ e: LibraryEntry) -> String {
+        if e.isDirectory && LibraryMounts.isListFolder(e.url) {
+            let n = LibraryMounts.shared.mountedURLs().count
+            return n == 0 ? "No mounted folders" : "\(n) mounted folder\(n == 1 ? "" : "s")"
+        }
         var parts: [String] = []
+        if e.isDirectory && LibraryMounts.shared.isRoot(e.url) {
+            parts.append(LibraryMounts.shared.isResolved(e.url) ? "Mounted" : "Mounted · unavailable")
+        }
         if e.isDirectory, let n = childCounts[e.url] { parts.append("\(n) item\(n == 1 ? "" : "s")") }
         if !e.isDirectory { parts.append(ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)) }
         if let m = e.modified { parts.append(m.formatted(date: .abbreviated, time: .omitted)) }
@@ -922,8 +968,22 @@ struct LibraryFolderView: View {
 
     @ViewBuilder
     private func menu(_ entry: LibraryEntry) -> some View {
+        if LibraryMounts.isListFolder(entry.url) {
+            Button { infoTarget = entry } label: { Label("Info", systemImage: "info.circle") }
+        } else if LibraryMounts.shared.isRoot(entry.url) {
+            mountMenu(entry)
+        } else {
+            standardMenu(entry)
+        }
+    }
+
+    @ViewBuilder
+    private func standardMenu(_ entry: LibraryEntry) -> some View {
         if !entry.isDirectory {
             let info = LibraryFileDetector.info(for: entry.url)
+            if info.type == .video {
+                Button { ensureLocal(entry) { playVideo(entry) } } label: { Label("Play", systemImage: "play.fill") }
+            }
             if info.isText {
                 Button { openEditor(entry) } label: { Label("Open in Editor", systemImage: "square.and.pencil") }
             }
@@ -958,6 +1018,60 @@ struct LibraryFolderView: View {
         Button { infoTarget = entry } label: { Label("Info", systemImage: "info.circle") }
         Divider()
         Button(role: .destructive) { delete(entry) } label: { Label("Move to Trash", systemImage: "trash") }
+    }
+
+    // MARK: Mounted folders (Files app, no copy)
+
+    @ViewBuilder
+    private func mountMenu(_ entry: LibraryEntry) -> some View {
+        Button { infoTarget = entry } label: { Label("Info", systemImage: "info.circle") }
+        Button(role: .destructive) { unmount([entry.url]) } label: {
+            Label("Unmount (files stay in place)", systemImage: "eject")
+        }
+    }
+
+    /// Move / Copy pickers browse the Library tree, never the outside folder a mount points to.
+    private var pickerStart: URL { LibraryMounts.shared.contains(url) ? LibraryStore.documents : url }
+
+    /// Removes the bookmark only. The folder and its files are untouched.
+    private func unmount(_ urls: [URL]) {
+        LibraryMounts.shared.remove(urls)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        driveUI.flash(DriveToast(kind: .success, title: "Unmounted",
+                                 detail: urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) folders"))
+        reload()
+    }
+
+    private func deleteExternal(_ urls: [URL]) {
+        externalDelete = []
+        Task {
+            let err = await Task.detached(priority: .userInitiated) { LibraryMounts.delete(urls) }.value
+            if let err { errorText = err }
+            hits.removeAll { h in urls.contains(h.url) }
+            reload()
+        }
+    }
+
+    /// A file in a mounted folder may exist only in the cloud (iCloud Drive, Dropbox…): fetch it, then continue.
+    private func ensureLocal(_ e: LibraryEntry, then action: @escaping () -> Void) {
+        guard !e.isDirectory, LibraryMounts.shared.contains(e.url), !LibraryMounts.isLocal(e.url) else {
+            action()
+            return
+        }
+        guard driveUI.transfer == nil else { errorText = "Wait for the current transfer to finish."; return }
+        let t = DriveTransfer(verb: "Downloading", count: 1)
+        t.tint = LibraryTheme.accent
+        t.begin(e.name, index: 1)
+        driveUI.transfer = t
+        let target = e.url
+        t.task = Task {
+            let err = await Task.detached(priority: .userInitiated) { LibraryMounts.download(target) }.value
+            driveUI.transfer = nil
+            if t.cancelling { return }
+            if let err { errorText = err; return }
+            reload()
+            action()
+        }
     }
 
     // MARK: Selection
@@ -1019,11 +1133,13 @@ struct LibraryFolderView: View {
     // MARK: Actions
 
     private func reload() {
-        entries = LibraryStore.entries(in: url)
+        entries = LibraryStore.entries(in: url, isRoot: isRoot)
         let dir = url
         let dirs = entries.filter(\.isDirectory).map(\.url)
         Task {
-            let size = await Task.detached(priority: .utility) { LibraryStore.footprint(of: dir) }.value
+            let size = await Task.detached(priority: .utility) {
+                LibraryMounts.shared.contains(dir) ? 0 : LibraryStore.footprint(of: dir)
+            }.value
             let counts = await Task.detached(priority: .utility) { LibraryStore.childCounts(dirs) }.value
             footprint = size
             childCounts = counts
@@ -1083,7 +1199,11 @@ struct LibraryFolderView: View {
         }
     }
 
-    private func beginRename(_ e: LibraryEntry) { renameTarget = e; renameText = e.name }
+    private func beginRename(_ e: LibraryEntry) {
+        if LibraryMounts.shared.isRoot(e.url) { errorText = "Rename mounted folders in the Files app."; return }
+        if LibraryMounts.isListFolder(e.url) { errorText = "The Mount folder can't be renamed."; return }
+        renameTarget = e; renameText = e.name
+    }
 
     // MARK: Zip / Unzip
 
@@ -1121,7 +1241,7 @@ struct LibraryFolderView: View {
         switch action {
         case .edit:          openEditor(e)
         case .view:          preview(e)
-        case .play:          playInMusicTab(e)
+        case .play:          if LibraryFileType.quick(e.url) == .video { playVideo(e) } else { playInMusicTab(e) }
         case .extract:       unzip(e)
         case .extractTo:     extractItem = e
         case .extractDelete: unzip(e, deleteSource: true)
@@ -1179,7 +1299,9 @@ struct LibraryFolderView: View {
                  outputs: [dest]) { _ in try FileManager.default.copyItem(at: source, to: dest) }
     }
 
-    private func move(_ items: [URL], to destDir: URL) {
+    private func move(_ requested: [URL], to destDir: URL) {
+        // a mount root and the Mount list folder can't be moved
+        let items = requested.filter { !LibraryMounts.shared.isRoot($0) && !LibraryMounts.isListFolder($0) }
         let destPath = destDir.resolvingSymlinksInPath().path
         let pairs: [(URL, URL)] = items.compactMap { src in
             guard src.deletingLastPathComponent().resolvingSymlinksInPath().path != destPath else { return nil }
@@ -1226,7 +1348,17 @@ struct LibraryFolderView: View {
     private func delete(_ e: LibraryEntry) { moveToTrash([e.url]) }
 
     /// Soft delete: items go to Documents/.Trash and can be undone for a few seconds (or restored from Trash).
-    private func moveToTrash(_ urls: [URL]) {
+    private func moveToTrash(_ requested: [URL]) {
+        // Mounted folders are never trashed: a mount root is only unmounted, and items inside a mount are
+        // deleted in place after a confirmation (moving them into Documents/.Trash would copy them).
+        let mounts = LibraryMounts.shared
+        let roots = requested.filter { mounts.isRoot($0) }
+        let external = requested.filter { !mounts.isRoot($0) && mounts.contains($0) }
+        let listBlocked = mounts.hasMounts && requested.contains { LibraryMounts.isListFolder($0) }
+        let urls = requested.filter { !mounts.contains($0) && !(listBlocked && LibraryMounts.isListFolder($0)) }
+        if listBlocked { errorText = "Unmount every folder in “Mount” before deleting it." }
+        if !roots.isEmpty { unmount(roots) }
+        if !external.isEmpty { externalDelete = external }
         var done: [LibraryTrashItem] = []
         for u in urls {
             do { done.append(try LibraryTrash.trash(u)) }

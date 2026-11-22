@@ -47,6 +47,7 @@ enum LibraryFolderPrefs {
         let docs = LibraryStore.documents
         let kept = map.filter { key, _ in
             key.isEmpty || FileManager.default.fileExists(atPath: docs.path + key)
+                || LibraryMounts.shared.contains(URL(fileURLWithPath: key))   // keep prefs of mounted folders
         }
         if kept.count != map.count { write(kept) }
     }

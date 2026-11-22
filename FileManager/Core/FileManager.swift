@@ -122,6 +122,11 @@ extension LibraryEntry {
         (["backup", "archive"],           "archivebox.fill",                         Color(hex: 0xF2C94C))
     ]
 
+    /// Mount list (Documents/Mount), a mounted folder, and a mounted folder that can't be reached.
+    private static let mountListColor    = Color(hex: 0x6E9BFF)
+    private static let mountColor        = Color(hex: 0x4FD1C5)
+    private static let mountOfflineColor = Color(hex: 0x8E8E93)
+
     private static let codeExtensions: Set<String> = [
         "swift", "js", "ts", "css", "html", "py", "sh", "c", "h", "m", "cpp", "java", "gpc"
     ]
@@ -130,6 +135,15 @@ extension LibraryEntry {
     fileprivate var style: (symbol: String, color: Color, themed: Bool) {
         switch kind {
         case .folder:
+            // Mounted folders (Files app) come first, so a mount called "Movies" still looks mounted.
+            if LibraryMounts.isListFolder(url) {
+                return ("externaldrive.fill.badge.plus", Self.mountListColor, false)
+            }
+            if LibraryMounts.shared.isRoot(url) {
+                return LibraryMounts.shared.isResolved(url)
+                    ? ("externaldrive.connected.to.line.below.fill", Self.mountColor, false)
+                    : ("externaldrive.badge.xmark", Self.mountOfflineColor, false)
+            }
             let n = name.lowercased()
             if let m = Self.folderStyles.first(where: { f in f.keys.contains { n.contains($0) } }) {
                 return (m.symbol, m.color, false)
