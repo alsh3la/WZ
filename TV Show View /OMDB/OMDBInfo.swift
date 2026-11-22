@@ -10,6 +10,9 @@
 //  • PosterLoader    – memory + disk cache for poster images
 //
 //  Get a free key at https://www.omdbapi.com/apikey.aspx
+//  The key comes from API Manager (APIKeySnapshot / .omdb): local override > keys.json on R2 >
+//  the old "omdb.apiKey" UserDefaults copy (migration only). OMDB only accepts the key as the
+//  `apikey` query item, so every request goes through APIKeyNetwork.session (no disk URLCache).
 //
 
 import SwiftUI
@@ -114,15 +117,22 @@ final class OMDBStore: ObservableObject {
     /// Bumps whenever the key changes so views re-run their lookups.
     @Published private(set) var generation = 0
     @Published private(set) var lastError: String?
-    @Published private(set) var apiKey: String
+    @Published private(set) var hasKey: Bool
 
-    private let keyDefaults = "omdb.apiKey"
     private var inflight: Set<String> = []
+    /// The key in use (never published, never logged).
+    private var secret: APISecret?
+    private var keyTask: Task<Void, Never>?
 
-    var hasKey: Bool { !apiKey.isEmpty }
+    /// The key itself. Kept so old call sites compile; keys are edited in API Manager now.
+    @available(*, deprecated, message: "Replace the key field with APIKeyManagerRow(.omdb). Use hasKey for checks.")
+    var apiKey: String { secret?.reveal() ?? "" }
+
+    private var currentKey: String { secret?.reveal() ?? "" }
 
     private init() {
-        apiKey = UserDefaults.standard.string(forKey: keyDefaults) ?? ""
+        secret = APIKeySnapshot.secret(.omdb)
+        hasKey = secret != nil
         let d = UserDefaults.standard
         var migrated = false
         if let data = d.data(forKey: "omdb.imdbOverrides.v2"),
@@ -137,15 +147,37 @@ final class OMDBStore: ObservableObject {
         }
         overrides = Self.activeOverrides(overrideRecords)
         if migrated { persistOverrides() }
+        keyTask = Task { [weak self] in
+            for await event in APIKeyEvents.shared.subscribe() {
+                guard case .keysChanged = event else { continue }
+                self?.keyMayHaveChanged()
+            }
+        }
     }
 
+    /// Saves a local override in API Manager (empty clears it; keys.json then applies again).
+    @available(*, deprecated, message: "Replace the key field with APIKeyManagerRow(.omdb).")
     func setKey(_ key: String) {
-        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        apiKey = k
-        UserDefaults.standard.set(k, forKey: keyDefaults)
+        try? APIKeyResolver.setOverrideNow(.omdb, value: key)
+        keyMayHaveChanged()
+    }
+
+    private func keyMayHaveChanged() {
+        let now = APIKeySnapshot.secret(.omdb)
+        guard now != secret else { return }
+        secret = now
+        hasKey = now != nil
         missing = []
         lastError = nil
         generation += 1
+    }
+
+    /// "Invalid API key!" starts the resync / auto-heal path. "Request limit reached!" does not.
+    private func note(_ message: String) -> String {
+        if message.localizedCaseInsensitiveContains("invalid api key") {
+            APIKeyNetwork.reportBadKey(.omdb, status: 401)
+        }
+        return APIKeyRedaction.scrub(message)
     }
 
     func info(for key: String) -> OMDBInfo? { items[key] }
@@ -265,9 +297,9 @@ final class OMDBStore: ObservableObject {
     func search(_ query: String, series: Bool) async -> (hits: [SearchHit], error: String?) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return ([], nil) }
-        guard hasKey else { return ([], "Add an OMDB API key first.") }
-        let apiKey = self.apiKey
-        return await Task.detached(priority: .userInitiated) {
+        guard hasKey else { return ([], "Add an OMDB API key in Settings › API Manager.") }
+        let apiKey = currentKey
+        let result: (hits: [SearchHit], error: String?) = await Task.detached(priority: .userInitiated) {
             var c = URLComponents(string: "https://www.omdbapi.com/")!
             c.queryItems = [
                 .init(name: "apikey", value: apiKey),
@@ -276,7 +308,7 @@ final class OMDBStore: ObservableObject {
             ]
             guard let url = c.url else { return ([], "Bad URL") }
             do {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                let (data, _) = try await APIKeyNetwork.session.data(from: url)
                 let r = try JSONDecoder().decode(SearchResponse.self, from: data)
                 if r.response == "True" { return (r.search ?? [], nil) }
                 let err = r.error ?? "Unknown error"
@@ -286,6 +318,7 @@ final class OMDBStore: ObservableObject {
                 return ([], error.localizedDescription)
             }
         }.value
+        return (result.hits, result.error.map(note))
     }
 
     /// Looks up `title` (and optional `year`), using memory → disk → network.
@@ -301,7 +334,7 @@ final class OMDBStore: ObservableObject {
         inflight.insert(key)
         defer { inflight.remove(key) }
 
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         let forcedID = overrides[key]
         let outcome = await Task.detached(priority: .userInitiated) {
             await Self.fetch(apiKey: apiKey, title: title, year: year, isSeries: isSeries, imdbID: forcedID)
@@ -318,7 +351,7 @@ final class OMDBStore: ObservableObject {
         case .notFound:
             missing.insert(key)
         case .failure(let message):
-            lastError = message   // transient / key problem: don't mark as missing
+            lastError = note(message)   // transient / key problem: don't mark as missing
         }
     }
 
@@ -345,7 +378,7 @@ final class OMDBStore: ObservableObject {
         guard let url = c.url else { return .failure("Bad URL") }
 
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            let (data, _) = try await APIKeyNetwork.session.data(from: url)
             let info = try JSONDecoder().decode(OMDBInfo.self, from: data)
             if info.response == "True" { return .found(info) }
             let err = info.error ?? "Unknown error"
@@ -360,9 +393,9 @@ final class OMDBStore: ObservableObject {
 
     /// Episodes per season as IMDb lists them (through OMDB): season 1, 2, 3 … Season 1 also tells how many seasons there are.
     func seasonSizes(imdbID: String) async -> (sizes: [Int], error: String?) {
-        guard hasKey else { return ([], "Add an OMDB API key first.") }
-        let apiKey = self.apiKey
-        return await Task.detached(priority: .userInitiated) { () async -> (sizes: [Int], error: String?) in
+        guard hasKey else { return ([], "Add an OMDB API key in Settings › API Manager.") }
+        let apiKey = currentKey
+        let result = await Task.detached(priority: .userInitiated) { () async -> (sizes: [Int], error: String?) in
             do {
                 let first = try await Self.fetchSeason(apiKey: apiKey, imdbID: imdbID, season: 1)
                 guard first.response == "True" else { return ([], first.error ?? "IMDb has no seasons for this id.") }
@@ -386,6 +419,7 @@ final class OMDBStore: ObservableObject {
                 return ([], error.localizedDescription)
             }
         }.value
+        return (result.sizes, result.error.map(note))
     }
 
     private nonisolated static func fetchSeason(apiKey: String, imdbID: String, season: Int) async throws -> OMDBSeasonResponse {
@@ -393,7 +427,7 @@ final class OMDBStore: ObservableObject {
         c.queryItems = [.init(name: "apikey", value: apiKey), .init(name: "i", value: imdbID),
                         .init(name: "Season", value: String(season))]
         guard let url = c.url else { throw URLError(.badURL) }
-        let (data, _) = try await URLSession.shared.data(from: url)
+        let (data, _) = try await APIKeyNetwork.session.data(from: url)
         return try JSONDecoder().decode(OMDBSeasonResponse.self, from: data)
     }
 

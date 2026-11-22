@@ -186,6 +186,7 @@ struct MainAppView: View {
     @AppStorage("watch.showsStreaming") private var watchShowsStreaming = false  // Watch tab shows the add-on streaming UI (StreamingRootView.swift)
     @AppStorage("watch.showsJellyfin") private var watchShowsJellyfin = false  // Watch tab shows Jellyfin instead of Movies / TV Shows (JellyfinSetupView.swift)
     @ObservedObject private var sharedRouter = IncomingURLRouter.shared
+    @State private var apiRouter = APIManagerRouter.shared  // API Manager from anywhere (APIManagerRouter.swift)
     @State private var cobaltRequest: CobaltRequest?  // Cobalt sheet opened from a shared social link
     @State private var importSummary: String?         // result of importing files shared into the app
     @State private var page: TabPage = .primary
@@ -369,6 +370,10 @@ struct MainAppView: View {
         }
         .sheet(item: $cobaltRequest) { request in
             CobaltView(engine: downloadEngine, initialURL: request.url.absoluteString, autoStart: true)
+        }
+        // API Manager opened by a service with no screen of its own (gates and UIKit present locally).
+        .sheet(item: $apiRouter.request) { request in
+            APIManagerSheet(initial: request.provider)
         }
         .tint(accentTheme.current.accent)
         .preferredColorScheme(.dark)

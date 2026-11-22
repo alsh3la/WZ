@@ -25,6 +25,11 @@
 //  Migration: the single token saved by earlier versions (Keychain account
 //  "github_uploader_token") and its repository settings become the first account automatically.
 //
+//  API Manager: GitHub is an `.external` provider. It shows "Signed in" when an account exists,
+//  Test re-verifies the active account, and every stored token is fed to the log redactor.
+//  Tokens are kept AfterFirstUnlockThisDeviceOnly (still readable by automations after the first
+//  unlock, never in backups); items saved by older builds are upgraded once.
+//
 
 import SwiftUI
 import Security
@@ -51,6 +56,7 @@ nonisolated enum GitHubAccountError: LocalizedError {
     case invalidToken
     case http(Int, String?)
     case unreadable
+    case keychain
 
     var errorDescription: String? {
         switch self {
@@ -58,6 +64,7 @@ nonisolated enum GitHubAccountError: LocalizedError {
         case .invalidToken:        return "GitHub rejected this token. Check it hasn't expired or been revoked."
         case .http(let c, let m):  return "GitHub returned HTTP \(c)" + (m.map { ": \($0)" } ?? ".")
         case .unreadable:          return "GitHub sent an unreadable response."
+        case .keychain:            return "Couldn't save the token in the Keychain."
         }
     }
 }
@@ -70,6 +77,7 @@ nonisolated enum GitHubTokenStore {
     static let activeKey = "github_active_account"
     private static let legacyAccount = "github_uploader_token"
     private static let legacySettingsKey = "github_uploader_settings"
+    private static let accessibilityFlag = "github_tokens_thisDeviceOnly.v1"
 
     // MARK: Active token (used everywhere a token is needed)
 
@@ -117,16 +125,42 @@ nonisolated enum GitHubTokenStore {
         return value
     }
 
-    static func setToken(_ value: String, for id: UUID) {
-        deleteToken(for: id)
-        let item: [String: Any] = [
-            kSecClass as String:          kSecClassGenericPassword,
-            kSecAttrService as String:    service,
-            kSecAttrAccount as String:    id.uuidString,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,   // automations after unlock
-            kSecValueData as String:      Data(value.utf8)
+    /// Updates the item in place (adds it when missing), so a failed write never loses the old token.
+    @discardableResult
+    static func setToken(_ value: String, for id: UUID) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String:       kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id.uuidString
         ]
-        SecItemAdd(item as CFDictionary, nil)
+        let attrs: [String: Any] = [
+            kSecValueData as String:      Data(value.utf8),
+            // Automations still run after the first unlock; ThisDeviceOnly keeps it out of backups.
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attrs) { _, new in new } as CFDictionary, nil)
+        }
+        return status == errSecSuccess
+    }
+
+    /// Every stored token (for the API Manager log redactor only).
+    static func allTokens() -> [String] {
+        loadAccounts().map { token(for: $0.id) }.filter { !$0.isEmpty }
+    }
+
+    /// Items written by builds before API Manager were AfterFirstUnlock (included in backups).
+    private static func upgradeAccessibilityIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: accessibilityFlag) else { return }
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service]
+        let attrs: [String: Any] = [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        // Retried next launch if the Keychain was locked (errSecInteractionNotAllowed).
+        if status == errSecSuccess || status == errSecItemNotFound {
+            UserDefaults.standard.set(true, forKey: accessibilityFlag)
+        }
     }
 
     static func deleteToken(for id: UUID) {
@@ -146,6 +180,7 @@ nonisolated enum GitHubTokenStore {
     // MARK: Migration from the single-token version
 
     static func migrateIfNeeded() {
+        upgradeAccessibilityIfNeeded()
         guard loadAccounts().isEmpty else { return }
         let query: [String: Any] = [
             kSecClass as String:       kSecClassGenericPassword,
@@ -215,11 +250,14 @@ final class GitHubAccountStore: ObservableObject {
         } else {
             account = GitHubAccount(id: UUID(), login: info.login, name: info.name, avatarURL: info.avatarURL,
                                     scopes: info.scopes, added: Date(), lastVerified: Date())
-            accounts.append(account)
         }
-        GitHubTokenStore.setToken(token, for: account.id)
+        guard GitHubTokenStore.setToken(token, for: account.id) else {
+            throw GitHubAccountError.keychain
+        }
+        if !accounts.contains(where: { $0.id == account.id }) { accounts.append(account) }
         persist()
         switchTo(account.id)
+        Self.notifyAPIManager()
         return account
     }
 
@@ -239,6 +277,12 @@ final class GitHubAccountStore: ObservableObject {
             activeID = accounts.first?.id
             GitHubTokenStore.setActiveID(activeID)
         }
+        Self.notifyAPIManager()
+    }
+
+    /// API Manager status row + redactor follow account changes.
+    private static func notifyAPIManager() {
+        Task.detached(priority: .utility) { await APIKeyResolver.shared.externalChanged() }
     }
 
     /// Re-checks the stored token (login, avatar, scopes). Returns an error message, or nil.

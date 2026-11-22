@@ -16,7 +16,9 @@
 //   • Chat (OpenAI-style, + SSE streaming), image, video, TTS, STT, music, stems,
 //     translate, OCR, write / summarize / code / humanize / detect, models, health.
 //   • Async jobs (/v1/status/{job_id}/) are polled automatically.
-//   • API key lives in the Keychain (FreeAIKeyStore) — never hard-code it.
+//   • API key lives in API Manager (provider .freeAI): local override > keys.json on R2 > the old
+//     "ai.free.engine" Keychain item (migration only). FreeAIKeyStore keeps its API as a shim.
+//     A 401 / 403 is reported to API Manager, which resyncs keys.json once.
 //
 //  Usage
 //      try await FreeAIEngine.shared.setAPIKey("sk-free-…")          // once
@@ -30,7 +32,6 @@
 //
 
 import Foundation
-import Security
 
 // MARK: - Errors
 
@@ -168,33 +169,14 @@ nonisolated struct FreeAIResult: Sendable {
 // MARK: - Key store (Keychain)
 
 nonisolated enum FreeAIKeyStore {
-    private static let service = "ai.free.engine"
-    private static let account = "api-key"
+    /// The key API Manager resolves for Free.ai (nil when there is none).
+    static func load() -> String? { APIKeySnapshot.secret(.freeAI)?.reveal() }
 
-    private static var base: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
-    }
+    /// Saves a local override (Keychain, this device only).
+    static func save(_ key: String) { try? APIKeyResolver.setOverrideNow(.freeAI, value: key) }
 
-    static func load() -> String? {
-        var q = base
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
-    }
-
-    static func save(_ key: String) {
-        delete()
-        var q = base
-        q[kSecValueData as String] = Data(key.utf8)
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(q as CFDictionary, nil)
-    }
-
-    static func delete() { SecItemDelete(base as CFDictionary) }
+    /// Clears the local override. A key from keys.json on R2 still applies afterwards.
+    static func delete() { try? APIKeyResolver.setOverrideNow(.freeAI, value: nil) }
 }
 
 // MARK: - Engine
@@ -206,7 +188,8 @@ actor FreeAIEngine {
     static let defaultChatModel = "qwen7b"
 
     private let session: URLSession
-    private(set) var apiKey: String?
+    /// Read on every request, so a key synced from R2 (or fixed after a 401) applies at once.
+    var apiKey: String? { FreeAIKeyStore.load() }
 
     init(session: URLSession? = nil) {
         if let session {
@@ -217,7 +200,6 @@ actor FreeAIEngine {
             c.timeoutIntervalForResource = 600
             self.session = URLSession(configuration: c)
         }
-        self.apiKey = FreeAIKeyStore.load()
     }
 
     // MARK: Key
@@ -226,7 +208,6 @@ actor FreeAIEngine {
 
     func setAPIKey(_ key: String) {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        apiKey = k.isEmpty ? nil : k
         if k.isEmpty { FreeAIKeyStore.delete() } else { FreeAIKeyStore.save(k) }
     }
 
@@ -281,7 +262,8 @@ actor FreeAIEngine {
                     guard let http = resp as? HTTPURLResponse else { throw FreeAIError.decoding("no response") }
                     guard (200..<300).contains(http.statusCode) else {
                         var body = Data()
-                        for try await b in bytes { body.append(b) }
+                        for try await b in bytes { body.append(b); if body.count >= 8192 { break } }
+                        Self.reportIfBadKey(http.statusCode)
                         throw Self.error(status: http.statusCode, retryAfter: nil, data: body)
                     }
                     for try await line in bytes.lines {
@@ -483,12 +465,17 @@ actor FreeAIEngine {
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw FreeAIError.decoding("no response") }
         if (200..<300).contains(http.statusCode) { return data }
+        Self.reportIfBadKey(http.statusCode)
         let retryAfter = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "")
         if http.statusCode == 429, retry, let s = retryAfter, s <= 10 {
             try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000))
             return try await perform(req, retry: false)
         }
         throw Self.error(status: http.statusCode, retryAfter: retryAfter, data: data)
+    }
+
+    private static func reportIfBadKey(_ status: Int) {
+        if status == 401 || status == 403 { APIKeyNetwork.reportBadKey(.freeAI, status: status) }
     }
 
     private static func error(status: Int, retryAfter: TimeInterval?, data: Data) -> FreeAIError {

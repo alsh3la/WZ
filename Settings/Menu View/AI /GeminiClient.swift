@@ -7,6 +7,8 @@
 //    GET  /v1beta/models
 //
 //  The key goes in the `x-goog-api-key` header, never in the URL (URLs end up in logs).
+//  A bad key (401 / 403, or 400 API_KEY_INVALID) is reported to API Manager, which resyncs
+//  keys.json once; GeminiKeychain.load() then returns the new key on the next request.
 //
 
 import Foundation
@@ -77,6 +79,7 @@ final class GeminiClient: GeminiBackend, @unchecked Sendable {
                         if http.statusCode != 200 {
                             var data = Data()
                             for try await byte in bytes { data.append(byte); if data.count >= 8192 { break } }
+                            Self.reportIfBadKey(status: http.statusCode, body: data)
                             let error = GeminiError.from(status: http.statusCode, body: data)
                             if error.isRetryable, attempt < config.maxRetries {
                                 attempt += 1
@@ -128,7 +131,11 @@ final class GeminiClient: GeminiBackend, @unchecked Sendable {
                 let req = try urlRequest(path: Self.modelPath(model, action: "generateContent"), method: "POST", body: body)
                 let (data, response) = try await session.data(for: req)
                 guard let http = response as? HTTPURLResponse else { throw GeminiError.network("no HTTP response") }
-                guard http.statusCode == 200 else { throw GeminiError.from(status: http.statusCode, body: data) }
+                guard http.statusCode == 200 else {
+                    Self.reportIfBadKey(status: http.statusCode, body: data)
+                    throw GeminiError.from(status: http.statusCode, body: data)
+                }
+                APIKeyNetwork.reportGoodKey(.gemini)
                 return GeminiStreamEvent(try JSONDecoder().decode(GeminiResponse.self, from: data))
             } catch let error as GeminiError where error.isRetryable && attempt < config.maxRetries {
                 attempt += 1
@@ -150,15 +157,32 @@ final class GeminiClient: GeminiBackend, @unchecked Sendable {
             let req = try urlRequest(path: "models", method: "GET", body: nil, query: query)
             let (data, response) = try await session.data(for: req)
             guard let http = response as? HTTPURLResponse else { throw GeminiError.network("no HTTP response") }
-            guard http.statusCode == 200 else { throw GeminiError.from(status: http.statusCode, body: data) }
+            guard http.statusCode == 200 else {
+                Self.reportIfBadKey(status: http.statusCode, body: data)
+                throw GeminiError.from(status: http.statusCode, body: data)
+            }
             let page = try JSONDecoder().decode(GeminiModelList.self, from: data)
             all += page.models ?? []
             token = page.nextPageToken
         } while token != nil && all.count < 500
+        APIKeyNetwork.reportGoodKey(.gemini)
         return all
     }
 
     // MARK: Errors
+
+    /// 401, or a 400 / 403 whose body names the key (API_KEY_INVALID, API_KEY_SERVICE_BLOCKED …).
+    /// A plain 403 (region, model access) is not treated as a bad key.
+    static func isBadKey(status: Int, body: Data) -> Bool {
+        if status == 401 { return true }
+        guard status == 400 || status == 403,
+              let text = String(data: body.prefix(4096), encoding: .utf8) else { return false }
+        return text.contains("API_KEY_") || text.localizedCaseInsensitiveContains("API key not valid")
+    }
+
+    private static func reportIfBadKey(status: Int, body: Data) {
+        if isBadKey(status: status, body: body) { APIKeyNetwork.reportBadKey(.gemini, status: status) }
+    }
 
     static func map(_ error: Error) -> Error {
         if error is GeminiError { return error }

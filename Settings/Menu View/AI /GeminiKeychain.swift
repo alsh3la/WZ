@@ -10,37 +10,26 @@
 //  GeminiSettings.swift
 //  Gemini engine — API key (Keychain) and preferences (UserDefaults)
 //
+//  The key now lives in API Manager (provider .gemini): local override > keys.json on R2 >
+//  the old "gemini.api" Keychain item (migration only). GeminiKeychain keeps its API so every
+//  caller keeps compiling: load() reads APIKeySnapshot, save()/delete() write the local override.
+//
 
 import Foundation
-import Security
 
 enum GeminiKeychain {
-    private static let service = "gemini.api"
-    private static let account = "apiKey"
+    /// The key API Manager resolves for Gemini (nil when there is none).
+    static func load() -> String? { APIKeySnapshot.secret(.gemini)?.reveal() }
 
-    static func load() -> String? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account, kSecReturnData as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitOne]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
+    /// Saves a local override (Keychain, this device only). Returns false when the write failed.
     @discardableResult
     static func save(_ key: String) -> Bool {
-        delete()
-        let attributes: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                         kSecAttrAccount as String: account, kSecValueData as String: Data(key.utf8),
-                                         // Not in backups, not on other devices, readable once the phone was unlocked after boot.
-                                         kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+        (try? APIKeyResolver.setOverrideNow(.gemini, value: key)) != nil
     }
 
+    /// Clears the local override. A key from keys.json on R2 still applies afterwards.
     static func delete() {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account]
-        SecItemDelete(query as CFDictionary)
+        try? APIKeyResolver.setOverrideNow(.gemini, value: nil)
     }
 }
 
@@ -68,19 +57,32 @@ final class GeminiSettings: ObservableObject {
         translateTarget = d.string(forKey: "gemini.translateTarget") ?? "English"
         let budget = d.object(forKey: "gemini.thinking") as? Int ?? -1
         thinkingBudget = budget < 0 ? nil : budget
-        hasKey = !(GeminiKeychain.load() ?? "").isEmpty
+        hasKey = GeminiKeychain.load() != nil
+        keyTask = Task { [weak self] in
+            for await event in APIKeyEvents.shared.subscribe() {
+                guard case .keysChanged = event, let self else { continue }
+                let now = GeminiKeychain.load() != nil
+                if now != self.hasKey {
+                    self.hasKey = now
+                    if !now { self.availableModels = [] }
+                }
+            }
+        }
     }
+
+    private var keyTask: Task<Void, Never>?
 
     func saveKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        hasKey = GeminiKeychain.save(trimmed)
+        if GeminiKeychain.save(trimmed) { hasKey = true }
     }
 
+    /// Removes the local override. If keys.json has a Gemini key, that one is used again.
     func removeKey() {
         GeminiKeychain.delete()
-        hasKey = false
-        availableModels = []
+        hasKey = GeminiKeychain.load() != nil
+        if !hasKey { availableModels = [] }
     }
 
     func refreshModels(backend: GeminiBackend? = nil) async {

@@ -25,22 +25,28 @@ enum ReverseSearchProvider: String, CaseIterable, Hashable, Codable {
     var requiresAPIKey: Bool { self != .yandex }
 }
 
+/// Search source preference. The three key properties below are the OLD plaintext storage:
+/// keys now come from APIKeyResolver (Settings › API Manager). They stay only so any other caller
+/// still compiles, and are removed in P5 (see ROADMAP.md).
 enum ReverseImageSearchConfig {
     private static let imgbbKeyDefaultsKey = "ReverseImageSearch.imgbbAPIKey"
     private static let openWebNinjaKeyDefaultsKey = "ReverseImageSearch.openWebNinjaAPIKey"
     private static let serpApiKeyDefaultsKey = "ReverseImageSearch.serpApiAPIKey"
     private static let providerDefaultsKey = "ReverseImageSearch.provider"
 
+    @available(*, deprecated, message: "Use APIKeyResolver (Settings › API Manager).")
     static var imgbbAPIKey: String {
         get { UserDefaults.standard.string(forKey: imgbbKeyDefaultsKey) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: imgbbKeyDefaultsKey) }
     }
 
+    @available(*, deprecated, message: "Use APIKeyResolver (Settings › API Manager).")
     static var openWebNinjaAPIKey: String {
         get { UserDefaults.standard.string(forKey: openWebNinjaKeyDefaultsKey) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: openWebNinjaKeyDefaultsKey) }
     }
 
+    @available(*, deprecated, message: "Use APIKeyResolver (Settings › API Manager).")
     static var serpApiAPIKey: String {
         get { UserDefaults.standard.string(forKey: serpApiKeyDefaultsKey) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: serpApiKeyDefaultsKey) }
@@ -51,18 +57,22 @@ enum ReverseImageSearchConfig {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: providerDefaultsKey) }
     }
 
+    @available(*, deprecated, message: "Use APIKeyStatusCenter.shared.isAvailable(_:).")
     static var hasImgbbKey: Bool {
         !imgbbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    @available(*, deprecated, message: "Use APIKeyStatusCenter.shared.isAvailable(_:).")
     static var hasOpenWebNinjaKey: Bool {
         !openWebNinjaAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    @available(*, deprecated, message: "Use APIKeyStatusCenter.shared.isAvailable(_:).")
     static var hasSerpApiKey: Bool {
         !serpApiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    @available(*, deprecated, message: "Use APIKeyStatusCenter.shared.isAvailable(_:).")
     static var hasSelectedProviderKey: Bool {
         switch provider {
         case .yandex: return true
@@ -108,40 +118,38 @@ enum SearchState: Equatable {
 enum ImgBBError: LocalizedError {
     case encodingFailed
     case badResponse
+    case http(Int)
     case noURL
 
     var errorDescription: String? {
         switch self {
         case .encodingFailed: return "Couldn't prepare the image for upload."
         case .badResponse: return "Image host didn't respond correctly."
+        case .http(let code): return "Image host returned HTTP \(code)."
         case .noURL: return "Image host didn't return a URL."
         }
     }
 }
 
 enum ImgBBUploader {
-    static func upload(_ image: UIImage, expirationSeconds: Int = 600) async throws -> URL {
-        guard ReverseImageSearchConfig.hasImgbbKey else {
-            throw NSError(
-                domain: "ReverseImageSearch",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Add your ImgBB API key in Settings first."]
-            )
-        }
-
+    /// JPEG bytes ready for upload (done on the caller's actor, so only Data crosses into the request).
+    static func prepare(_ image: UIImage) throws -> Data {
         let resized = image.resizedForSearch(maxDimension: 1280)
+        guard let jpegData = resized.jpegData(compressionQuality: 0.75) else { throw ImgBBError.encodingFailed }
+        return jpegData
+    }
 
-        guard let jpegData = resized.jpegData(compressionQuality: 0.75) else {
-            throw ImgBBError.encodingFailed
-        }
-
+    /// Uploads to ImgBB with `key` (from APIKeyResolver). 401/403, or a 400 that names the key,
+    /// throws `APIKeyError.unauthorized(.imgbb, …)` so the resolver can resync and retry once.
+    static func upload(jpeg jpegData: Data, key: APISecret, expirationSeconds: Int = 600) async throws -> URL {
         var components = URLComponents(string: "https://api.imgbb.com/1/upload")!
         components.queryItems = [
-            URLQueryItem(name: "key", value: ReverseImageSearchConfig.imgbbAPIKey),
+            URLQueryItem(name: "key", value: key.reveal()),
             URLQueryItem(name: "expiration", value: String(expirationSeconds))
         ]
+        guard let url = components.url, url.scheme == "https" else { throw APIKeyError.insecureURL }
 
-        var request = URLRequest(url: components.url!)
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
 
@@ -157,8 +165,13 @@ enum ImgBBUploader {
         request.httpBody = body
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw ImgBBError.badResponse
+        guard let http = response as? HTTPURLResponse else { throw ImgBBError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            let text = (String(data: data.prefix(2048), encoding: .utf8) ?? "").lowercased()
+            if http.statusCode == 401 || http.statusCode == 403 || (http.statusCode == 400 && text.contains("key")) {
+                throw APIKeyError.unauthorized(.imgbb, http.statusCode)
+            }
+            throw ImgBBError.http(http.statusCode)
         }
 
         struct ImgBBResponse: Decodable {
@@ -246,8 +259,15 @@ final class ReverseImageSearchService: ObservableObject {
                 let matches: [ImageMatch]
 
                 if provider.requiresAPIKey {
+                    // Fail fast with a clear message before uploading anything.
+                    let resolver = APIKeyResolver.shared
+                    for id in provider.requiredKeys { _ = try await resolver.require(id) }
+
                     state = .uploading
-                    let hostedURL = try await ImgBBUploader.upload(image)
+                    let jpeg = try ImgBBUploader.prepare(image)
+                    let hostedURL = try await resolver.withKey(.imgbb) { key in
+                        try await ImgBBUploader.upload(jpeg: jpeg, key: key)
+                    }
                     guard !Task.isCancelled else { return }
 
                     state = .searching
@@ -263,7 +283,8 @@ final class ReverseImageSearchService: ObservableObject {
                 state = matches.isEmpty ? .error("No matches found for this image.") : .results(matches)
             } catch {
                 guard !Task.isCancelled else { return }
-                state = .error(error.localizedDescription)
+                // Provider bodies are embedded in some messages: never show a key.
+                state = .error(APIKeyRedaction.scrub(error))
             }
         }
     }
@@ -280,16 +301,21 @@ final class ReverseImageSearchService: ObservableObject {
         state = matches.isEmpty ? .error("No matches found for this image.") : .results(matches)
     }
 
-    private static func reverseSearch(imageURL: URL, provider: ReverseSearchProvider) async throws -> [ImageMatch] {
+    nonisolated private static func reverseSearch(imageURL: URL, provider: ReverseSearchProvider) async throws -> [ImageMatch] {
+        let resolver = APIKeyResolver.shared
         switch provider {
         case .yandex:
             // Not reachable from search(image:) since Yandex takes the raw image, but kept
             // exhaustive in case reverseSearch(imageURL:) is called directly elsewhere.
             throw NSError(domain: "ReverseImageSearch", code: -1, userInfo: [NSLocalizedDescriptionKey: "Yandex doesn't use a hosted URL."])
         case .openWebNinja:
-            return try await openWebNinjaSearch(imageURL: imageURL)
+            return try await resolver.withKey(.openWebNinja) { key in
+                try await openWebNinjaSearch(imageURL: imageURL, key: key)
+            }
         case .serpApi:
-            return try await serpApiSearch(imageURL: imageURL)
+            return try await resolver.withKey(.serpApi) { key in
+                try await serpApiSearch(imageURL: imageURL, key: key)
+            }
         }
     }
 
@@ -318,20 +344,13 @@ final class ReverseImageSearchService: ObservableObject {
         return driver
     }
 
-    private static func openWebNinjaSearch(imageURL: URL) async throws -> [ImageMatch] {
-        guard ReverseImageSearchConfig.hasOpenWebNinjaKey else {
-            throw NSError(
-                domain: "ReverseImageSearch",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Add your OpenWeb Ninja API key in Settings first."]
-            )
-        }
-
+    nonisolated private static func openWebNinjaSearch(imageURL: URL, key: APISecret) async throws -> [ImageMatch] {
         var components = URLComponents(string: "https://api.openwebninja.com/reverse-image-search/reverse-image-search")!
         components.queryItems = [URLQueryItem(name: "url", value: imageURL.absoluteString)]
 
         var request = URLRequest(url: components.url!)
-        request.setValue(ReverseImageSearchConfig.openWebNinjaAPIKey, forHTTPHeaderField: "x-api-key")
+        guard request.url?.scheme == "https" else { throw APIKeyError.insecureURL }
+        request.setValue(key.reveal(), forHTTPHeaderField: "x-api-key")
         request.timeoutInterval = 20
 
         let maxAttempts = 4
@@ -350,8 +369,10 @@ final class ReverseImageSearchService: ObservableObject {
                     return try JSONDecoder().decode(Envelope.self, from: data).data
                 }
 
+                if status == 401 || status == 403 { throw APIKeyError.unauthorized(.openWebNinja, status) }
+
                 guard status == 503 || status == 429, attempt < maxAttempts else {
-                    let body = String(data: data, encoding: .utf8) ?? "<no body>"
+                    let body = APIKeyRedaction.scrub(String(data: data, encoding: .utf8) ?? "<no body>")
                     throw NSError(
                         domain: "ReverseImageSearch",
                         code: status,
@@ -361,6 +382,8 @@ final class ReverseImageSearchService: ObservableObject {
 
                 let delay = UInt64(pow(2.0, Double(attempt))) * 500_000_000
                 try await Task.sleep(nanoseconds: delay)
+            } catch let error as APIKeyError {
+                throw error                                   // never retry a rejected key here
             } catch let error as NSError where error.domain == "ReverseImageSearch" {
                 throw error
             } catch {
@@ -374,29 +397,23 @@ final class ReverseImageSearchService: ObservableObject {
         throw lastError ?? URLError(.badServerResponse)
     }
 
-    private static func serpApiSearch(imageURL: URL) async throws -> [ImageMatch] {
-        guard ReverseImageSearchConfig.hasSerpApiKey else {
-            throw NSError(
-                domain: "ReverseImageSearch",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Add your SerpApi API key in Settings first."]
-            )
-        }
-
+    nonisolated private static func serpApiSearch(imageURL: URL, key: APISecret) async throws -> [ImageMatch] {
         var components = URLComponents(string: "https://serpapi.com/search")!
         components.queryItems = [
             URLQueryItem(name: "engine", value: "google_lens"),
             URLQueryItem(name: "url", value: imageURL.absoluteString),
-            URLQueryItem(name: "api_key", value: ReverseImageSearchConfig.serpApiAPIKey)
+            URLQueryItem(name: "api_key", value: key.reveal())
         ]
+        guard let url = components.url, url.scheme == "https" else { throw APIKeyError.insecureURL }
 
-        var request = URLRequest(url: components.url!)
+        var request = URLRequest(url: url)
         request.timeoutInterval = 20
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        if status == 401 || status == 403 { throw APIKeyError.unauthorized(.serpApi, status) }
         guard (200..<300).contains(status) else {
-            let body = String(data: data, encoding: .utf8) ?? "<no body>"
+            let body = APIKeyRedaction.scrub(String(data: data, encoding: .utf8) ?? "<no body>")
             throw NSError(
                 domain: "ReverseImageSearch",
                 code: status,

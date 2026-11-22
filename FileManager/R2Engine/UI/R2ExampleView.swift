@@ -20,7 +20,7 @@ public struct R2ExampleView: View {
                 .foregroundStyle(.tint)
             Text("Cloudflare R2 Browser Demo")
                 .font(.title2.bold())
-            Text("Sign in with an API token, access keys or Cloudflare OAuth, then upload, download, delete and copy presigned links.")
+            Text("Sign in with an API token or access keys, then upload, download, delete and copy presigned links.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

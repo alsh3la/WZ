@@ -83,7 +83,7 @@ public struct R2AuthView: View {
         } header: {
             Text("API token")
         } footer: {
-            Text("Create a token with “Workers R2 Storage: Edit”. The R2 access keys are derived from it automatically. The Account ID is only needed if the token can see more than one account.")
+            Text("Create a token with “Workers R2 Storage: Edit”. The R2 access keys are derived from it automatically. The Account ID is only needed if the token can see more than one account. This sign-in also fetches your synced API keys (Settings › API Manager).")
         }
         .listRowBackground(R2Theme.card)
         .autocorrectionDisabled()
@@ -107,7 +107,7 @@ public struct R2AuthView: View {
         } header: {
             Text("R2 S3 credentials")
         } footer: {
-            Text("Works for browsing and transferring files. Creating or deleting buckets additionally needs an API token — use the API Token method for that.")
+            Text("Works for browsing and transferring files, and for fetching your synced API keys. Creating or deleting buckets additionally needs an API token — use the API Token method for that.")
         }
         .listRowBackground(R2Theme.card)
         .autocorrectionDisabled()

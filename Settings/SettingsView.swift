@@ -6,7 +6,7 @@
 //    1. Profile         – avatar, name, live status chips (theme / Trakt / auto sync)
 //    2. Appearance      – Accent Theme, Title Bar & Layout
 //    3. Background      – custom wallpaper + where it shows
-//    4. Connections     – Trakt, Google Drive Sync, Auto Sync
+//    4. Connections     – Trakt, Google Drive Sync, API Manager, Auto Sync
 //    5. Data            – Import & Export
 //    6. About           – Check for Updates, version
 //
@@ -447,6 +447,18 @@ struct SettingsView: View {
                 } label: {
                     SettingsRow(icon: "icloud.and.arrow.up", title: "Google Drive Sync",
                                 subtitle: "Bookmarks, history, profile & background")
+                }
+                .buttonStyle(PressableRowStyle())
+
+                MenuRowDivider()
+
+                NavigationLink {
+                    APIManagerView()
+                } label: {
+                    SettingsRow(icon: "key.fill", title: "API Manager",
+                                subtitle: APIKeyStatusCenter.shared.summary,
+                                value: APIKeyStatusCenter.shared.attentionCount > 0
+                                    ? "\(APIKeyStatusCenter.shared.attentionCount) to fix" : nil)
                 }
                 .buttonStyle(PressableRowStyle())
 

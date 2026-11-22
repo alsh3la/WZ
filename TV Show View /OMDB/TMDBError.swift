@@ -15,6 +15,11 @@
 //  Show lookup: by IMDb ID when OMDB knows it (so "Edit Source" fixes thumbnails too),
 //  otherwise by title search.
 //
+//  The key comes from API Manager (APIKeySnapshot / .tmdb): local override > keys.json on R2 >
+//  the old "tmdb.apiKey" UserDefaults copy (migration only). A v4 token goes in the
+//  Authorization header; a v3 key has to go in the URL, so requests use APIKeyNetwork.session
+//  (no disk URLCache). A 401 starts the resync / auto-heal path.
+//
 
 import SwiftUI
 import UIKit
@@ -181,14 +186,16 @@ final class TMDBStore: ObservableObject {
         let name: String?
     }
 
-    @Published private(set) var apiKey: String
+    @Published private(set) var hasKey: Bool
     /// Bumps when the key changes so views re-run their lookups.
     @Published private(set) var generation = 0
     @Published private(set) var lastError: String?
     /// "tmdbShowID|season" -> episode number -> info
     @Published private(set) var seasons: [String: [Int: EpisodeInfo]] = [:]
 
-    private let keyDefaults = "tmdb.apiKey"
+    /// The key in use (never published, never logged).
+    private var secret: APISecret?
+    private var keyTask: Task<Void, Never>?
     private let idsDefaults = "tmdb.showIDs"
     private let overridesDefaults = "tmdb.imdbOverrides"          // v1: plain dictionary (migrated)
     private let overridesV2Defaults = "tmdb.imdbOverrides.v2"
@@ -202,10 +209,15 @@ final class TMDBStore: ObservableObject {
     private var missingBackdrops: Set<String> = []
     private var backdropTasks: [String: Task<BackdropOutcome, Never>] = [:]
 
-    var hasKey: Bool { !apiKey.isEmpty }
+    /// The key itself. Kept so old call sites compile; keys are edited in API Manager now.
+    @available(*, deprecated, message: "Replace the key field with APIKeyManagerRow(.tmdb). Use hasKey for checks.")
+    var apiKey: String { secret?.reveal() ?? "" }
+
+    private var currentKey: String { secret?.reveal() ?? "" }
 
     private init() {
-        apiKey = UserDefaults.standard.string(forKey: keyDefaults) ?? ""
+        secret = APIKeySnapshot.secret(.tmdb)
+        hasKey = secret != nil
         showIDs = (UserDefaults.standard.dictionary(forKey: idsDefaults) as? [String: Int]) ?? [:]
         backdropPaths = (UserDefaults.standard.dictionary(forKey: "tmdb.backdropPaths") as? [String: String]) ?? [:]
         let d = UserDefaults.standard
@@ -223,13 +235,26 @@ final class TMDBStore: ObservableObject {
             overrideRecords = [:]
         }
         if migrated { persistOverrides() }
+        keyTask = Task { [weak self] in
+            for await event in APIKeyEvents.shared.subscribe() {
+                guard case .keysChanged = event else { continue }
+                self?.keyMayHaveChanged()
+            }
+        }
     }
 
+    /// Saves a local override in API Manager (empty clears it; keys.json then applies again).
+    @available(*, deprecated, message: "Replace the key field with APIKeyManagerRow(.tmdb).")
     func setKey(_ key: String) {
-        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard k != apiKey else { return }
-        apiKey = k
-        UserDefaults.standard.set(k, forKey: keyDefaults)
+        try? APIKeyResolver.setOverrideNow(.tmdb, value: key)
+        keyMayHaveChanged()
+    }
+
+    private func keyMayHaveChanged() {
+        let now = APIKeySnapshot.secret(.tmdb)
+        guard now != secret else { return }
+        secret = now
+        hasKey = now != nil
         missingShows = []
         missingBackdrops = []
         lastError = nil
@@ -312,7 +337,7 @@ final class TMDBStore: ObservableObject {
     /// Makes sure the show is resolved and `season`'s episode list is loaded (memory → disk → network).
     func loadSeason(showKey: String, title: String, imdbID: String?, season: Int) async {
         guard hasKey else { return }
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         let rk = resolveKey(showKey, imdbID)
         let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
 
@@ -406,7 +431,7 @@ final class TMDBStore: ObservableObject {
         if let hit = backdropPaths[ck] { return Self.backdropURL(hit) }
         if missingBackdrops.contains(ck) { return nil }
 
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
         let task: Task<BackdropOutcome, Never>
         if let running = backdropTasks[ck] {
@@ -468,9 +493,9 @@ final class TMDBStore: ObservableObject {
     /// All TMDB backdrops of the best matching titles (IMDb id first when given, then title search).
     func searchBackdrops(_ query: String, preferSeries: Bool, imdbID: String?) async -> (hits: [BackdropHit], error: String?) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        guard hasKey else { return ([], "Add a TMDB key in Settings › API Manager.") }
         guard !q.isEmpty || imdbID != nil else { return ([], nil) }
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         return await Task.detached(priority: .userInitiated) { () async -> (hits: [BackdropHit], error: String?) in
             do {
                 var targets: [(kind: String, id: Int)] = []
@@ -534,8 +559,8 @@ final class TMDBStore: ObservableObject {
     func searchPosters(_ query: String, preferSeries: Bool) async -> (hits: [PosterHit], error: String?) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return ([], nil) }
-        guard hasKey else { return ([], "Add a TMDB API key first.") }
-        let apiKey = self.apiKey
+        guard hasKey else { return ([], "Add a TMDB key in Settings › API Manager.") }
+        let apiKey = currentKey
         return await Task.detached(priority: .userInitiated) { () async -> (hits: [PosterHit], error: String?) in
             async let movies = Self.searchOne("search/movie", q, apiKey: apiKey)
             async let shows = Self.searchOne("search/tv", q, apiKey: apiKey)
@@ -590,11 +615,11 @@ final class TMDBStore: ObservableObject {
     /// Failures are not cached, so they are retried the next time the page opens.
     func related(showKey: String, title: String, imdbID: String?, year: String?,
                  isSeries: Bool, limit: Int = 14) async -> (hits: [RelatedHit], error: String?) {
-        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        guard hasKey else { return ([], "Add a TMDB key in Settings › API Manager.") }
         let ck = (isSeries ? "tv|" : "movie|") + resolveKey(showKey, imdbID)
         if let hit = relatedCache[ck] { return (hit, nil) }
 
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
         let kind = isSeries ? "tv" : "movie"
 
@@ -724,10 +749,10 @@ final class TMDBStore: ObservableObject {
     /// Cast and key crew of a MOVIE. Looks the movie up by IMDb id (the user's pin wins), then by title (+ year).
     func movieCredits(showKey: String, title: String, imdbID: String?, year: String?)
         async -> (cast: [CastHit], crew: [CrewHit], error: String?) {
-        guard hasKey else { return ([], [], "Add a TMDB API key first.") }
+        guard hasKey else { return ([], [], "Add a TMDB key in Settings › API Manager.") }
         let ck = "credits|" + resolveKey(showKey, imdbID)
         if let c = creditsCache[ck] { return (c.cast, c.crew, nil) }
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
 
         let result = await Task.detached(priority: .userInitiated) { () async -> (cast: [CastHit], crew: [CrewHit], error: String?) in
@@ -780,9 +805,9 @@ final class TMDBStore: ObservableObject {
 
     /// A person's details and the titles they worked on (movies and TV, newest first).
     func person(id: Int) async -> (info: PersonInfo?, works: [WorkHit], error: String?) {
-        guard hasKey else { return (nil, [], "Add a TMDB API key first.") }
+        guard hasKey else { return (nil, [], "Add a TMDB key in Settings › API Manager.") }
         if let c = personCache[id] { return (c.info, c.works, nil) }
-        let apiKey = self.apiKey
+        let apiKey = currentKey
 
         let result = await Task.detached(priority: .userInitiated) { () async -> (info: PersonInfo?, works: [WorkHit], error: String?) in
             do {
@@ -869,10 +894,10 @@ final class TMDBStore: ObservableObject {
     /// (the user's pin wins), then by title (+ year). Failures are not cached.
     func trailers(showKey: String, title: String, imdbID: String?, year: String?,
                   isSeries: Bool) async -> (hits: [TrailerHit], error: String?) {
-        guard hasKey else { return ([], "Add a TMDB API key first.") }
+        guard hasKey else { return ([], "Add a TMDB key in Settings › API Manager.") }
         let ck = (isSeries ? "trailer-tv2|" : "trailer-movie|") + resolveKey(showKey, imdbID)
         if let hit = trailersCache[ck] { return (hit, nil) }
-        let apiKey = self.apiKey
+        let apiKey = currentKey
         let lookupIMDb = imdbOverride(for: showKey) ?? imdbID
         let kind = isSeries ? "tv" : "movie"
         let lang: [URLQueryItem] = [.init(name: "language", value: "en-US"),
@@ -946,11 +971,13 @@ final class TMDBStore: ObservableObject {
         var req = URLRequest(url: url)
         if bearer { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await APIKeyNetwork.session.data(for: req)
         if let http = resp as? HTTPURLResponse {
             switch http.statusCode {
             case 200..<300: break
-            case 401: throw TMDBError(message: "Invalid TMDB API key.")
+            case 401:
+                APIKeyNetwork.reportBadKey(.tmdb, status: 401)   // resync once; a new key bumps `generation`
+                throw TMDBError(message: "Invalid TMDB API key.")
             case 404: throw TMDBError(message: "Not found", notFound: true)
             case 429: throw TMDBError(message: "TMDB rate limit reached. Try again shortly.")
             default: throw TMDBError(message: "TMDB error (\(http.statusCode)).")
@@ -981,8 +1008,8 @@ final class TMDBStore: ObservableObject {
 
     /// Episodes per season (season 1, 2, 3 …; specials left out) as TMDB lists them. Used by Season Layout › Auto.
     func seasonSizes(showKey: String, title: String, imdbID: String?) async -> (sizes: [Int], error: String?) {
-        guard hasKey else { return ([], "Add a TMDB API key first.") }
-        let apiKey = self.apiKey
+        guard hasKey else { return ([], "Add a TMDB key in Settings › API Manager.") }
+        let apiKey = currentKey
         let lookup = imdbOverride(for: showKey) ?? imdbID
         return await Task.detached(priority: .userInitiated) { () async -> (sizes: [Int], error: String?) in
             do {

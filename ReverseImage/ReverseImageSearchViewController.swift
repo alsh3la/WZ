@@ -53,7 +53,12 @@ struct ReverseImageSearchView: View {
                         Button {
                             controller.presentAPIKeySheet()
                         } label: {
-                            Label("Search Settings", systemImage: "key")
+                            Label("Search Settings", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
+                            controller.presentAPIManager()
+                        } label: {
+                            Label("API Keys", systemImage: "key.fill")
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -93,10 +98,16 @@ struct ProviderSwitchTip: Tip {
     }
 }
 
-final class ReverseImageSearchViewController: UIViewController {
+final class ReverseImageSearchViewController: UIViewController, APIKeyBindable {
 
     private let service = ReverseImageSearchService()
     private var cancellables = Set<AnyCancellable>()
+    /// Live key status (APIKeyStatusCenter): the banner follows syncs and edits without a relaunch.
+    private var apiKeyTask: Task<Void, Never>?
+
+    var requiredProviders: [APIProviderID] { ReverseImageSearchConfig.provider.requiredKeys }
+
+    func apiKeysDidChange() { updateAPIKeyBanner() }
 
     private let providerSwitchTip = ProviderSwitchTip()
     private var tipObservationTask: Task<Void, Never>?
@@ -338,6 +349,7 @@ final class ReverseImageSearchViewController: UIViewController {
         bindService()
         render(.idle)
         observeProviderSwitchTip()
+        apiKeyTask = observeAPIKeys()
     }
 
     /// TipKit expects `Tips.configure()` to run once for the process lifetime, ideally in
@@ -394,8 +406,11 @@ final class ReverseImageSearchViewController: UIViewController {
             UIAction(title: "Sort Results", image: UIImage(systemName: "arrow.up.arrow.down")) { [weak self] _ in
                 self?.presentSortOptions()
             },
-            UIAction(title: "Search Settings", image: UIImage(systemName: "key")) { [weak self] _ in
+            UIAction(title: "Search Settings", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
                 self?.presentAPIKeySheet()
+            },
+            UIAction(title: "API Keys", image: UIImage(systemName: "key.fill")) { [weak self] _ in
+                self?.presentAPIManager()
             }
         ])
         navigationItem.rightBarButtonItems = [
@@ -541,7 +556,10 @@ final class ReverseImageSearchViewController: UIViewController {
     }
 
     private func wireActions() {
-        apiKeyBanner.onTap = { [weak self] in self?.presentAPIKeySheet() }
+        apiKeyBanner.onTap = { [weak self] in
+            guard let self else { return }
+            APIKeyUIKitBinder.presentManager(for: self.missingProviders.first, from: self)
+        }
         removeImageButton.addTarget(self, action: #selector(clearImage), for: .touchUpInside)
         addButton.addTarget(self, action: #selector(presentImagePicker), for: .touchUpInside)
         addButton.addTarget(self, action: #selector(addButtonTouchDown), for: .touchDown)
@@ -696,10 +714,11 @@ final class ReverseImageSearchViewController: UIViewController {
         present(UINavigationController(rootViewController: viewer), animated: true)
     }
 
+    /// Banner names exactly what's missing for the selected source; hidden while the engine loads.
     private func updateAPIKeyBanner() {
-        let provider = ReverseImageSearchConfig.provider
-        let hostingReady = provider.requiresAPIKey ? ReverseImageSearchConfig.hasImgbbKey : true
-        apiKeyBanner.isHidden = hostingReady && ReverseImageSearchConfig.hasSelectedProviderKey
+        let missing = missingProviders
+        apiKeyBanner.isHidden = missing.isEmpty
+        if !missing.isEmpty { apiKeyBanner.setText(APIKeyUIKitBinder.missingText(missing)) }
     }
 
     // MARK: Provider switcher (long-press the + button)
@@ -789,10 +808,18 @@ final class ReverseImageSearchViewController: UIViewController {
         present(picker, animated: true)
     }
 
+    /// Search Settings: source picker + key status rows (keys live in API Manager).
     @objc func presentAPIKeySheet() {
-        let sheet = APIKeyEntryViewController()
-        sheet.onDismiss = { [weak self] in self?.updateAPIKeyBanner() }
+        let sheet = SearchSettingsViewController()
+        sheet.onDismiss = { [weak self] in
+            self?.updateAPIKeyBanner()
+            self?.updateProviderSwitcher()
+        }
         present(UINavigationController(rootViewController: sheet), animated: true)
+    }
+
+    @objc func presentAPIManager() {
+        APIKeyUIKitBinder.presentManager(for: missingProviders.first, from: self)
     }
 
     @objc private func clearImage() {
@@ -814,6 +841,7 @@ final class ReverseImageSearchViewController: UIViewController {
 
     deinit {
         tipObservationTask?.cancel()
+        apiKeyTask?.cancel()
     }
 
     private func saveImage(_ image: UIImage, match: ImageMatch? = nil) {

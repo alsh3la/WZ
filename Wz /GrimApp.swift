@@ -52,6 +52,10 @@ struct Wz: App {
                 .streamSyncApprovalAlert()   // asks before merging another device's stream data
                 .thunderRootAlerts()         // result of opening a .thunder rules file
                 .task {
+                    // API keys: load overrides + the encrypted cache, then pull keys.json from R2 in
+                    // the background (APIKeySync; never blocks the rest of launch).
+                    await APIKeyStatusCenter.shared.start()
+                    Task { await APIKeyStatusCenter.shared.syncNow(.launch) }
                     ExtensionBridge.shared.activate()   // starts the extension receiver if it's turned on
                     // Thunder: find runs a crash interrupted, then start On Import / folder / schedule triggers.
                     await ThunderModel.shared.recoverAtLaunch()
@@ -73,6 +77,8 @@ struct Wz: App {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 Task { await DriveSyncEngine.shared.autoSyncIfDue() }
+                // keys.json check, throttled to once per 15 min inside APIKeySync.
+                Task { await APIKeyStatusCenter.shared.syncNow(.foreground) }
                 // Bookmarks saved from the share sheet while Grim was closed.
                 Task { @MainActor in BookmarkStore.shared.importPending() }
             }

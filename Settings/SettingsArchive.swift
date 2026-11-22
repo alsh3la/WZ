@@ -455,8 +455,8 @@ extension MiniZip {
 }
 
 /// Backs up / restores everything the app keeps on disk (Documents, Application Support and any other
-/// app-created Library folders) plus UserDefaults. Keychain items (e.g. Google sign-in tokens) and
-/// WebKit cookies are not included.
+/// app-created Library folders) plus UserDefaults. Keychain items (e.g. Google sign-in tokens),
+/// WebKit cookies and API keys are not included (API keys restore via R2 sync).
 enum FullBackup {
     /// 1 = original release (Documents + Application Support + defaults).
     /// 2 = adds Library folders, ZIP64, UTF-8 names, richer manifest, CRC-checked restore.
@@ -484,7 +484,7 @@ enum FullBackup {
         ]
         return [
             Root(name: "Documents", url: fm.urls(for: .documentDirectory, in: .userDomainMask)[0], excluded: backups),
-            Root(name: "ApplicationSupport", url: fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0], excluded: []),
+            Root(name: "ApplicationSupport", url: fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0], excluded: ["APIKeys"]),
             Root(name: "Library", url: fm.urls(for: .libraryDirectory, in: .userDomainMask)[0], excluded: libraryExcluded)
         ]
     }
@@ -550,7 +550,9 @@ enum FullBackup {
         var memory: [(name: String, data: Data)] = []
         var defaultsKeys = 0
         if let id = Bundle.main.bundleIdentifier,
-           let domain = UserDefaults.standard.persistentDomain(forName: id) {
+           let raw = UserDefaults.standard.persistentDomain(forName: id) {
+            // API keys never go into a backup; they restore via R2 sync (APIKeyBackupFilter.swift).
+            let domain = raw.filter { !APIKeyBackupFilter.isExcluded($0.key) }
             defaultsKeys = domain.count
             memory.append((defaultsName,
                            try PropertyListSerialization.data(fromPropertyList: domain, format: .binary, options: 0)))
@@ -631,7 +633,8 @@ enum FullBackup {
 
         if let defaults,
            let dict = try PropertyListSerialization.propertyList(from: defaults, format: nil) as? [String: Any] {
-            for (key, value) in dict where !key.hasPrefix("Apple") && !key.hasPrefix("NS") {
+            for (key, value) in dict where !key.hasPrefix("Apple") && !key.hasPrefix("NS")
+                && !APIKeyBackupFilter.isExcluded(key) {   // old zips can't re-inject plaintext keys
                 UserDefaults.standard.set(value, forKey: key)
             }
         }

@@ -4,14 +4,19 @@
 //
 //  Menu tab: entry point for app tools & settings.
 //
-//  UI now mirrors SettingsView:
-//    • Eyebrow-gradient + heavy rounded title header (avatar → Settings)
-//    • Icon + uppercase section headers, collapsible, with item counts
-//    • MenuGroupedSection rows with theme-coloured SettingsIconBadge
-//    • Section footer hint and centred app-name / version footer
+//  Card UI (same as the GitHub and Edge Push screens; pieces from EdgePushUI.swift):
+//    • Gradient greeting eyebrow + large title header, gradient-ringed avatar → Settings
+//      (the greeting, avatar ring and app-name footer keep the token gradient)
+//    • Search field + list ⇄ grid toggle
+//    • Quick Access card: pinned tools; long-press a tile to Move Left / Right or Unpin
+//    • One collapsible card per group, in this order:
+//        AI · Media · Downloads & Web · Developer · Utilities · General
+//      (collapsed cards are remembered in "Menu.collapsedCards")
+//    • While searching, a single Results card; Return opens a single match
+//    • App name / version footer
 //
-//  Behaviour is unchanged: live search, Quick Access pins, list ⇄ grid
-//  toggle, staggered reveal, haptics, Accent Theme support.
+//  Kept: live search, Quick Access pins ("Menu.pinned"), layout ("Menu.layout"),
+//  staggered reveal, haptics, every destination.
 //
 
 import SwiftUI
@@ -35,6 +40,8 @@ enum MenuRoute: String, Hashable {
     case cleaner
     case settings
     case linkInspector
+    case edgePush
+    case apiManager
 }
 
 // MARK: - VideoManagerView
@@ -100,27 +107,44 @@ private extension View {
     }
 }
 
-// MARK: - Press Style
+// MARK: - Groups
 
-/// Spring scale-down used on cards, tiles and the avatar.
-private struct MenuScaleButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.96
+/// Tool groups, in screen order. Each group is one card.
+private enum MenuGroup: String, CaseIterable, Identifiable {
+    case ai, media, web, developer, utilities, general
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ai:        return "AI"
+        case .media:     return "Media"
+        case .web:       return "Downloads & Web"
+        case .developer: return "Developer"
+        case .utilities: return "Utilities"
+        case .general:   return "General"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .ai:        return "sparkles"
+        case .media:     return "play.square.stack"
+        case .web:       return "arrow.down.circle"
+        case .developer: return "chevron.left.forwardslash.chevron.right"
+        case .utilities: return "wrench.and.screwdriver"
+        case .general:   return "gearshape"
+        }
     }
 }
 
 // MARK: - Row Model
 
-/// One tool row's static content. Kept as data (rather than one bespoke
-/// view per row) so list, grid and Quick Access all render from one source.
-/// Icon badges follow the Accent Theme, exactly like Settings rows.
+/// One tool's static content. Kept as data so list, grid, search and Quick Access all render
+/// from one source.
 private struct MenuToolRow: Identifiable {
     let id: MenuRoute
+    let group: MenuGroup
     let icon: String
     let title: String
     let subtitle: String
@@ -142,12 +166,13 @@ struct MenuView: View {
 
     @StateObject private var settingsStore = AppSettingsStore.shared
     @ObservedObject private var accentManager = AccentThemeManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @AppStorage("Menu.toolsCollapsed") private var toolsCollapsed = false
-    @AppStorage("Menu.generalCollapsed") private var generalCollapsed = false
     @AppStorage("Menu.layout") private var layoutRaw = MenuLayoutStyle.list.rawValue
-    /// Comma-separated `MenuRoute` raw values, in the order they were pinned.
+    /// Comma-separated `MenuRoute` raw values, in Quick Access order.
     @AppStorage("Menu.pinned") private var pinnedRaw = ""
+    /// Comma-separated card ids ("quick" or a `MenuGroup` raw value) that are collapsed.
+    @AppStorage("Menu.collapsedCards") private var collapsedRaw = ""
     /// Toggled from Settings → Background → "Show on Menu".
     @AppStorage("settings.showBackgroundOnMenu") private var showBackgroundOnMenu = true
 
@@ -155,52 +180,55 @@ struct MenuView: View {
     @State private var appeared = false
     @FocusState private var searchFocused: Bool
 
-    private let toolRows: [MenuToolRow] = [
-        .init(id: .gemini, icon: "sparkles", title: "Gemini",
+    /// Every tool, grouped and ordered as shown.
+    private let allRows: [MenuToolRow] = [
+        // AI
+        .init(id: .gemini, group: .ai, icon: "sparkles", title: "Gemini",
               subtitle: "AI assistant with your documents"),
-        .init(id: .freeAI, icon: "bolt.circle", title: "Free.ai",
+        .init(id: .freeAI, group: .ai, icon: "bolt.circle", title: "Free.ai",
               subtitle: "Free AI chat · 575 models"),
-        .init(id: .lyricsCorrector, icon: "waveform", title: "Lyrics Timestamp Corrector",
+        // Media
+        .init(id: .lyricsCorrector, group: .media, icon: "waveform", title: "Lyrics Timestamp Corrector",
               subtitle: "Upload & correct synced lyrics"),
-        .init(id: .tineyeSearch, icon: "arrow.2.squarepath", title: "Reverse Search",
-              subtitle: "Reverse image search with save"),
-        .init(id: .ADM, icon: "arrow.down.circle", title: "ADM",
-              subtitle: "Advanced download manager"),
-        .init(id: .rsChat, icon: "bubble.left.and.bubble.right", title: "RS Chat",
-              subtitle: "Local-network chat & file sharing"),
-        .init(id: .photoExport, icon: "photo.on.rectangle.angled", title: "Export Photos",
-              subtitle: "Back up your library to a ZIP"),
-        .init(id: .videoManager, icon: "play.rectangle.on.rectangle", title: "Video Cleaner",
-              subtitle: "Clean Local Videos"),
-        .init(id: .subDLTester, icon: "captions.bubble", title: "Subtitles",
+        .init(id: .subDLTester, group: .media, icon: "captions.bubble", title: "Subtitles",
               subtitle: "Search & download via SubDL"),
-        .init(id: .github, icon: "arrow.up.to.line", title: "RS GitHub",
-              subtitle: "Releases, clones & update Gist"),
-        .init(id: .countdowns, icon: "timer", title: "Countdowns",
-              subtitle: "Live timers & calendar import"),
-        .init(id: .bookmarks, icon: "bookmark", title: "Bookmarks",
-              subtitle: "Temporary links from the share sheet"),
-        .init(id: .cleaner, icon: "sparkles.rectangle.stack", title: "Cleaner",
-              subtitle: "Clear caches & temp files · largest files"),
-        .init(id: .linkInspector, icon: "scope", title: "Link Inspector",
+        .init(id: .videoManager, group: .media, icon: "play.rectangle.on.rectangle", title: "Video Cleaner",
+              subtitle: "Clean Local Videos"),
+        .init(id: .photoExport, group: .media, icon: "photo.on.rectangle.angled", title: "Export Photos",
+              subtitle: "Back up your library to a ZIP"),
+        .init(id: .tineyeSearch, group: .media, icon: "arrow.2.squarepath", title: "Reverse Search",
+              subtitle: "Reverse image search with save"),
+        // Downloads & Web
+        .init(id: .ADM, group: .web, icon: "arrow.down.circle", title: "ADM",
+              subtitle: "Advanced download manager"),
+        .init(id: .linkInspector, group: .web, icon: "scope", title: "Link Inspector",
               subtitle: "Redirects, size, type & resume support"),
-    ]
-
-    private let generalRows: [MenuToolRow] = [
-        .init(id: .settings, icon: "gearshape", title: "Settings",
+        .init(id: .bookmarks, group: .web, icon: "bookmark", title: "Bookmarks",
+              subtitle: "Temporary links from the share sheet"),
+        // Developer
+        .init(id: .github, group: .developer, icon: "arrow.up.to.line", title: "RS GitHub",
+              subtitle: "Releases, clones & update Gist"),
+        .init(id: .edgePush, group: .developer, icon: "icloud.and.arrow.up", title: "Edge Push",
+              subtitle: "Cloudflare Worker KV · push & manage keys"),
+        .init(id: .apiManager, group: .developer, icon: "key.fill", title: "API Manager",
+              subtitle: "Keys, R2 sync & status"),
+        // Utilities
+        .init(id: .rsChat, group: .utilities, icon: "bubble.left.and.bubble.right", title: "RS Chat",
+              subtitle: "Local-network chat & file sharing"),
+        .init(id: .countdowns, group: .utilities, icon: "timer", title: "Countdowns",
+              subtitle: "Live timers & calendar import"),
+        .init(id: .cleaner, group: .utilities, icon: "sparkles.rectangle.stack", title: "Cleaner",
+              subtitle: "Clear caches & temp files · largest files"),
+        // General
+        .init(id: .settings, group: .general, icon: "gearshape", title: "Settings",
               subtitle: "Profile picture & background"),
-    ]
-
-    private let gridColumns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
     ]
 
     // MARK: Derived State
 
     private var layout: MenuLayoutStyle { MenuLayoutStyle(rawValue: layoutRaw) ?? .list }
 
-    private var allRows: [MenuToolRow] { toolRows + generalRows }
+    private var toolCount: Int { allRows.filter { $0.group != .general }.count }
 
     private var pinnedIDs: [MenuRoute] {
         pinnedRaw.split(separator: ",").compactMap { MenuRoute(rawValue: String($0)) }
@@ -216,48 +244,63 @@ struct MenuView: View {
 
     private var isSearching: Bool { !trimmedQuery.isEmpty }
 
-    private func matches(_ row: MenuToolRow) -> Bool {
-        guard isSearching else { return true }
-        return row.title.localizedCaseInsensitiveContains(trimmedQuery)
-            || row.subtitle.localizedCaseInsensitiveContains(trimmedQuery)
+    private var searchResults: [MenuToolRow] {
+        allRows.filter { row in
+            row.title.localizedCaseInsensitiveContains(trimmedQuery)
+                || row.subtitle.localizedCaseInsensitiveContains(trimmedQuery)
+                || row.group.title.localizedCaseInsensitiveContains(trimmedQuery)
+        }
     }
 
-    private var filteredTools: [MenuToolRow] { toolRows.filter(matches) }
-    private var filteredGeneral: [MenuToolRow] { generalRows.filter(matches) }
+    private func rows(in group: MenuGroup) -> [MenuToolRow] { allRows.filter { $0.group == group } }
 
-    private var theme: AccentTheme { accentManager.current }
-    private var accent: Color { theme.accent }
+    private var shown: Bool { appeared || reduceMotion }
+
+    /// Group colour (icon symbols only; tiles stay neutral).
+    private func tint(_ group: MenuGroup) -> MenuAccentColors {
+        switch group {
+        case .ai:        return tokens.colors.accents.purple
+        case .media:     return tokens.colors.accents.coral
+        case .web:       return tokens.colors.accents.blue
+        case .developer: return tokens.colors.accents.teal
+        case .utilities: return tokens.colors.accents.amber
+        case .general:   return tokens.colors.accents.neutral
+        }
+    }
+
+    // MARK: Collapse
+
+    private var collapsedSet: Set<String> {
+        Set(collapsedRaw.split(separator: ",").map(String.init))
+    }
+
+    private func collapsedBinding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { collapsedSet.contains(id) },
+            set: { collapsed in
+                var set = collapsedSet
+                if collapsed { set.insert(id) } else { set.remove(id) }
+                collapsedRaw = set.sorted().joined(separator: ",")
+            }
+        )
+    }
 
     // MARK: Body
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
+                VStack(alignment: .leading, spacing: 14) {
                     header
-                    searchField
-
-                    if !isSearching {
-                        quickAccessSection
-                    }
-
-                    if isSearching && filteredTools.isEmpty && filteredGeneral.isEmpty {
-                        emptyState
-                    }
-
-                    if !filteredTools.isEmpty {
-                        toolsSection
-                    }
-
-                    if !filteredGeneral.isEmpty {
-                        generalSection
-                    }
-
+                    searchRow
+                    cards
                     versionFooter
                 }
                 .padding(.horizontal, tokens.spacing.horizontalPadding)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
+                .animation(.snappy(duration: 0.3), value: isSearching)
+                .animation(.snappy(duration: 0.3), value: layoutRaw)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -274,6 +317,8 @@ struct MenuView: View {
                 destination(for: route)
             }
             .onAppear { appeared = true }
+            .sensoryFeedback(.selection, trigger: layoutRaw)
+            .sensoryFeedback(.impact(weight: .medium), trigger: pinnedRaw)
         }
         // Pushed screens (Drive Sync, etc.) inherit the measured tab bar height,
         // so their last rows scroll clear of the floating tab bar.
@@ -281,7 +326,61 @@ struct MenuView: View {
         .menuTokens(tokens)
     }
 
-    // MARK: Header (same structure as SettingsView.header)
+    /// The cards, type-erased so the body stays small.
+    private var cards: AnyView {
+        if isSearching {
+            let results = searchResults
+            if results.isEmpty { return AnyView(emptyState) }
+            return AnyView(
+                EdgeCard("Results", icon: "magnifyingglass", tint: tokens.colors.accents.blue,
+                         subtitle: "\(results.count) match\(results.count == 1 ? "" : "es") · Return opens a single match") {
+                    MenuToolList(rows: results, layout: layout, pinned: Set(pinnedIDs), tint: tint,
+                                 onTogglePin: togglePin, onOpen: open)
+                }
+                .transition(.opacity)
+            )
+        }
+        return AnyView(
+            VStack(alignment: .leading, spacing: 14) {
+                MenuQuickAccessCard(rows: pinnedRows, collapsed: collapsedBinding("quick"), tint: tint,
+                                    onTogglePin: togglePin, onMove: movePin, onOpen: open)
+                    .edgeAppear(0, shown: shown)
+
+                ForEach(Array(MenuGroup.allCases.enumerated()), id: \.element) { index, group in
+                    let groupRows = rows(in: group)
+                    if !groupRows.isEmpty {
+                        EdgeCard(group.title, icon: group.icon, tint: tint(group),
+                                 subtitle: groupSubtitle(group, groupRows),
+                                 collapsed: collapsedBinding(group.rawValue)) {
+                            MenuToolList(rows: groupRows, layout: layout, pinned: Set(pinnedIDs), tint: tint,
+                                         onTogglePin: togglePin, onOpen: open)
+                        }
+                        .edgeAppear(index + 1, shown: shown)
+                    }
+                }
+
+                Text("Touch & hold a tool to pin it to Quick Access. Tap a card's header to collapse it.")
+                    .font(tokens.typography.subtitle)
+                    .foregroundColor(tokens.colors.textSecondary)
+                    .padding(.horizontal, 6)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .transition(.opacity)
+        )
+    }
+
+    private func groupSubtitle(_ group: MenuGroup, _ rows: [MenuToolRow]) -> String {
+        let pinned = rows.filter { pinnedIDs.contains($0.id) }.count
+        let count = "\(rows.count) tool\(rows.count == 1 ? "" : "s")"
+        return pinned > 0 ? "\(count) · \(pinned) pinned" : count
+    }
+
+    private func open(_ id: MenuRoute) {
+        searchFocused = false
+        path.append(id)
+    }
+
+    // MARK: Header
 
     private var greeting: String {
         switch Calendar.current.component(.hour, from: Date()) {
@@ -298,13 +397,12 @@ struct MenuView: View {
     }
 
     private var headerSummary: String {
-        let tools = "\(toolRows.count) tools"
+        let tools = "\(toolCount) tools"
         let pinned = pinnedRows.count
         return pinned > 0 ? "\(tools) · \(pinned) pinned" : tools
     }
 
-    /// Eyebrow-gradient + heavy rounded title, like Settings, with the ringed
-    /// avatar as the shortcut into Settings.
+    /// Plain eyebrow + large title, with the avatar as the shortcut into Settings.
     private var header: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
@@ -334,12 +432,13 @@ struct MenuView: View {
             NavigationLink(value: MenuRoute.settings) {
                 headerAvatar
             }
-            .buttonStyle(MenuScaleButtonStyle(scale: 0.9))
+            .buttonStyle(GitHubPressStyle())
+            .accessibilityLabel("Settings")
         }
         .padding(.top, 4)
     }
 
-    /// Same ringed avatar as Settings' profile hero (token gradient ring), sized for the header.
+    /// Profile picture with the token gradient ring (same as Settings' profile hero).
     private var headerAvatar: some View {
         let ring = tokens.colors.eyebrowGradient
         let ringColors: [Color] = ring.isEmpty
@@ -373,357 +472,93 @@ struct MenuView: View {
         )
     }
 
-    // MARK: Section header / footer helpers (copied from SettingsView)
-
-    /// Small icon + the shared section-header style, so every group is easy to spot while scrolling.
-    private func sectionHeader(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(theme.soft)
-            Text(title).menuSectionHeaderStyle()
-        }
-    }
-
-    private func sectionFooter(_ text: String) -> some View {
-        Text(text)
-            .font(tokens.typography.subtitle)
-            .foregroundColor(tokens.colors.textSecondary)
-            .padding(.horizontal, 6)
-            .padding(.top, 2)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: Search
 
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(searchFocused ? accent : tokens.colors.textSecondary)
+    private var searchRow: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(searchFocused ? tokens.colors.textPrimary : tokens.colors.textSecondary)
 
-            TextField(
-                "",
-                text: $query,
-                prompt: Text("Search tools").foregroundColor(tokens.colors.textSecondary)
-            )
-            .font(.system(size: 15, weight: .regular))
-            .foregroundColor(tokens.colors.textPrimary)
-            .focused($searchFocused)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.go)
-            .onSubmit(openSingleResult)
+                TextField(
+                    "",
+                    text: $query,
+                    prompt: Text("Search tools").foregroundColor(tokens.colors.textSecondary)
+                )
+                .font(.system(size: 15, weight: .regular))
+                .foregroundColor(tokens.colors.textPrimary)
+                .focused($searchFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .onSubmit(openSingleResult)
 
-            if !query.isEmpty {
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) { query = "" }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundColor(tokens.colors.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .fill(tokens.colors.groupBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .strokeBorder(searchFocused ? accent.opacity(0.75) : tokens.colors.divider,
-                              lineWidth: searchFocused ? 1 : 0.5)
-        )
-        .animation(.easeOut(duration: 0.18), value: searchFocused)
-        .animation(.easeOut(duration: 0.18), value: query.isEmpty)
-    }
-
-    /// Return on the keyboard jumps straight into the tool when the search
-    /// has narrowed to exactly one.
-    private func openSingleResult() {
-        let results = filteredTools + filteredGeneral
-        guard results.count == 1, let only = results.first else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        searchFocused = false
-        path.append(only.id)
-    }
-
-    // MARK: Quick Access
-
-    private var quickAccessSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("Quick Access", symbol: "pin.fill")
-
-            if pinnedRows.isEmpty {
-                pinHint
-            } else {
-                // Bleeds to the screen edges so the strip scrolls under the margins.
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(pinnedRows) { row in
-                            pinnedCard(row)
-                                .transition(.scale(scale: 0.85).combined(with: .opacity))
-                        }
+                if !query.isEmpty {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { query = "" }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(tokens.colors.textSecondary)
                     }
-                    .padding(.horizontal, tokens.spacing.horizontalPadding)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                    .transition(.scale.combined(with: .opacity))
                 }
-                .padding(.horizontal, -tokens.spacing.horizontalPadding)
             }
-        }
-    }
-
-    private var pinHint: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "hand.tap")
-                .font(.system(size: 14, weight: .medium))
-            Text("Touch & hold any tool to pin it here")
-                .font(tokens.typography.subtitle)
-            Spacer(minLength: 0)
-        }
-        .foregroundColor(tokens.colors.textSecondary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .strokeBorder(tokens.colors.divider,
-                              style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-        )
-    }
-
-    private func pinnedCard(_ row: MenuToolRow) -> some View {
-        NavigationLink(value: row.id) {
-            VStack(alignment: .leading, spacing: 10) {
-                SettingsIconBadge(icon: row.icon)
-
-                Text(row.title)
-                    .font(tokens.typography.title)
-                    .foregroundColor(tokens.colors.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(width: 118, alignment: .leading)
-            .padding(12)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .background(
-                RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(tokens.colors.groupBackground)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                    .strokeBorder(tokens.colors.divider, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(searchFocused ? tokens.colors.textSecondary.opacity(0.5) : tokens.colors.divider,
+                                  lineWidth: searchFocused ? 1 : 0.5)
             )
-            .contentShape(RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous))
-        }
-        .buttonStyle(MenuScaleButtonStyle())
-        .contextMenu { pinMenu(for: row) }
-    }
+            .animation(.snappy(duration: 0.2), value: searchFocused)
+            .animation(.snappy(duration: 0.2), value: query.isEmpty)
 
-    // MARK: Tools Section
-
-    private var toolsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            collapsibleSection(
-                "Tools",
-                symbol: "wrench.and.screwdriver.fill",
-                count: filteredTools.count,
-                collapsed: $toolsCollapsed
-            ) {
-                layoutToggle
-            } content: {
-                switch layout {
-                case .list:
-                    MenuGroupedSection {
-                        ForEach(Array(filteredTools.enumerated()), id: \.element.id) { index, row in
-                            listRow(row, index: index)
-                            if index < filteredTools.count - 1 {
-                                MenuRowDivider()
-                            }
-                        }
-                    }
-                case .grid:
-                    LazyVGrid(columns: gridColumns, spacing: 12) {
-                        ForEach(Array(filteredTools.enumerated()), id: \.element.id) { index, row in
-                            gridTile(row, index: index)
-                        }
-                    }
-                }
-            }
-
-            if !(toolsCollapsed && !isSearching) {
-                sectionFooter("Touch & hold any tool to pin it to Quick Access.")
-            }
+            layoutToggle
         }
     }
 
     private var layoutToggle: some View {
         Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
+            withAnimation(.snappy(duration: 0.35)) {
                 layoutRaw = (layout == .list ? MenuLayoutStyle.grid : .list).rawValue
             }
         } label: {
-            Image(systemName: layout == .list ? "square.grid.2x2.fill" : "list.bullet")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(theme.soft)
-                .frame(width: 30, height: 26)
-                .background(Capsule().fill(accent.opacity(0.16)))
-                .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 1))
+            Image(systemName: layout == .list ? "square.grid.2x2" : "list.bullet")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(tokens.colors.textPrimary)
                 .contentTransition(.symbolEffect(.replace))
+                .frame(width: 44, height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(tokens.colors.groupBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(tokens.colors.divider, lineWidth: 0.5)
+                )
         }
-        .buttonStyle(MenuScaleButtonStyle(scale: 0.88))
+        .buttonStyle(GitHubPressStyle())
         .accessibilityLabel(layout == .list ? "Switch to grid" : "Switch to list")
     }
 
-    // MARK: General Section
-
-    private var generalSection: some View {
-        collapsibleSection(
-            "General",
-            symbol: "gearshape.fill",
-            count: filteredGeneral.count,
-            collapsed: $generalCollapsed
-        ) {
-            EmptyView()
-        } content: {
-            MenuGroupedSection {
-                ForEach(Array(filteredGeneral.enumerated()), id: \.element.id) { index, row in
-                    listRow(row, index: index)
-                    if index < filteredGeneral.count - 1 {
-                        MenuRowDivider()
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: Collapsible Section
-
-    private func collapsibleSection<Accessory: View, Content: View>(
-        _ title: String,
-        symbol: String,
-        count: Int,
-        collapsed: Binding<Bool>,
-        @ViewBuilder accessory: () -> Accessory,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        // Searching always expands, so matches are never hidden.
-        let isCollapsed = collapsed.wrappedValue && !isSearching
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                        collapsed.wrappedValue.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: symbol)
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(theme.soft)
-
-                        Text(title)
-                            .font(tokens.typography.sectionHeader)
-                            .foregroundColor(tokens.colors.textSecondary)
-                            .textCase(.uppercase)
-                            .tracking(0.4)
-
-                        Text("\(count)")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundColor(tokens.colors.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(tokens.colors.groupBackground))
-
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(tokens.colors.textSecondary)
-                            .rotationEffect(.degrees(isCollapsed ? -90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
-
-                accessory()
-            }
-            .padding(.horizontal, 4)
-
-            if !isCollapsed {
-                content()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-    }
-
-    // MARK: Row / Tile Builders
-
-    private func staggered<V: View>(_ view: V, index: Int) -> some View {
-        view
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared ? 0 : 12)
-            .animation(
-                .spring(response: 0.5, dampingFraction: 0.86).delay(Double(index) * 0.035),
-                value: appeared
-            )
-    }
-
-    private func listRow(_ row: MenuToolRow, index: Int) -> some View {
-        staggered(
-            NavigationLink(value: row.id) {
-                MenuRow(
-                    icon: row.icon,
-                    title: row.title,
-                    subtitle: row.subtitle,
-                    isPinned: pinnedIDs.contains(row.id),
-                    pinTint: theme.soft
-                )
-            }
-            .buttonStyle(PressableRowStyle())
-            .contextMenu { pinMenu(for: row) },
-            index: index
-        )
-    }
-
-    private func gridTile(_ row: MenuToolRow, index: Int) -> some View {
-        staggered(
-            NavigationLink(value: row.id) {
-                MenuTile(
-                    icon: row.icon,
-                    title: row.title,
-                    subtitle: row.subtitle,
-                    isPinned: pinnedIDs.contains(row.id),
-                    pinTint: theme.soft
-                )
-            }
-            .buttonStyle(MenuScaleButtonStyle())
-            .contextMenu { pinMenu(for: row) },
-            index: index
-        )
+    /// Return on the keyboard jumps straight into the tool when the search
+    /// has narrowed to exactly one.
+    private func openSingleResult() {
+        let results = searchResults
+        guard results.count == 1, let only = results.first else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        open(only.id)
     }
 
     // MARK: Pinning
-
-    @ViewBuilder
-    private func pinMenu(for row: MenuToolRow) -> some View {
-        let pinned = pinnedIDs.contains(row.id)
-        Button {
-            togglePin(row.id)
-        } label: {
-            Label(pinned ? "Unpin from Quick Access" : "Pin to Quick Access",
-                  systemImage: pinned ? "pin.slash" : "pin")
-        }
-        Button {
-            path.append(row.id)
-        } label: {
-            Label("Open", systemImage: "arrow.up.right.square")
-        }
-    }
 
     private func togglePin(_ id: MenuRoute) {
         var ids = pinnedIDs
@@ -732,8 +567,17 @@ struct MenuView: View {
         } else {
             ids.append(id)
         }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+        withAnimation(.snappy(duration: 0.35)) {
+            pinnedRaw = ids.map(\.rawValue).joined(separator: ",")
+        }
+    }
+
+    /// Moves a pinned tool left (-1) or right (+1) in Quick Access.
+    private func movePin(_ id: MenuRoute, _ offset: Int) {
+        var ids = pinnedIDs
+        guard let i = ids.firstIndex(of: id), ids.indices.contains(i + offset) else { return }
+        ids.swapAt(i, i + offset)
+        withAnimation(.snappy(duration: 0.35)) {
             pinnedRaw = ids.map(\.rawValue).joined(separator: ",")
         }
     }
@@ -751,24 +595,16 @@ struct MenuView: View {
                 .foregroundColor(tokens.colors.textPrimary)
                 .multilineTextAlignment(.center)
 
-            Button {
-                withAnimation(.easeOut(duration: 0.18)) { query = "" }
-            } label: {
-                Text("Clear Search")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(accent))
+            EdgeChip("Clear Search", icon: "xmark") {
+                withAnimation(.snappy(duration: 0.2)) { query = "" }
             }
-            .buttonStyle(MenuScaleButtonStyle(scale: 0.92))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .transition(.opacity)
     }
 
-    // MARK: Version Footer (same as SettingsView)
+    // MARK: Version Footer
 
     /// Reads the version and build number from the app's Info.plist.
     private var appVersionText: String {
@@ -859,11 +695,23 @@ struct MenuView: View {
                 .enableSwipeBack()
 
         case .github:
-            // Native nav bar (Back button), same as Settings.
-            GitHubUploaderView()
-                .safeAreaInset(edge: .bottom) {
-                    Color.clear.frame(height: bottomInset)
-                }
+            // Native nav bar (Back button), same as Settings. AnyView keeps this large screen's
+            // view type out of the destination switch (stack size in Debug builds).
+            AnyView(
+                GitHubUploaderView()
+                    .safeAreaInset(edge: .bottom) {
+                        Color.clear.frame(height: bottomInset)
+                    }
+            )
+
+        case .edgePush:
+            // Cloudflare Worker KV push + admin (EdgePushView.swift). Native nav bar, same as GitHub.
+            AnyView(
+                EdgePushView()
+                    .safeAreaInset(edge: .bottom) {
+                        Color.clear.frame(height: bottomInset)
+                    }
+            )
 
         case .countdowns:
             // CountdownView owns its NavigationView (title, back chevron, menu), so
@@ -903,6 +751,10 @@ struct MenuView: View {
             // Pass `onSendToDownloader:` to hand the final URL to ADM.
             LinkInspectorView(bottomInset: bottomInset)
 
+        case .apiManager:
+            // Pads itself by streamBottomInset (set on this stack), so no extra inset here.
+            APIManagerView()
+
         case .settings:
             // Native nav bar so the standard back button/title are visible.
             SettingsView(settingsStore: settingsStore)
@@ -913,27 +765,82 @@ struct MenuView: View {
     }
 }
 
-// MARK: - Menu Row (list layout)
-// Visually identical to SettingsRow: theme-coloured SettingsIconBadge,
-// title/subtitle stack, chevron — plus a pin marker.
+// MARK: - Tool List (inside a card)
 
-private struct MenuRow: View {
+/// A group's tools as list rows (hairline separators) or 2-column tiles.
+private struct MenuToolList: View {
     @Environment(\.menuTokens) private var tokens
-    let icon: String
-    let title: String
-    let subtitle: String
-    var isPinned: Bool = false
-    var pinTint: Color = .accentColor
+    let rows: [MenuToolRow]
+    let layout: MenuLayoutStyle
+    let pinned: Set<MenuRoute>
+    let tint: (MenuGroup) -> MenuAccentColors
+    let onTogglePin: (MenuRoute) -> Void
+    let onOpen: (MenuRoute) -> Void
+
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
+    var body: some View {
+        switch layout {
+        case .list:
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    NavigationLink(value: row.id) {
+                        MenuToolRowView(row: row, tint: tint(row.group), isPinned: pinned.contains(row.id))
+                    }
+                    .buttonStyle(GitHubPressStyle())
+                    .contextMenu { menu(for: row) }
+
+                    if index < rows.count - 1 {
+                        Rectangle().fill(tokens.colors.divider).frame(height: 0.5)
+                            .padding(.leading, 44)
+                    }
+                }
+            }
+            .transition(.opacity)
+        case .grid:
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(rows) { row in
+                    NavigationLink(value: row.id) {
+                        MenuToolTile(row: row, tint: tint(row.group), isPinned: pinned.contains(row.id))
+                    }
+                    .buttonStyle(GitHubPressStyle())
+                    .contextMenu { menu(for: row) }
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private func menu(for row: MenuToolRow) -> some View {
+        let isPinned = pinned.contains(row.id)
+        Button { onTogglePin(row.id) } label: {
+            Label(isPinned ? "Unpin from Quick Access" : "Pin to Quick Access",
+                  systemImage: isPinned ? "pin.slash" : "pin")
+        }
+        Button { onOpen(row.id) } label: {
+            Label("Open", systemImage: "arrow.up.right.square")
+        }
+    }
+}
+
+// MARK: - Row (list layout)
+
+private struct MenuToolRowView: View {
+    @Environment(\.menuTokens) private var tokens
+    let row: MenuToolRow
+    let tint: MenuAccentColors
+    let isPinned: Bool
 
     var body: some View {
         HStack(spacing: 12) {
-            SettingsIconBadge(icon: icon)
+            EdgeIconBadge(icon: row.icon, tint: tint)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(title)
+                Text(row.title)
                     .font(tokens.typography.title)
                     .foregroundColor(tokens.colors.textPrimary)
-                Text(subtitle)
+                Text(row.subtitle)
                     .font(tokens.typography.subtitle)
                     .foregroundColor(tokens.colors.textSecondary)
                     .lineLimit(2)
@@ -944,53 +851,50 @@ private struct MenuRow: View {
             if isPinned {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(pinTint)
+                    .foregroundColor(tokens.colors.textSecondary)
                     .transition(.scale.combined(with: .opacity))
             }
 
             Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(tokens.colors.chevron)
         }
-        .padding(.vertical, tokens.spacing.rowVerticalPadding)
-        .padding(.horizontal, tokens.spacing.rowHorizontalPadding)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
+        .animation(.snappy(duration: 0.25), value: isPinned)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isPinned ? "Pinned" : "")
     }
 }
 
-// MARK: - Menu Tile (grid layout)
+// MARK: - Tile (grid layout)
 
-private struct MenuTile: View {
+private struct MenuToolTile: View {
     @Environment(\.menuTokens) private var tokens
-    let icon: String
-    let title: String
-    let subtitle: String
-    var isPinned: Bool = false
-    var pinTint: Color = .accentColor
+    let row: MenuToolRow
+    let tint: MenuAccentColors
+    let isPinned: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
-                SettingsIconBadge(icon: icon)
-
+                EdgeIconBadge(icon: row.icon, tint: tint)
                 Spacer(minLength: 0)
-
                 if isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(pinTint)
+                        .foregroundColor(tokens.colors.textSecondary)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(row.title)
                     .font(tokens.typography.title)
                     .foregroundColor(tokens.colors.textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-
-                Text(subtitle)
+                Text(row.subtitle)
                     .font(tokens.typography.subtitle)
                     .foregroundColor(tokens.colors.textSecondary)
                     .lineLimit(2)
@@ -998,16 +902,95 @@ private struct MenuTile: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 128, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .fill(tokens.colors.groupBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous)
-                .strokeBorder(tokens.colors.divider, lineWidth: 0.5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: tokens.radii.group, style: .continuous))
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+        .edgeWell(cornerRadius: 14)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .animation(.snappy(duration: 0.25), value: isPinned)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isPinned ? "Pinned" : "")
+    }
+}
+
+// MARK: - Quick Access
+
+/// Pinned tools as a horizontal strip. Long-press a tile to move it or unpin it.
+private struct MenuQuickAccessCard: View {
+    @Environment(\.menuTokens) private var tokens
+    let rows: [MenuToolRow]
+    let collapsed: Binding<Bool>
+    let tint: (MenuGroup) -> MenuAccentColors
+    let onTogglePin: (MenuRoute) -> Void
+    let onMove: (MenuRoute, Int) -> Void
+    let onOpen: (MenuRoute) -> Void
+
+    var body: some View {
+        EdgeCard("Quick Access", icon: "pin", tint: tokens.colors.accents.amber,
+                 subtitle: rows.isEmpty ? "Nothing pinned yet" : "\(rows.count) pinned",
+                 collapsed: collapsed) {
+            if rows.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "hand.tap")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("Touch & hold any tool to pin it here")
+                        .font(tokens.typography.subtitle)
+                    Spacer(minLength: 0)
+                }
+                .foregroundColor(tokens.colors.textSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(tokens.colors.divider, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                )
+            } else {
+                // Bleeds to the card's edges so tiles scroll under its padding.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                            NavigationLink(value: row.id) { tile(row) }
+                                .buttonStyle(GitHubPressStyle())
+                                .contextMenu { menu(for: row, index: index) }
+                                .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, tokens.spacing.cardPadding)
+                }
+                .padding(.horizontal, -tokens.spacing.cardPadding)
+            }
+        }
+    }
+
+    private func tile(_ row: MenuToolRow) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            EdgeIconBadge(icon: row.icon, tint: tint(row.group))
+            Text(row.title)
+                .font(tokens.typography.title)
+                .foregroundColor(tokens.colors.textPrimary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(width: 112, alignment: .leading)
+        .padding(12)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .edgeWell(cornerRadius: 14)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func menu(for row: MenuToolRow, index: Int) -> some View {
+        Button { onOpen(row.id) } label: { Label("Open", systemImage: "arrow.up.right.square") }
+        if index > 0 {
+            Button { onMove(row.id, -1) } label: { Label("Move Left", systemImage: "arrow.left") }
+        }
+        if index < rows.count - 1 {
+            Button { onMove(row.id, 1) } label: { Label("Move Right", systemImage: "arrow.right") }
+        }
+        Divider()
+        Button(role: .destructive) { onTogglePin(row.id) } label: {
+            Label("Unpin", systemImage: "pin.slash")
+        }
     }
 }

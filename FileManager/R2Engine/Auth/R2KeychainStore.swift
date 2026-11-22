@@ -35,7 +35,10 @@ public final class R2KeychainStore: @unchecked Sendable {
     /// existing credentials if the add failed.)
     public func set(_ data: Data, for key: String) throws {
         let query = baseQuery(key)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        // Re-assert accessibility on update so items written by older builds move to this-device-only.
+        let update: [String: Any] = [kSecValueData as String: data,
+                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         switch status {
         case errSecSuccess:
             return

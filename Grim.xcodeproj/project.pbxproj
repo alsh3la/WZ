@@ -35,6 +35,35 @@
 		5320CD1530AD01FE00D693AA /* TopColorSniffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */; };
 		5320CD1730AEF6D000D693AA /* LocalPlayerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5320CD1630AEF6CF00D693AA /* LocalPlayerSettings.swift */; };
 		532B948B307EBB7900EB43D5 /* ProfileImageCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */; };
+		532D9A8C30B38766007A594E /* KeysEnvelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8430B38765007A594E /* KeysEnvelope.swift */; };
+		532D9A8D30B38766007A594E /* SearchSettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7830B38765007A594E /* SearchSettingsViewController.swift */; };
+		532D9A8E30B38766007A594E /* APIKeyStatusCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7030B38765007A594E /* APIKeyStatusCenter.swift */; };
+		532D9A8F30B38766007A594E /* APISecret.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7430B38765007A594E /* APISecret.swift */; };
+		532D9A9030B38766007A594E /* APIKeyUIKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8830B38765007A594E /* APIKeyUIKit.swift */; };
+		532D9A9130B38766007A594E /* APIManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7C30B38765007A594E /* APIManagerView.swift */; };
+		532D9A9230B38766007A594E /* APIKeySyncLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7B30B38765007A594E /* APIKeySyncLogView.swift */; };
+		532D9A9330B38766007A594E /* APIKeyRedactor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A6E30B38765007A594E /* APIKeyRedactor.swift */; };
+		532D9A9430B38766007A594E /* APIKeyCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8030B38765007A594E /* APIKeyCache.swift */; };
+		532D9A9530B38766007A594E /* APIKeyError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A6C30B38765007A594E /* APIKeyError.swift */; };
+		532D9A9630B38766007A594E /* R2ConnectionForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7E30B38765007A594E /* R2ConnectionForm.swift */; };
+		532D9A9730B38766007A594E /* APIKeyEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A6D30B38765007A594E /* APIKeyEvents.swift */; };
+		532D9A9830B38766007A594E /* SecureClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7530B38765007A594E /* SecureClipboard.swift */; };
+		532D9A9930B38766007A594E /* APIKeyGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8730B38765007A594E /* APIKeyGate.swift */; };
+		532D9A9A30B38766007A594E /* APIKeySyncConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8230B38765007A594E /* APIKeySyncConfig.swift */; };
+		532D9A9B30B38766007A594E /* APIProviderDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7D30B38765007A594E /* APIProviderDetailView.swift */; };
+		532D9A9C30B38766007A594E /* R2Engine+Keys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8530B38765007A594E /* R2Engine+Keys.swift */; };
+		532D9A9D30B38766007A594E /* APIKeyBackupFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7730B38765007A594E /* APIKeyBackupFilter.swift */; };
+		532D9A9E30B38766007A594E /* APIKeySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8130B38765007A594E /* APIKeySync.swift */; };
+		532D9A9F30B38766007A594E /* APIManagerRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8930B38765007A594E /* APIManagerRouter.swift */; };
+		532D9AA030B38766007A594E /* KeysDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A8330B38765007A594E /* KeysDocument.swift */; };
+		532D9AA130B38766007A594E /* APIKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7130B38765007A594E /* APIKeyStore.swift */; };
+		532D9AA230B38766007A594E /* APIKeyExportImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7A30B38765007A594E /* APIKeyExportImportView.swift */; };
+		532D9AA330B38766007A594E /* APIKeyValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7230B38765007A594E /* APIKeyValidator.swift */; };
+		532D9AA430B38766007A594E /* APIProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A7330B38765007A594E /* APIProvider.swift */; };
+		532D9AA530B38766007A594E /* APIKeyResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A6F30B38765007A594E /* APIKeyResolver.swift */; };
+		532D9AA630B38766007A594E /* APIKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9A6B30B38765007A594E /* APIKeychain.swift */; };
+		532D9AA830B391C8007A594E /* APIKeyManagerRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9AA730B391C8007A594E /* APIKeyManagerRow.swift */; };
+		532D9AAA30B392D7007A594E /* APIKeySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532D9AA930B392D7007A594E /* APIKeySnapshot.swift */; };
 		534CAB8B30961BD00027DA51 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
 		534CAB8C30961BD70027DA51 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
 		534CAB8E30961BE00027DA51 /* AppGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */; };
@@ -309,6 +338,35 @@
 		5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopColorSniffer.swift; sourceTree = "<group>"; };
 		5320CD1630AEF6CF00D693AA /* LocalPlayerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlayerSettings.swift; sourceTree = "<group>"; };
 		532B948A307EBB7900EB43D5 /* ProfileImageCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileImageCropView.swift; sourceTree = "<group>"; };
+		532D9A6B30B38765007A594E /* APIKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeychain.swift; sourceTree = "<group>"; };
+		532D9A6C30B38765007A594E /* APIKeyError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyError.swift; sourceTree = "<group>"; };
+		532D9A6D30B38765007A594E /* APIKeyEvents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyEvents.swift; sourceTree = "<group>"; };
+		532D9A6E30B38765007A594E /* APIKeyRedactor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyRedactor.swift; sourceTree = "<group>"; };
+		532D9A6F30B38765007A594E /* APIKeyResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyResolver.swift; sourceTree = "<group>"; };
+		532D9A7030B38765007A594E /* APIKeyStatusCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyStatusCenter.swift; sourceTree = "<group>"; };
+		532D9A7130B38765007A594E /* APIKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyStore.swift; sourceTree = "<group>"; };
+		532D9A7230B38765007A594E /* APIKeyValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyValidator.swift; sourceTree = "<group>"; };
+		532D9A7330B38765007A594E /* APIProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIProvider.swift; sourceTree = "<group>"; };
+		532D9A7430B38765007A594E /* APISecret.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APISecret.swift; sourceTree = "<group>"; };
+		532D9A7530B38765007A594E /* SecureClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureClipboard.swift; sourceTree = "<group>"; };
+		532D9A7730B38765007A594E /* APIKeyBackupFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyBackupFilter.swift; sourceTree = "<group>"; };
+		532D9A7830B38765007A594E /* SearchSettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchSettingsViewController.swift; sourceTree = "<group>"; };
+		532D9A7A30B38765007A594E /* APIKeyExportImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyExportImportView.swift; sourceTree = "<group>"; };
+		532D9A7B30B38765007A594E /* APIKeySyncLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeySyncLogView.swift; sourceTree = "<group>"; };
+		532D9A7C30B38765007A594E /* APIManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIManagerView.swift; sourceTree = "<group>"; };
+		532D9A7D30B38765007A594E /* APIProviderDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIProviderDetailView.swift; sourceTree = "<group>"; };
+		532D9A7E30B38765007A594E /* R2ConnectionForm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R2ConnectionForm.swift; sourceTree = "<group>"; };
+		532D9A8030B38765007A594E /* APIKeyCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyCache.swift; sourceTree = "<group>"; };
+		532D9A8130B38765007A594E /* APIKeySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeySync.swift; sourceTree = "<group>"; };
+		532D9A8230B38765007A594E /* APIKeySyncConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeySyncConfig.swift; sourceTree = "<group>"; };
+		532D9A8330B38765007A594E /* KeysDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeysDocument.swift; sourceTree = "<group>"; };
+		532D9A8430B38765007A594E /* KeysEnvelope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeysEnvelope.swift; sourceTree = "<group>"; };
+		532D9A8530B38765007A594E /* R2Engine+Keys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "R2Engine+Keys.swift"; sourceTree = "<group>"; };
+		532D9A8730B38765007A594E /* APIKeyGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyGate.swift; sourceTree = "<group>"; };
+		532D9A8830B38765007A594E /* APIKeyUIKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyUIKit.swift; sourceTree = "<group>"; };
+		532D9A8930B38765007A594E /* APIManagerRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIManagerRouter.swift; sourceTree = "<group>"; };
+		532D9AA730B391C8007A594E /* APIKeyManagerRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyManagerRow.swift; sourceTree = "<group>"; };
+		532D9AA930B392D7007A594E /* APIKeySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeySnapshot.swift; sourceTree = "<group>"; };
 		534CAB8A30961BD00027DA51 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
 		534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroupResolver.swift; sourceTree = "<group>"; };
 		534CAB92309626080027DA51 /* BookmarkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarkStore.swift; sourceTree = "<group>"; };
@@ -716,6 +774,7 @@
 		4B1C8D9AB71456360FB6EB37 = {
 			isa = PBXGroup;
 			children = (
+				532D9A8B30B38765007A594E /* APIKeys */,
 				53C4573730A713DB000F615F /* GrimWidgetExtension.entitlements */,
 				534CAB92309626080027DA51 /* BookmarkStore.swift */,
 				534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */,
@@ -746,6 +805,82 @@
 				537DBD35307E62380024134B /* Photo Exporter */,
 				537DBD44307E66BC0024134B /* Grim-Info.plist */,
 			);
+			sourceTree = "<group>";
+		};
+		532D9A7630B38765007A594E /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				532D9AA930B392D7007A594E /* APIKeySnapshot.swift */,
+				532D9A6B30B38765007A594E /* APIKeychain.swift */,
+				532D9A6C30B38765007A594E /* APIKeyError.swift */,
+				532D9A6D30B38765007A594E /* APIKeyEvents.swift */,
+				532D9A6E30B38765007A594E /* APIKeyRedactor.swift */,
+				532D9A6F30B38765007A594E /* APIKeyResolver.swift */,
+				532D9A7030B38765007A594E /* APIKeyStatusCenter.swift */,
+				532D9A7130B38765007A594E /* APIKeyStore.swift */,
+				532D9A7230B38765007A594E /* APIKeyValidator.swift */,
+				532D9A7330B38765007A594E /* APIProvider.swift */,
+				532D9A7430B38765007A594E /* APISecret.swift */,
+				532D9A7530B38765007A594E /* SecureClipboard.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		532D9A7930B38765007A594E /* Rollout */ = {
+			isa = PBXGroup;
+			children = (
+				532D9A7730B38765007A594E /* APIKeyBackupFilter.swift */,
+				532D9A7830B38765007A594E /* SearchSettingsViewController.swift */,
+			);
+			path = Rollout;
+			sourceTree = "<group>";
+		};
+		532D9A7F30B38765007A594E /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				532D9A7A30B38765007A594E /* APIKeyExportImportView.swift */,
+				532D9A7B30B38765007A594E /* APIKeySyncLogView.swift */,
+				532D9A7C30B38765007A594E /* APIManagerView.swift */,
+				532D9A7D30B38765007A594E /* APIProviderDetailView.swift */,
+				532D9A7E30B38765007A594E /* R2ConnectionForm.swift */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
+		532D9A8630B38765007A594E /* Sync */ = {
+			isa = PBXGroup;
+			children = (
+				532D9A8030B38765007A594E /* APIKeyCache.swift */,
+				532D9A8130B38765007A594E /* APIKeySync.swift */,
+				532D9A8230B38765007A594E /* APIKeySyncConfig.swift */,
+				532D9A8330B38765007A594E /* KeysDocument.swift */,
+				532D9A8430B38765007A594E /* KeysEnvelope.swift */,
+				532D9A8530B38765007A594E /* R2Engine+Keys.swift */,
+			);
+			path = Sync;
+			sourceTree = "<group>";
+		};
+		532D9A8A30B38765007A594E /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				532D9AA730B391C8007A594E /* APIKeyManagerRow.swift */,
+				532D9A8730B38765007A594E /* APIKeyGate.swift */,
+				532D9A8830B38765007A594E /* APIKeyUIKit.swift */,
+				532D9A8930B38765007A594E /* APIManagerRouter.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		532D9A8B30B38765007A594E /* APIKeys */ = {
+			isa = PBXGroup;
+			children = (
+				532D9A7630B38765007A594E /* Core */,
+				532D9A7930B38765007A594E /* Rollout */,
+				532D9A7F30B38765007A594E /* Settings */,
+				532D9A8630B38765007A594E /* Sync */,
+				532D9A8A30B38765007A594E /* UI */,
+			);
+			path = APIKeys;
 			sourceTree = "<group>";
 		};
 		537DBD1B307E62140024134B /* Videos Cleaner */ = {
@@ -1365,6 +1500,7 @@
 				53F81C0E30B323ED0033AACF /* ThunderHistoryView.swift in Sources */,
 				53F81C0F30B323ED0033AACF /* ThunderRunView.swift in Sources */,
 				53F81C1030B323ED0033AACF /* ThunderPreviewView.swift in Sources */,
+				532D9AA830B391C8007A594E /* APIKeyManagerRow.swift in Sources */,
 				53F81C1130B323ED0033AACF /* ThunderJournal.swift in Sources */,
 				53F81C1230B323ED0033AACF /* ThunderXattr.swift in Sources */,
 				53F81C1330B323ED0033AACF /* ThunderDuplicateFinder.swift in Sources */,
@@ -1423,6 +1559,7 @@
 				538FC01A30826878005AFCAB /* EngineSources.swift in Sources */,
 				538FC01230822186005AFCAB /* BrowserSuggestionKind.swift in Sources */,
 				5320CD1530AD01FE00D693AA /* TopColorSniffer.swift in Sources */,
+				532D9AAA30B392D7007A594E /* APIKeySnapshot.swift in Sources */,
 				B6586969108BDEAF8D0F39A8 /* DownloadManagerView.swift in Sources */,
 				5310F0A6308077F00038990C /* IncomingURLRouter.swift in Sources */,
 				613B7CC1EBE0EAEC292E23B1 /* DriveItem.swift in Sources */,
@@ -1431,6 +1568,33 @@
 				E36ABDB1ACBF682604F984F8 /* EngineAudioSession.swift in Sources */,
 				5BFE12189E71ABDA08A6EACA /* EngineSourceConfig.swift in Sources */,
 				5377B8F03082DFB800F2DE8B /* MusicLyrics.swift in Sources */,
+				532D9A8C30B38766007A594E /* KeysEnvelope.swift in Sources */,
+				532D9A8D30B38766007A594E /* SearchSettingsViewController.swift in Sources */,
+				532D9A8E30B38766007A594E /* APIKeyStatusCenter.swift in Sources */,
+				532D9A8F30B38766007A594E /* APISecret.swift in Sources */,
+				532D9A9030B38766007A594E /* APIKeyUIKit.swift in Sources */,
+				532D9A9130B38766007A594E /* APIManagerView.swift in Sources */,
+				532D9A9230B38766007A594E /* APIKeySyncLogView.swift in Sources */,
+				532D9A9330B38766007A594E /* APIKeyRedactor.swift in Sources */,
+				532D9A9430B38766007A594E /* APIKeyCache.swift in Sources */,
+				532D9A9530B38766007A594E /* APIKeyError.swift in Sources */,
+				532D9A9630B38766007A594E /* R2ConnectionForm.swift in Sources */,
+				532D9A9730B38766007A594E /* APIKeyEvents.swift in Sources */,
+				532D9A9830B38766007A594E /* SecureClipboard.swift in Sources */,
+				532D9A9930B38766007A594E /* APIKeyGate.swift in Sources */,
+				532D9A9A30B38766007A594E /* APIKeySyncConfig.swift in Sources */,
+				532D9A9B30B38766007A594E /* APIProviderDetailView.swift in Sources */,
+				532D9A9C30B38766007A594E /* R2Engine+Keys.swift in Sources */,
+				532D9A9D30B38766007A594E /* APIKeyBackupFilter.swift in Sources */,
+				532D9A9E30B38766007A594E /* APIKeySync.swift in Sources */,
+				532D9A9F30B38766007A594E /* APIManagerRouter.swift in Sources */,
+				532D9AA030B38766007A594E /* KeysDocument.swift in Sources */,
+				532D9AA130B38766007A594E /* APIKeyStore.swift in Sources */,
+				532D9AA230B38766007A594E /* APIKeyExportImportView.swift in Sources */,
+				532D9AA330B38766007A594E /* APIKeyValidator.swift in Sources */,
+				532D9AA430B38766007A594E /* APIProvider.swift in Sources */,
+				532D9AA530B38766007A594E /* APIKeyResolver.swift in Sources */,
+				532D9AA630B38766007A594E /* APIKeychain.swift in Sources */,
 				534CABB7309AB2FE0027DA51 /* DriveTransfer.swift in Sources */,
 				5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */,
 				53F81C2A30B34C530033AACF /* GitHubUploadItem.swift in Sources */,
