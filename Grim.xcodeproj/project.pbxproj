@@ -21,7 +21,6 @@
 		3377D36D7322A5310CBAACD8 /* Pods_Grim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4F3C8083439D818C2911F561 /* Pods_Grim.framework */; };
 		3620C667B6BBAC5512641AEE /* SubtitleBestMatchQueryBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 683EB3E5BB0692F1E7F41DD6 /* SubtitleBestMatchQueryBuilder.swift */; };
 		3AA536413DCE76AFC9D10E49 /* LibraryTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EC4E6B26B26817A42BD73AA /* LibraryTheme.swift */; };
-		3CF69E4459CFDDB706828C45 /* GitHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = 782189A16CBCCACA0921BEDC /* GitHub.swift */; };
 		3F777CE141AAE453026B3CE8 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 1157B0766FFD325917693320 /* Yams */; };
 		4295A94D31A0CB78B7668B80 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDD33DF9A8AE59D4E28766A6 /* Theme.swift */; };
 		443F758B73003CC147CF1009 /* ScraperError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1358D0528491FBF7B71BCED5 /* ScraperError.swift */; };
@@ -120,6 +119,41 @@
 		53F4D0833085F9920019CA91 /* DropTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D0823085F9920019CA91 /* DropTransfer.swift */; };
 		53F4D0853085F9D90019CA91 /* LibraryDropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F4D0843085F9D90019CA91 /* LibraryDropView.swift */; };
 		53F8126D30B2E3820040FD28 /* LibraryMountItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F8126C30B2E3810040FD28 /* LibraryMountItem.swift */; };
+		53F81BE630B2FF8A0033AACF /* LibraryThunderMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BE530B2FF890033AACF /* LibraryThunderMenu.swift */; };
+		53F81C0230B323ED0033AACF /* ThunderAutomation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF130B323ED0033AACF /* ThunderAutomation.swift */; };
+		53F81C0330B323ED0033AACF /* ThunderExecutor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF530B323ED0033AACF /* ThunderExecutor.swift */; };
+		53F81C0430B323ED0033AACF /* ThunderIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF830B323ED0033AACF /* ThunderIntents.swift */; };
+		53F81C0530B323ED0033AACF /* ThunderEventBus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF430B323ED0033AACF /* ThunderEventBus.swift */; };
+		53F81C0630B323ED0033AACF /* ThunderFileOps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF730B323ED0033AACF /* ThunderFileOps.swift */; };
+		53F81C0730B323ED0033AACF /* ThunderRulePacks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BFD30B323ED0033AACF /* ThunderRulePacks.swift */; };
+		53F81C0830B323ED0033AACF /* ThunderHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BE930B323ED0033AACF /* ThunderHomeView.swift */; };
+		53F81C0930B323ED0033AACF /* ThunderRuleEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BEB30B323ED0033AACF /* ThunderRuleEditorView.swift */; };
+		53F81C0A30B323ED0033AACF /* ThunderPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BFC30B323ED0033AACF /* ThunderPlanner.swift */; };
+		53F81C0B30B323ED0033AACF /* ThunderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BFF30B323ED0033AACF /* ThunderStore.swift */; };
+		53F81C0C30B323ED0033AACF /* ThunderModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BFA30B323ED0033AACF /* ThunderModels.swift */; };
+		53F81C0D30B323ED0033AACF /* ThunderFileIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF630B323ED0033AACF /* ThunderFileIndex.swift */; };
+		53F81C0E30B323ED0033AACF /* ThunderHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BE830B323ED0033AACF /* ThunderHistoryView.swift */; };
+		53F81C0F30B323ED0033AACF /* ThunderRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BED30B323ED0033AACF /* ThunderRunView.swift */; };
+		53F81C1030B323ED0033AACF /* ThunderPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BEA30B323ED0033AACF /* ThunderPreviewView.swift */; };
+		53F81C1130B323ED0033AACF /* ThunderJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF930B323ED0033AACF /* ThunderJournal.swift */; };
+		53F81C1230B323ED0033AACF /* ThunderXattr.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C0030B323ED0033AACF /* ThunderXattr.swift */; };
+		53F81C1330B323ED0033AACF /* ThunderDuplicateFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF230B323ED0033AACF /* ThunderDuplicateFinder.swift */; };
+		53F81C1430B323ED0033AACF /* ThunderScopes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BFE30B323ED0033AACF /* ThunderScopes.swift */; };
+		53F81C1530B323ED0033AACF /* ThunderSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BEE30B323ED0033AACF /* ThunderSettingsView.swift */; };
+		53F81C1630B323ED0033AACF /* ThunderDuplicatesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BE730B323ED0033AACF /* ThunderDuplicatesView.swift */; };
+		53F81C1730B323ED0033AACF /* ThunderRuleListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BEC30B323ED0033AACF /* ThunderRuleListView.swift */; };
+		53F81C1830B323ED0033AACF /* ThunderUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BEF30B323ED0033AACF /* ThunderUI.swift */; };
+		53F81C1930B323ED0033AACF /* ThunderNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BFB30B323ED0033AACF /* ThunderNaming.swift */; };
+		53F81C1A30B323ED0033AACF /* ThunderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81BF330B323ED0033AACF /* ThunderEngine.swift */; };
+		53F81C2230B34A820033AACF /* GitHubCloneService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C1B30B34A820033AACF /* GitHubCloneService.swift */; };
+		53F81C2330B34A820033AACF /* GitHubModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C1D30B34A820033AACF /* GitHubModels.swift */; };
+		53F81C2530B34A820033AACF /* GitHubUploaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C1F30B34A820033AACF /* GitHubUploaderView.swift */; };
+		53F81C2630B34A820033AACF /* GitHubGistMessageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C1C30B34A820033AACF /* GitHubGistMessageEditor.swift */; };
+		53F81C2730B34A820033AACF /* GitHubUploaderView+Clone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C2030B34A820033AACF /* GitHubUploaderView+Clone.swift */; };
+		53F81C2830B34A820033AACF /* GitHubUploaderView+Gist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C2130B34A820033AACF /* GitHubUploaderView+Gist.swift */; };
+		53F81C2A30B34C530033AACF /* GitHubUploadItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C2930B34C530033AACF /* GitHubUploadItem.swift */; };
+		53F81C2C30B34DC20033AACF /* GitHubAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C2B30B34DC20033AACF /* GitHubAccount.swift */; };
+		53F81C2E30B365310033AACF /* GitHubUploaderView+Repos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F81C2D30B365310033AACF /* GitHubUploaderView+Repos.swift */; };
 		53F92955308960250079E1A5 /* LibraryAudioPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F92954308960250079E1A5 /* LibraryAudioPicker.swift */; };
 		53F92957308964B70079E1A5 /* LyricsEmbedder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F92956308964B70079E1A5 /* LyricsEmbedder.swift */; };
 		53F9295930897A0F0079E1A5 /* TranscribedLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F9295830897A0F0079E1A5 /* TranscribedLine.swift */; };
@@ -359,6 +393,41 @@
 		53F4D0823085F9920019CA91 /* DropTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropTransfer.swift; sourceTree = "<group>"; };
 		53F4D0843085F9D90019CA91 /* LibraryDropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDropView.swift; sourceTree = "<group>"; };
 		53F8126C30B2E3810040FD28 /* LibraryMountItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMountItem.swift; sourceTree = "<group>"; };
+		53F81BE530B2FF890033AACF /* LibraryThunderMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryThunderMenu.swift; sourceTree = "<group>"; };
+		53F81BE730B323ED0033AACF /* ThunderDuplicatesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderDuplicatesView.swift; sourceTree = "<group>"; };
+		53F81BE830B323ED0033AACF /* ThunderHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderHistoryView.swift; sourceTree = "<group>"; };
+		53F81BE930B323ED0033AACF /* ThunderHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderHomeView.swift; sourceTree = "<group>"; };
+		53F81BEA30B323ED0033AACF /* ThunderPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderPreviewView.swift; sourceTree = "<group>"; };
+		53F81BEB30B323ED0033AACF /* ThunderRuleEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderRuleEditorView.swift; sourceTree = "<group>"; };
+		53F81BEC30B323ED0033AACF /* ThunderRuleListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderRuleListView.swift; sourceTree = "<group>"; };
+		53F81BED30B323ED0033AACF /* ThunderRunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderRunView.swift; sourceTree = "<group>"; };
+		53F81BEE30B323ED0033AACF /* ThunderSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderSettingsView.swift; sourceTree = "<group>"; };
+		53F81BEF30B323ED0033AACF /* ThunderUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderUI.swift; sourceTree = "<group>"; };
+		53F81BF130B323ED0033AACF /* ThunderAutomation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderAutomation.swift; sourceTree = "<group>"; };
+		53F81BF230B323ED0033AACF /* ThunderDuplicateFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderDuplicateFinder.swift; sourceTree = "<group>"; };
+		53F81BF330B323ED0033AACF /* ThunderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderEngine.swift; sourceTree = "<group>"; };
+		53F81BF430B323ED0033AACF /* ThunderEventBus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderEventBus.swift; sourceTree = "<group>"; };
+		53F81BF530B323ED0033AACF /* ThunderExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderExecutor.swift; sourceTree = "<group>"; };
+		53F81BF630B323ED0033AACF /* ThunderFileIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderFileIndex.swift; sourceTree = "<group>"; };
+		53F81BF730B323ED0033AACF /* ThunderFileOps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderFileOps.swift; sourceTree = "<group>"; };
+		53F81BF830B323ED0033AACF /* ThunderIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderIntents.swift; sourceTree = "<group>"; };
+		53F81BF930B323ED0033AACF /* ThunderJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderJournal.swift; sourceTree = "<group>"; };
+		53F81BFA30B323ED0033AACF /* ThunderModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderModels.swift; sourceTree = "<group>"; };
+		53F81BFB30B323ED0033AACF /* ThunderNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderNaming.swift; sourceTree = "<group>"; };
+		53F81BFC30B323ED0033AACF /* ThunderPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderPlanner.swift; sourceTree = "<group>"; };
+		53F81BFD30B323ED0033AACF /* ThunderRulePacks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderRulePacks.swift; sourceTree = "<group>"; };
+		53F81BFE30B323ED0033AACF /* ThunderScopes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderScopes.swift; sourceTree = "<group>"; };
+		53F81BFF30B323ED0033AACF /* ThunderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderStore.swift; sourceTree = "<group>"; };
+		53F81C0030B323ED0033AACF /* ThunderXattr.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderXattr.swift; sourceTree = "<group>"; };
+		53F81C1B30B34A820033AACF /* GitHubCloneService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubCloneService.swift; sourceTree = "<group>"; };
+		53F81C1C30B34A820033AACF /* GitHubGistMessageEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubGistMessageEditor.swift; sourceTree = "<group>"; };
+		53F81C1D30B34A820033AACF /* GitHubModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubModels.swift; sourceTree = "<group>"; };
+		53F81C1F30B34A820033AACF /* GitHubUploaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubUploaderView.swift; sourceTree = "<group>"; };
+		53F81C2030B34A820033AACF /* GitHubUploaderView+Clone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitHubUploaderView+Clone.swift"; sourceTree = "<group>"; };
+		53F81C2130B34A820033AACF /* GitHubUploaderView+Gist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitHubUploaderView+Gist.swift"; sourceTree = "<group>"; };
+		53F81C2930B34C530033AACF /* GitHubUploadItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubUploadItem.swift; sourceTree = "<group>"; };
+		53F81C2B30B34DC20033AACF /* GitHubAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubAccount.swift; sourceTree = "<group>"; };
+		53F81C2D30B365310033AACF /* GitHubUploaderView+Repos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitHubUploaderView+Repos.swift"; sourceTree = "<group>"; };
 		53F92954308960250079E1A5 /* LibraryAudioPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAudioPicker.swift; sourceTree = "<group>"; };
 		53F92956308964B70079E1A5 /* LyricsEmbedder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsEmbedder.swift; sourceTree = "<group>"; };
 		53F9295830897A0F0079E1A5 /* TranscribedLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscribedLine.swift; sourceTree = "<group>"; };
@@ -396,7 +465,6 @@
 		6F45FCD9A51CA4091B0A5D15 /* SubtitleOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleOverlayView.swift; sourceTree = "<group>"; };
 		6FBE47A0C3D1F3183AE9DAE5 /* AppSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettingsStore.swift; sourceTree = "<group>"; };
 		72167F1AB9089B0733D107F0 /* Pods-Grim.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Grim.debug.xcconfig"; path = "Target Support Files/Pods-Grim/Pods-Grim.debug.xcconfig"; sourceTree = "<group>"; };
-		782189A16CBCCACA0921BEDC /* GitHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHub.swift; sourceTree = "<group>"; };
 		7DB76E4D2C12EC6433F7BBDE /* VLCPlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VLCPlayerViewController.swift; sourceTree = "<group>"; };
 		83D35D3467744509F090B4EC /* ResumePlaybackOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResumePlaybackOverlayView.swift; sourceTree = "<group>"; };
 		8477DC7A9A261B47437F20B4 /* MainTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTab.swift; sourceTree = "<group>"; };
@@ -584,8 +652,16 @@
 		0B94065FFEE6CE729298DED8 /* Github */ = {
 			isa = PBXGroup;
 			children = (
+				53F81C2D30B365310033AACF /* GitHubUploaderView+Repos.swift */,
+				53F81C2B30B34DC20033AACF /* GitHubAccount.swift */,
+				53F81C2930B34C530033AACF /* GitHubUploadItem.swift */,
 				53F4D0593085C8A70019CA91 /* AppUpdateChecker.swift */,
-				782189A16CBCCACA0921BEDC /* GitHub.swift */,
+				53F81C1B30B34A820033AACF /* GitHubCloneService.swift */,
+				53F81C1C30B34A820033AACF /* GitHubGistMessageEditor.swift */,
+				53F81C1D30B34A820033AACF /* GitHubModels.swift */,
+				53F81C1F30B34A820033AACF /* GitHubUploaderView.swift */,
+				53F81C2030B34A820033AACF /* GitHubUploaderView+Clone.swift */,
+				53F81C2130B34A820033AACF /* GitHubUploaderView+Gist.swift */,
 			);
 			path = Github;
 			sourceTree = "<group>";
@@ -750,6 +826,46 @@
 				53A0C67D308C85F1005E3AAE /* PlaygroundStore.swift */,
 			);
 			path = Playground;
+			sourceTree = "<group>";
+		};
+		53F81BF030B323ED0033AACF /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				53F81BE730B323ED0033AACF /* ThunderDuplicatesView.swift */,
+				53F81BE830B323ED0033AACF /* ThunderHistoryView.swift */,
+				53F81BE930B323ED0033AACF /* ThunderHomeView.swift */,
+				53F81BEA30B323ED0033AACF /* ThunderPreviewView.swift */,
+				53F81BEB30B323ED0033AACF /* ThunderRuleEditorView.swift */,
+				53F81BEC30B323ED0033AACF /* ThunderRuleListView.swift */,
+				53F81BED30B323ED0033AACF /* ThunderRunView.swift */,
+				53F81BEE30B323ED0033AACF /* ThunderSettingsView.swift */,
+				53F81BEF30B323ED0033AACF /* ThunderUI.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		53F81C0130B323ED0033AACF /* Thunder */ = {
+			isa = PBXGroup;
+			children = (
+				53F81BF030B323ED0033AACF /* UI */,
+				53F81BF130B323ED0033AACF /* ThunderAutomation.swift */,
+				53F81BF230B323ED0033AACF /* ThunderDuplicateFinder.swift */,
+				53F81BF330B323ED0033AACF /* ThunderEngine.swift */,
+				53F81BF430B323ED0033AACF /* ThunderEventBus.swift */,
+				53F81BF530B323ED0033AACF /* ThunderExecutor.swift */,
+				53F81BF630B323ED0033AACF /* ThunderFileIndex.swift */,
+				53F81BF730B323ED0033AACF /* ThunderFileOps.swift */,
+				53F81BF830B323ED0033AACF /* ThunderIntents.swift */,
+				53F81BF930B323ED0033AACF /* ThunderJournal.swift */,
+				53F81BFA30B323ED0033AACF /* ThunderModels.swift */,
+				53F81BFB30B323ED0033AACF /* ThunderNaming.swift */,
+				53F81BFC30B323ED0033AACF /* ThunderPlanner.swift */,
+				53F81BFD30B323ED0033AACF /* ThunderRulePacks.swift */,
+				53F81BFE30B323ED0033AACF /* ThunderScopes.swift */,
+				53F81BFF30B323ED0033AACF /* ThunderStore.swift */,
+				53F81C0030B323ED0033AACF /* ThunderXattr.swift */,
+			);
+			path = Thunder;
 			sourceTree = "<group>";
 		};
 		53F9295F308996900079E1A5 /* Auth */ = {
@@ -983,6 +1099,8 @@
 		E7B50E638E7374DAD096A936 /* FileManager */ = {
 			isa = PBXGroup;
 			children = (
+				53F81C0130B323ED0033AACF /* Thunder */,
+				53F81BE530B2FF890033AACF /* LibraryThunderMenu.swift */,
 				53F8126C30B2E3810040FD28 /* LibraryMountItem.swift */,
 				534CABBA309C01C20027DA51 /* LibraryWeather.swift */,
 				53F7670A308AE1C500624479 /* Build-in text Editor */,
@@ -1232,6 +1350,31 @@
 				53F929833089A18E0079E1A5 /* R2BucketStats.swift in Sources */,
 				EBD564C3FAF7AFA2833CF18B /* AppSettingsStore.swift in Sources */,
 				2F4D653D24EACF20AEFC3DEE /* AudioManager.swift in Sources */,
+				53F81C0230B323ED0033AACF /* ThunderAutomation.swift in Sources */,
+				53F81C0330B323ED0033AACF /* ThunderExecutor.swift in Sources */,
+				53F81C0430B323ED0033AACF /* ThunderIntents.swift in Sources */,
+				53F81C0530B323ED0033AACF /* ThunderEventBus.swift in Sources */,
+				53F81C0630B323ED0033AACF /* ThunderFileOps.swift in Sources */,
+				53F81C0730B323ED0033AACF /* ThunderRulePacks.swift in Sources */,
+				53F81C0830B323ED0033AACF /* ThunderHomeView.swift in Sources */,
+				53F81C0930B323ED0033AACF /* ThunderRuleEditorView.swift in Sources */,
+				53F81C0A30B323ED0033AACF /* ThunderPlanner.swift in Sources */,
+				53F81C0B30B323ED0033AACF /* ThunderStore.swift in Sources */,
+				53F81C0C30B323ED0033AACF /* ThunderModels.swift in Sources */,
+				53F81C0D30B323ED0033AACF /* ThunderFileIndex.swift in Sources */,
+				53F81C0E30B323ED0033AACF /* ThunderHistoryView.swift in Sources */,
+				53F81C0F30B323ED0033AACF /* ThunderRunView.swift in Sources */,
+				53F81C1030B323ED0033AACF /* ThunderPreviewView.swift in Sources */,
+				53F81C1130B323ED0033AACF /* ThunderJournal.swift in Sources */,
+				53F81C1230B323ED0033AACF /* ThunderXattr.swift in Sources */,
+				53F81C1330B323ED0033AACF /* ThunderDuplicateFinder.swift in Sources */,
+				53F81C1430B323ED0033AACF /* ThunderScopes.swift in Sources */,
+				53F81C1530B323ED0033AACF /* ThunderSettingsView.swift in Sources */,
+				53F81C1630B323ED0033AACF /* ThunderDuplicatesView.swift in Sources */,
+				53F81C1730B323ED0033AACF /* ThunderRuleListView.swift in Sources */,
+				53F81C1830B323ED0033AACF /* ThunderUI.swift in Sources */,
+				53F81C1930B323ED0033AACF /* ThunderNaming.swift in Sources */,
+				53F81C1A30B323ED0033AACF /* ThunderEngine.swift in Sources */,
 				537DBD1C307E62140024134B /* VideoGridView.swift in Sources */,
 				537DBD1D307E62140024134B /* VideoViewController.swift in Sources */,
 				537DBD1E307E62140024134B /* VideoActionPopup.swift in Sources */,
@@ -1253,11 +1396,18 @@
 				53A0C682308C85F1005E3AAE /* RecipeTransport.swift in Sources */,
 				53A0C684308C85F1005E3AAE /* PlaygroundModels.swift in Sources */,
 				53A0C685308C85F1005E3AAE /* RecipeSkeleton.swift in Sources */,
+				53F81BE630B2FF8A0033AACF /* LibraryThunderMenu.swift in Sources */,
 				534CABAF3099B5740027DA51 /* DriveConflictChoice.swift in Sources */,
 				53A0C686308C85F1005E3AAE /* RecipeJSONPath.swift in Sources */,
 				53A0C687308C85F1005E3AAE /* RecipeTemplate.swift in Sources */,
 				53A0C688308C85F1005E3AAE /* RecipeHTML.swift in Sources */,
 				53C4571A30A5A427000F615F /* HomeFavorite.swift in Sources */,
+				53F81C2230B34A820033AACF /* GitHubCloneService.swift in Sources */,
+				53F81C2330B34A820033AACF /* GitHubModels.swift in Sources */,
+				53F81C2530B34A820033AACF /* GitHubUploaderView.swift in Sources */,
+				53F81C2630B34A820033AACF /* GitHubGistMessageEditor.swift in Sources */,
+				53F81C2730B34A820033AACF /* GitHubUploaderView+Clone.swift in Sources */,
+				53F81C2830B34A820033AACF /* GitHubUploaderView+Gist.swift in Sources */,
 				53A0C689308C85F1005E3AAE /* RecipeModels.swift in Sources */,
 				53A0C68A308C85F1005E3AAE /* PlaygroundPanelViewController.swift in Sources */,
 				53A0C68B308C85F1005E3AAE /* PlaygroundStore.swift in Sources */,
@@ -1283,9 +1433,9 @@
 				5377B8F03082DFB800F2DE8B /* MusicLyrics.swift in Sources */,
 				534CABB7309AB2FE0027DA51 /* DriveTransfer.swift in Sources */,
 				5310F0B83080D8FA0038990C /* AccentTheme.swift in Sources */,
+				53F81C2A30B34C530033AACF /* GitHubUploadItem.swift in Sources */,
 				17C185EFE41D47CDB96C45C3 /* GameHubSection.swift in Sources */,
 				53FB577D309EE94A00830974 /* PlayerTheme.swift in Sources */,
-				3CF69E4459CFDDB706828C45 /* GitHub.swift in Sources */,
 				53A0C8AE308D1192005E3AAE /* StremioPreviewViewController.swift in Sources */,
 				53F92957308964B70079E1A5 /* LyricsEmbedder.swift in Sources */,
 				F2CD1551599904444E608CCD /* GoogleKeychain.swift in Sources */,
@@ -1385,6 +1535,7 @@
 				53F92980308996900079E1A5 /* R2UploadProgressView.swift in Sources */,
 				53F92981308996900079E1A5 /* R2Engine.swift in Sources */,
 				8EA3283D624FBE13618F4E7F /* SubDLMediaType.swift in Sources */,
+				53F81C2E30B365310033AACF /* GitHubUploaderView+Repos.swift in Sources */,
 				3620C667B6BBAC5512641AEE /* SubtitleBestMatchQueryBuilder.swift in Sources */,
 				534CABBF309C15800027DA51 /* MusicPlaylistShelf.swift in Sources */,
 				D3A9AE3C86E2970A41F749C7 /* SubtitleCue.swift in Sources */,
@@ -1399,6 +1550,7 @@
 				6B766E373F135990A179B242 /* WeaponImageURLProvider.swift in Sources */,
 				D818B711CF793112698186A8 /* WeaponLoadoutService.swift in Sources */,
 				76DFC895B1B36A2B5C105078 /* WeaponRosterStore.swift in Sources */,
+				53F81C2C30B34DC20033AACF /* GitHubAccount.swift in Sources */,
 				8AF1090D66EA723675309468 /* WebBrowserLoadoutScanner.swift in Sources */,
 				538FC0183082686F005AFCAB /* MusicTrack.swift in Sources */,
 				53A0C895308C8B39005E3AAE /* TransportFactory.swift in Sources */,

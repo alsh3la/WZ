@@ -113,8 +113,10 @@ struct LibraryDropView: View {
         .tint(LibraryTheme.accent)
         .onAppear {
             drop.receiveDirectory = Self.inbox
-            drop.onFileReceived = { _ in
+            drop.onFileReceived = { url in
                 NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
+                // Thunder "On Import" rules
+                ThunderEventBus.shared.post(.imported([url], into: url.deletingLastPathComponent()))
             }
             drop.start()
         }

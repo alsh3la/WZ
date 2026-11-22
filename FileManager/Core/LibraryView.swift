@@ -143,6 +143,7 @@ struct LibraryFolderView: View {
     @State private var showCloud = false
     @State private var showStorage = false
     @State private var showTrash = false
+    @State private var thunderLaunch: ThunderLaunch?   // "Organize with Thunder"
     @State private var hits: [LibrarySearchHit] = []
     @State private var searching = false
     @State private var undoItems: [LibraryTrashItem] = []
@@ -392,6 +393,7 @@ struct LibraryFolderView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FileDownloaded"))) { _ in
             reload()
+            if isSearching { Task { await runSearch() } }   // Thunder runs post this too
         }
         .onReceive(NotificationCenter.default.publisher(for: .blobStoreDidAddFile)) { _ in
             reload()
@@ -471,6 +473,11 @@ struct LibraryFolderView: View {
         .sheet(isPresented: $showTrash, onDismiss: reload) {
             LibraryTrashView(onChange: reload)
                 .presentationDetents([.large])
+        }
+        .sheet(item: $thunderLaunch, onDismiss: reload) { launch in
+            ThunderHomeView(launch: launch)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
         .alert("New Folder", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
@@ -1009,6 +1016,7 @@ struct LibraryFolderView: View {
         Button { withAnimation(.smooth(duration: 0.25)) { selecting = true; selection = [entry.url] } } label: {
             Label("Select", systemImage: "checkmark.circle")
         }
+        Button { organizeWithThunder([entry.url]) } label: { Label("Organize with Thunder", systemImage: "bolt.fill") }
         Divider()
         Button { zip(entry) } label: { Label("Zip", systemImage: "doc.zipper") }
         Button { duplicate(entry) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
@@ -1046,7 +1054,7 @@ struct LibraryFolderView: View {
         externalDelete = []
         Task {
             let err = await Task.detached(priority: .userInitiated) { LibraryMounts.delete(urls) }.value
-            if let err { errorText = err }
+            if let err { errorText = err } else { ThunderEventBus.shared.post(.deleted(urls)) }
             hits.removeAll { h in urls.contains(h.url) }
             reload()
         }
@@ -1083,6 +1091,10 @@ struct LibraryFolderView: View {
             Button { moveItems = Array(selection) } label: { OrbitDockItem(symbol: "folder", title: "Move") }
             Button { copyItems = Array(selection) } label: { OrbitDockItem(symbol: "doc.on.doc", title: "Copy") }
             Button { zipSelected() } label: { OrbitDockItem(symbol: "doc.zipper", title: "Zip") }
+            Button { organizeWithThunder(Array(selection)) } label: {
+                OrbitDockItem(symbol: "bolt.fill", title: "Thunder", color: ThunderTokens.warning)
+            }
+            .accessibilityLabel("Organize with Thunder")
             if driveAuth.isSignedIn {
                 Button {
                     driveUI.uploadRequest = DriveUploadRequest(urls: Array(selection))
@@ -1128,6 +1140,13 @@ struct LibraryFolderView: View {
         let urls = Array(selection)
         exitSelection()
         moveToTrash(urls)
+    }
+
+    /// Opens Thunder on the rule picker, limited to these items.
+    private func organizeWithThunder(_ items: [URL]) {
+        guard !items.isEmpty else { return }
+        if selecting { exitSelection() }
+        thunderLaunch = ThunderLaunch(folder: url, selection: items, organizeSelection: true)
     }
 
     // MARK: Actions
@@ -1320,6 +1339,7 @@ struct LibraryFolderView: View {
                 p.item(i + 1, pair.0.lastPathComponent)
                 try FileManager.default.moveItem(at: pair.0, to: pair.1)
             }
+            ThunderEventBus.shared.post(.moved(from: pairs.map(\.0), to: destDir))
         }
     }
 
@@ -1367,6 +1387,7 @@ struct LibraryFolderView: View {
         hits.removeAll { h in urls.contains(h.url) }
         reload()
         guard !done.isEmpty else { return }
+        ThunderEventBus.shared.post(.deleted(urls))
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         undoItems = done
         undoToken += 1
@@ -1439,6 +1460,7 @@ struct LibraryFolderView: View {
         do {
             try FileManager.default.createDirectory(at: url.appendingPathComponent(name),
                                                     withIntermediateDirectories: false)
+            ThunderEventBus.shared.post(.created([url.appendingPathComponent(name, isDirectory: true)]))
             reload()
         } catch { errorText = error.localizedDescription }
     }

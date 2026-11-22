@@ -36,6 +36,7 @@ struct Wz: App {
         // never call the handler.
         BackgroundRefreshScheduler.shared.registerTask()
         RSSBackgroundRefresh.register()   // new-article notifications (RSSNotifications.swift)
+        ThunderAutomation.registerBackgroundTasks()   // scheduled Thunder rules (ThunderAutomation.swift)
     }
 
     var body: some Scene {
@@ -49,11 +50,20 @@ struct Wz: App {
                     )
                 }
                 .streamSyncApprovalAlert()   // asks before merging another device's stream data
+                .thunderRootAlerts()         // result of opening a .thunder rules file
                 .task {
                     ExtensionBridge.shared.activate()   // starts the extension receiver if it's turned on
+                    // Thunder: find runs a crash interrupted, then start On Import / folder / schedule triggers.
+                    await ThunderModel.shared.recoverAtLaunch()
+                    ThunderAutomation.shared.start()
                     await DriveSyncEngine.shared.autoSyncIfDue()
                 }
                 .onOpenURL { url in
+                    // A .thunder rules file opened from Files / the share sheet (opened in place).
+                    if url.isFileURL, url.pathExtension.lowercased() == "thunder" {
+                        Task { await ThunderModel.shared.importRules(url, fromRoot: true) }
+                        return
+                    }
                     // grim://open?url=… — a link sent from the iOS share sheet extension
                     if IncomingURLRouter.shared.handle(url) { return }
                     // RSinfinity://open?url=… — the QR code from the Chrome extension
@@ -74,6 +84,7 @@ struct Wz: App {
                 // before the app is ever backgrounded again.
                 BackgroundRefreshScheduler.shared.scheduleNextRefresh()
                 RSSBackgroundRefresh.schedule()
+                Task { ThunderAutomation.scheduleBackgroundTask(await ThunderStore.shared.rules()) }
             }
         }
     }

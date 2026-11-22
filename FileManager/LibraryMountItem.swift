@@ -66,6 +66,44 @@ nonisolated final class LibraryMounts: @unchecked Sendable {
     /// Resolves saved bookmarks and opens their scopes. Optional early call (e.g. at launch, off the main thread).
     func activate() { locked { } }
 
+    /// Re-resolves every bookmark: refreshes stale ones, follows folders that moved, re-opens lost
+    /// scopes and drops scopes of folders that no longer resolve. Safe to call any time (Thunder
+    /// calls it on launch / foreground and before automations).
+    func revalidate() {
+        lock.lock()
+        defer { lock.unlock() }
+        loadIfNeeded()
+        var changed = false
+        for i in records.indices {
+            let id = records[i].id
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: records[i].bookmark, options: [],
+                                     relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                if scoped.contains(id) { live[id]?.stopAccessingSecurityScopedResource() }
+                scoped.remove(id)
+                live[id] = nil
+                continue
+            }
+            if let old = live[id], old.standardizedFileURL.path != url.standardizedFileURL.path {
+                if scoped.contains(id) { old.stopAccessingSecurityScopedResource() }
+                scoped.remove(id)
+                live[id] = nil
+            }
+            if live[id] == nil {
+                if url.startAccessingSecurityScopedResource() { scoped.insert(id) }
+                live[id] = url
+            }
+            if stale,
+               let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                records[i].bookmark = fresh
+                changed = true
+            }
+            if records[i].lastPath != url.path { records[i].lastPath = url.path; changed = true }
+        }
+        if changed { save() }
+        rebuildIndex()
+    }
+
     /// Every mounted folder. A bookmark that no longer resolves falls back to its last known path.
     func mountedURLs() -> [URL] {
         locked { () -> [URL] in

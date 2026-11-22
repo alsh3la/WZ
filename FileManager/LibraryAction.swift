@@ -1,6 +1,6 @@
 //
 //  Actions.swift
-//  Floating "+" actions for the Library file manager, plus Cloud view.
+//  Floating Thunder-menu actions for the Library file manager, plus Cloud view.
 //
 
 import SwiftUI
@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 // MARK: - Actions
 
 enum LibraryAction: String, CaseIterable, Identifiable {
-    case newFolder, newFile, importFiles, mountFolder, cloud, wifi, drop, terminal
+    case newFolder, newFile, importFiles, mountFolder, cloud, wifi, drop, terminal, thunder
 
     var id: String { rawValue }
 
@@ -23,6 +23,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .wifi:        return "Wi-Fi Transfer"
         case .drop:        return "Mac Drop"
         case .terminal:    return "Terminal"
+        case .thunder:     return "Thunder"
         }
     }
 
@@ -36,6 +37,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .wifi:        return "wifi"
         case .drop:        return "macbook.and.iphone"
         case .terminal:    return "terminal"
+        case .thunder:     return "bolt.fill"
         }
     }
 
@@ -49,6 +51,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .wifi:        return .purple
         case .drop:        return .pink
         case .terminal:    return .green
+        case .thunder:     return .yellow
         }
     }
 }
@@ -58,8 +61,14 @@ enum LibraryAction: String, CaseIterable, Identifiable {
 enum LibraryFileOps {
     /// Copies (coordinated, iCloud-safe) into `dir`. Returns first error message, if any.
     nonisolated static func importItems(_ urls: [URL], into dir: URL) -> String? {
+        importItemsReporting(urls, into: dir).error
+    }
+
+    /// Same as `importItems`, also returning where each item landed (for Thunder's On Import rules).
+    nonisolated static func importItemsReporting(_ urls: [URL], into dir: URL) -> (error: String?, imported: [URL]) {
         let fm = FileManager.default
         var firstError: String?
+        var imported: [URL] = []
         for src in urls {
             let scoped = src.startAccessingSecurityScopedResource()
             defer { if scoped { src.stopAccessingSecurityScopedResource() } }
@@ -70,18 +79,24 @@ enum LibraryFileOps {
             NSFileCoordinator().coordinate(readingItemAt: src, options: [], error: &coordError) { readURL in
                 do { try fm.copyItem(at: readURL, to: dest) } catch { copyError = error }
             }
-            if firstError == nil, let e = coordError ?? copyError { firstError = e.localizedDescription }
+            if let e = coordError ?? copyError {
+                if firstError == nil { firstError = e.localizedDescription }
+            } else {
+                imported.append(dest)
+            }
         }
-        return firstError
+        return (firstError, imported)
     }
 
-    nonisolated static func createTextFile(named raw: String, in dir: URL) throws {
+    @discardableResult
+    nonisolated static func createTextFile(named raw: String, in dir: URL) throws -> URL? {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !name.contains("/") else { return }
+        guard !name.isEmpty, !name.contains("/") else { return nil }
         let dest = LibraryStore.uniqueURL(dir.appendingPathComponent(name))
         guard FileManager.default.createFile(atPath: dest.path, contents: Data()) else {
             throw CocoaError(.fileWriteUnknown)
         }
+        return dest
     }
 }
 
@@ -106,6 +121,7 @@ private struct LibraryActionsModifier: ViewModifier {
     @State private var showNewFile = false
     @State private var newFileName = "Untitled.txt"
     @State private var errorText: String?
+    @State private var thunderLaunch: ThunderLaunch?
 
     /// "Mount Folder" is offered at the Library root and in Documents/Mount.
     private var actions: [LibraryAction] {
@@ -119,19 +135,18 @@ private struct LibraryActionsModifier: ViewModifier {
         content
             .overlay {
                 ZStack {
-                    // Full-screen dim: outside the FAB's padding, so it reaches every edge.
+                    // Full-screen dim: outside the menu's padding, so it reaches every edge.
                     if open && !hidden {
-                        Color.black.opacity(0.6)
+                        Color.black.opacity(0.4)
                             .ignoresSafeArea()
                             .contentShape(Rectangle())
                             .onTapGesture { withAnimation(.spring(duration: 0.3)) { open = false } }
                             .transition(.opacity)
                     }
                     if !hidden {
-                        LibraryActionsFAB(open: $open,
-                                          actions: actions,
-                                          perform: perform,
-                                          showsScrim: false)
+                        LibraryThunderMenu(open: $open,
+                                           actions: actions,
+                                           perform: perform)
                             .padding(.trailing, 20)
                             .padding(.bottom, 16 + bottomInset)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -150,8 +165,9 @@ private struct LibraryActionsModifier: ViewModifier {
                 guard case .success(let urls) = result else { return }
                 let dir = directory
                 Task {
-                    let err = await Task.detached { LibraryFileOps.importItems(urls, into: dir) }.value
-                    errorText = err
+                    let r = await Task.detached { LibraryFileOps.importItemsReporting(urls, into: dir) }.value
+                    errorText = r.error
+                    if !r.imported.isEmpty { ThunderEventBus.shared.post(.imported(r.imported, into: dir)) }
                     reload()
                 }
             }
@@ -166,6 +182,7 @@ private struct LibraryActionsModifier: ViewModifier {
                         let err = await Task.detached { LibraryMounts.shared.add(urls) }.value
                         if let err { errorText = err }
                         else { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+                        ThunderEventBus.shared.post(.mounted(LibraryMounts.shared.mountedURLs()))
                         reload()
                     }
                 }
@@ -182,10 +199,20 @@ private struct LibraryActionsModifier: ViewModifier {
                 LibraryDropView()
                     .presentationDetents([.large])
             }
+            .sheet(item: $thunderLaunch, onDismiss: reload) { launch in
+                ThunderHomeView(launch: launch)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
             .alert("New Text File", isPresented: $showNewFile) {
                 TextField("Name", text: $newFileName)
                 Button("Create") {
-                    do { try LibraryFileOps.createTextFile(named: newFileName, in: directory); reload() }
+                    do {
+                        if let made = try LibraryFileOps.createTextFile(named: newFileName, in: directory) {
+                            ThunderEventBus.shared.post(.created([made]))
+                        }
+                        reload()
+                    }
                     catch { errorText = error.localizedDescription }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -206,6 +233,13 @@ private struct LibraryActionsModifier: ViewModifier {
         case .wifi:        showWiFi = true
         case .drop:        showDrop = true
         case .terminal:    onTerminal()
+        case .thunder:
+            // The menu is already animating closed; present once it's gone (no double animation).
+            let dir = directory
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(260))
+                thunderLaunch = ThunderLaunch(folder: dir)
+            }
         }
     }
 }
@@ -230,67 +264,7 @@ extension View {
     }
 }
 
-// MARK: - Floating button
-
-struct LibraryActionsFAB: View {
-    @Binding var open: Bool
-    let actions: [LibraryAction]
-    let perform: (LibraryAction) -> Void
-    /// false when the host draws a full-screen dim itself (LibraryActionsModifier).
-    var showsScrim = true
-
-    var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            if open && showsScrim {
-                Color.black.opacity(0.6)
-                    .ignoresSafeArea()
-                    .onTapGesture { withAnimation(.spring(duration: 0.3)) { open = false } }
-                    .transition(.opacity)
-            }
-
-            VStack(alignment: .trailing, spacing: 14) {
-                if open {
-                    ForEach(Array(actions.reversed().enumerated()), id: \.element.id) { idx, a in
-                        Button {
-                            withAnimation(.spring(duration: 0.3)) { open = false }
-                            perform(a)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Text(a.title)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 16).padding(.vertical, 10)
-                                    .background(Capsule().fill(LibraryTheme.bar))
-                                    .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
-                                LibraryIconTile(symbol: a.icon, side: 46)
-                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(LibraryTheme.accent.opacity(0.35), lineWidth: 1))
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
-                        .animation(.spring(duration: 0.35).delay(Double(idx) * 0.03), value: open)
-                    }
-                }
-
-                Button {
-                    withAnimation(.spring(duration: 0.3)) { open.toggle() }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundColor(.white)
-                        .rotationEffect(.degrees(open ? 45 : 0))
-                        .frame(width: 64, height: 64)
-                        .background(Circle().fill(LibraryTheme.fab))
-                        .shadow(color: LibraryTheme.fab.opacity(0.55), radius: 16, y: 4)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .ignoresSafeArea()
-    }
-}
+// Floating button + grid: see LibraryThunderMenu.swift.
 
 // MARK: - Wi-Fi transfer view
 
