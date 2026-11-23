@@ -46,6 +46,7 @@ nonisolated enum APIKeyValidator {
         case .gemini:       return await gemini(key)
         case .github:       return await github()
         case .edgePush:     return await edgePush(key)
+        case .cloudflareWorkers: return await cloudflareWorkers(key)
         case .freeAI:       return .unknown("No free check. Run a request to test it.")
         default:            return .unknown("No check for this provider.")
         }
@@ -156,6 +157,19 @@ nonisolated enum APIKeyValidator {
         var req = URLRequest(url: url)
         req.setValue(key.reveal(), forHTTPHeaderField: "X-Auth-Token")
         return await status(of: req)
+    }
+
+    /// Token check (free): /user/tokens/verify, then /accounts/{id}/tokens/verify for account-owned tokens.
+    private static func cloudflareWorkers(_ key: APISecret?) async -> APIKeyValidationResult {
+        guard let key else { return .unknown("No key to test.") }
+        do {
+            _ = try await CloudflareAPI.verifyToken(key.reveal(), accountId: CFWorkersAccount.known)
+            return .valid
+        } catch let R2Error.httpError(status, _, _) where status == 401 || status == 403 {
+            return .invalid(status)
+        } catch {
+            return .unknown(APIKeyRedaction.scrub(error))
+        }
     }
 
     private static func status(of request: URLRequest, badKeyOn400: Bool = false) async -> APIKeyValidationResult {

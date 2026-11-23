@@ -10,6 +10,8 @@
 //  Below it: overview (collapsible), trailers, episodes card, related titles.
 //
 //  MediaDetailView: the title page. The dock itself lives in DetailActionDock.swift.
+//  Upcoming episodes come from TVMaze and / or Trakt (UpcomingEpisodes, per the show's air-times source);
+//  the page loads both when it opens and re-reads them when the source pin changes.
 //
 
 import SwiftUI
@@ -54,6 +56,9 @@ struct MediaDetailView: View {
     @State private var scrollTracker = ScrollTracker()
     @State private var pendingPlay: Task<Void, Never>?
     @State private var pendingEpisodeID: String?
+    /// Air-times source (calendar setting + per-show pins): a change re-applies the upcoming rows.
+    @AppStorage(TVCalShowSource.storageKey) private var airPinsRaw = ""
+    @AppStorage(TVCalSource.storageKey) private var airSourceRaw = TVCalSource.auto.rawValue
 
     /// Poster on the right of the hero; the title sits to its left, the dock runs full width underneath.
     private static let posterWidth: CGFloat = 128
@@ -77,6 +82,8 @@ struct MediaDetailView: View {
     private var detail: MediaDetail? {
         _ = layoutVersion          // local layout change
         _ = hub.progressVersion    // Drive sync merged a layout from another device
+        _ = airPinsRaw             // upcoming rows follow the show's air-times source
+        _ = airSourceRaw
         guard let d = rawDetail else { return nil }
         return UpcomingEpisodes.apply(to: SeasonLayoutStore.shared.apply(to: d))
     }
@@ -129,7 +136,7 @@ struct MediaDetailView: View {
         .alert("No Source", isPresented: $showNoSource) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("This episode was added from TVMaze / TMDB. The add-on has no source for it.")
+            Text("This episode was added from TVMaze / Trakt / TMDB. The add-on has no source for it.")
         }
         .task(id: "\(tmdbStore.generation)|\(rawDetail?.itemID ?? "")") { await loadTrailers() }
         .task {
@@ -137,7 +144,11 @@ struct MediaDetailView: View {
             if let d = detail { TraktSyncManager.shared.applyRemoteWatched(to: d) }   // watched state from Trakt
             if let d = detail, selectedSeason == nil { selectedSeason = hub.target(for: d).episode.season }
             if let d = rawDetail { hub.prefetchBackdrop(for: d) }   // backdrop ready before Play is tapped
-            if let d = rawDetail, d.episodes.count > 1 {   // upcoming episodes come from TVMaze
+            if let d = rawDetail, d.episodes.count > 1 {   // upcoming episodes come from TVMaze and / or Trakt
+                if TVCalSource.effective(for: d.itemID) != .tvmaze {
+                    let imdb = imdbShowID(d)
+                    Task { await TraktAirStore.shared.load(itemID: d.itemID, title: d.name, imdb: imdb) }
+                }
                 await tvmaze.load(tvmaze.query(showKey: d.itemID, title: d.name))
             }
         }

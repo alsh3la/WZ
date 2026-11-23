@@ -19,6 +19,8 @@ struct DiscoverView: View {
     @State private var discover = DiscoverModel()
     @State private var search = SearchModel()
     @State private var showAPIs = false
+    /// The old OMDB / TMDB sheet, kept for any non-key settings it holds. Its key fields move to API Manager.
+    @State private var showMetadata = false
     @State private var showTrakt = false   // Trakt settings sheet
     @State private var showStorage = false
     @FocusState private var searchFocused: Bool
@@ -34,6 +36,7 @@ struct DiscoverView: View {
                         SearchResultsView(model: search)
                     } else {
                         if !hub.history.entries.isEmpty { ContinueRail(entries: hub.history.entries) }
+                        TVCalUpcomingRail()   // favorites airing in the next 7 days (Trakt / TVMaze); hidden when empty
                         rails
                     }
                 }
@@ -52,7 +55,8 @@ struct DiscoverView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: hub.catalogVersion) { await discover.load(force: hub.catalogVersion > 0) }
-        .sheet(isPresented: $showAPIs) { OMDBKeySheet() }
+        .sheet(isPresented: $showAPIs) { APIManagerSheet(initial: nil) }   // keys live in API Manager (OD-21)
+        .sheet(isPresented: $showMetadata) { OMDBKeySheet() }
         .sheet(isPresented: $showTrakt) {
             NavigationStack { TraktSettingsView(isModal: true) }
         }
@@ -87,6 +91,7 @@ struct DiscoverView: View {
                 Menu {
                     Button { showTrakt = true } label: { Label("Trakt", systemImage: "arrow.triangle.2.circlepath") }
                     Button { showAPIs = true } label: { Label("API Keys", systemImage: "key.fill") }
+                    Button { showMetadata = true } label: { Label("Metadata", systemImage: "film") }
                     Button { showStorage = true } label: { Label("Storage", systemImage: "internaldrive") }
                 } label: {
                     headerIcon("gearshape.fill", tinted: TraktAuthManager.shared.isConnected)

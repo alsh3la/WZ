@@ -42,6 +42,7 @@ enum MenuRoute: String, Hashable {
     case linkInspector
     case edgePush
     case apiManager
+    case cloudflareWorkers
 }
 
 // MARK: - VideoManagerView
@@ -212,6 +213,8 @@ struct MenuView: View {
               subtitle: "Cloudflare Worker KV · push & manage keys"),
         .init(id: .apiManager, group: .developer, icon: "key.fill", title: "API Manager",
               subtitle: "Keys, R2 sync & status"),
+        .init(id: .cloudflareWorkers, group: .developer, icon: "bolt.horizontal.circle", title: "Cloudflare Workers",
+              subtitle: "List, edit & deploy Workers"),
         // Utilities
         .init(id: .rsChat, group: .utilities, icon: "bubble.left.and.bubble.right", title: "RS Chat",
               subtitle: "Local-network chat & file sharing"),
@@ -754,6 +757,10 @@ struct MenuView: View {
         case .apiManager:
             // Pads itself by streamBottomInset (set on this stack), so no extra inset here.
             APIManagerView()
+
+        case .cloudflareWorkers:
+            // Same layout as API Manager; pads itself by streamBottomInset.
+            CFWorkersView()
 
         case .settings:
             // Native nav bar so the standard back button/title are visible.

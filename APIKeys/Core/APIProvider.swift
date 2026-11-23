@@ -28,6 +28,7 @@ nonisolated struct APIProviderID: RawRepresentable, Hashable, Codable, Sendable,
     static let freeAI = APIProviderID("freeAI")
     static let github = APIProviderID("github")
     static let edgePush = APIProviderID("edgePush")
+    static let cloudflareWorkers = APIProviderID("cloudflareWorkers")
 }
 
 // MARK: - Descriptor
@@ -190,6 +191,18 @@ nonisolated enum APIProviderRegistry {
             ],
             legacyDefaultsKey: nil,
             legacyKeychain: LegacyKeychainItem(service: "ai.free.engine", account: "api-key")),
+        APIProvider(
+            id: .cloudflareWorkers, displayName: "Cloudflare Workers", symbol: "bolt.horizontal.circle",
+            aliases: ["cloudflareWorkers", "cf-workers", "workersToken", "CLOUDFLARE_API_TOKEN", "cloudflareApiToken"],
+            isSecret: true, management: .keyed,
+            docsURL: URL(string: "https://dash.cloudflare.com/profile/api-tokens"),
+            howToGet: "Cloudflare dashboard › My Profile › API Tokens › Create Custom Token. Account › Workers Scripts › Edit (Read only lists them). Add Workers KV Storage › Read to pick a KV namespace, and Account Settings › Read to find the account by itself. Separate from the R2 sign-in token.",
+            validation: .free,
+            consumers: [
+                APIConsumer(name: "Cloudflare Workers", file: "CFWorkersView.swift", kind: .swiftUI),
+                APIConsumer(name: "CFWorkersAPI", file: "CFWorkersAPI.swift", kind: .service),
+            ],
+            legacyDefaultsKey: nil),
         APIProvider(
             id: .edgePush, displayName: "Edge Push", symbol: "bolt.horizontal",
             aliases: ["edgepush", "edge-push", "uploadToken", "UPLOAD_TOKEN"], isSecret: true, management: .keyed,

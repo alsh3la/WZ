@@ -14,6 +14,10 @@
 //  Holds the settings that used to sit in the Episodes header:
 //  • Thumbnails   – same dropdown as before: Auto (from title) / From IMDb ID…
 //  • Season Layout – same alert as before: episodes per season, with Reset
+//  • Trakt         – air dates & times (TraktAirSchedule.swift): match status, next episode, refresh, match by
+//                    IMDb ID (the same pin Thumbnails and TVMaze use) and this show's air-time source
+//                    (TVCalShowSource: Calendar Setting / Always Auto / Trakt / TVMaze)
+//  The TMDB key is no longer typed here: a missing key opens API Manager on TMDB.
 //
 
 import SwiftUI
@@ -32,8 +36,7 @@ struct CustomizerSheet: View {
 
     @State private var importing = false
     @State private var importNote: String?
-    @State private var showKeyAlert = false
-    @State private var keyText = ""
+    @State private var showKeyManager = false
     @State private var showIMDbAlert = false
     @State private var imdbText = ""
     @State private var pendingIMDb: String?
@@ -48,6 +51,17 @@ struct CustomizerSheet: View {
     @State private var autoBusy = false
     @State private var autoNote: String?
     @State private var layoutTick = 0   // bumped when the layout switch changes, so the rows re-read the store
+    @State private var trakt: TraktAirSchedule?
+    @State private var traktLoaded = false
+    @State private var traktBusy = false
+    @State private var traktNote: String?
+    @State private var showTraktIMDbAlert = false
+    @State private var traktIMDbText = ""
+    /// IMDb ID just matched by hand; reported once the reload for it finishes.
+    @State private var pendingTraktMatch: String?
+    /// TV Calendar's per-show source pins (watched so the Trakt row updates).
+    @AppStorage(TVCalShowSource.storageKey) private var pinsRaw = ""
+    @AppStorage(TVCalSource.storageKey) private var calendarSourceRaw = TVCalSource.auto.rawValue
 
     var body: some View {
         ZStack {
@@ -64,11 +78,12 @@ struct CustomizerSheet: View {
                             fillMissingRow
                             upcomingRow
                             tvmazeRow
+                            traktRow
                         }
                         backdropRow
                         linkRow
                     }
-                    Text("Thumbnails come from TMDB. Auto Layout reads the episodes per season from IMDb, TVMaze or TMDB and saves them as the Season Layout (Best match asks all three and takes the one that fits the add-on). Season Layout renumbers add-ons that list a show as one long season. Ignore Missing (beta) is for add-ons that only list the last episodes: they are matched to the end of the layout; Fill Missing Episodes also adds the earlier ones from TVMaze / TMDB (info only unless the show has an IMDb id). TVMaze supplies episode release dates and ratings. Backdrop is the title page and player background. Linked Source (beta) adds the streams of the same show from another add-on.")
+                    Text("Thumbnails come from TMDB. Auto Layout reads the episodes per season from IMDb, TVMaze or TMDB and saves them as the Season Layout (Best match asks all three and takes the one that fits the add-on). Season Layout renumbers add-ons that list a show as one long season. Ignore Missing (beta) is for add-ons that only list the last episodes: they are matched to the end of the layout; Fill Missing Episodes also adds the earlier ones from TVMaze / TMDB (info only unless the show has an IMDb id). TVMaze supplies episode release dates and ratings. Trakt supplies exact air times (in your time zone) for the TV Calendar and upcoming episodes; Air Times From picks Trakt, TVMaze or both for this show. Backdrop is the title page and player background. Linked Source (beta) adds the streams of the same show from another add-on.")
                         .font(.system(size: 12))
                         .foregroundColor(BS.tertiary)
                         .padding(.horizontal, 4)
@@ -79,6 +94,7 @@ struct CustomizerSheet: View {
         }
         .preferredColorScheme(.dark)
         .task(id: tvmaze.generation) { if isSeries { await tvmaze.load(tvQuery) } }
+        .task(id: knownIMDbID ?? "") { if isSeries { await loadTrakt(force: false) } }
         .sheet(isPresented: $showLinkPicker) {
             LinkedSourcePickerSheet(item: item, title: detail.name).environment(hub)
         }
@@ -94,17 +110,20 @@ struct CustomizerSheet: View {
         } message: {
             Text("Fix a wrong match with the show's IMDb ID or its tvmaze.com link.")
         }
-        .alert("TMDB API Key", isPresented: $showKeyAlert) {
-            TextField("API key or read token", text: $keyText)
+        // No TMDB key: API Manager opens on TMDB; the import continues if a key is there when it closes.
+        .sheet(isPresented: $showKeyManager, onDismiss: {
+            if tmdb.hasKey { importThumbnails(detail, imdbID: pendingIMDb) }
+        }) {
+            APIManagerSheet(initial: .tmdb)
+        }
+        .alert("Trakt Match", isPresented: $showTraktIMDbAlert) {
+            TextField("tt1234567 or IMDb link", text: $traktIMDbText)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-            Button("Save") {
-                tmdb.setKey(keyText)
-                importThumbnails(detail, imdbID: pendingIMDb)
-            }
+            Button("Match") { matchTrakt(traktIMDbText) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Needed to import episode thumbnails.")
+            Text("Fix a wrong match with the show's IMDb ID. It's the same ID Thumbnails and TVMaze use.")
         }
         .alert("IMDb ID", isPresented: $showIMDbAlert) {
             TextField("tt1234567 or IMDb link", text: $imdbText)
@@ -303,10 +322,20 @@ struct CustomizerSheet: View {
     /// Adds the episodes after the add-on's last one (from TVMaze), e.g. Ep7 while the add-on has 6.
     private var upcomingRow: some View {
         let _ = layoutTick
+        let _ = pinsRaw
+        let _ = calendarSourceRaw
         let on = UpcomingStore.shared.isOn(detail.id)
+        let available = tvmaze.isEnabled || TraktConfig.isConfigured
+        let from: String = {
+            switch TVCalSource.effective(for: detail.itemID) {
+            case .tvmaze: return "TVMaze"
+            case .trakt: return "Trakt"
+            case .auto: return tvmaze.isEnabled ? "TVMaze and Trakt" : "Trakt"
+            }
+        }()
         return rowLabel("calendar.badge.clock", "Show Upcoming Episodes",
-                        !tvmaze.isEnabled ? "Needs TVMaze. Turn it on in Discover › API Keys."
-                        : on ? "On: episodes after the add-on's last one are listed from TVMaze, with their air date."
+                        !available ? "Needs TVMaze or Trakt. Turn TVMaze on in Discover › Metadata."
+                        : on ? "On: episodes after the add-on's last one are listed from \(from), with their air date. Change the source under Trakt › Air Times From."
                              : "Off.") {
             Toggle("", isOn: Binding(
                 get: { on },
@@ -314,9 +343,9 @@ struct CustomizerSheet: View {
             ))
             .labelsHidden()
             .tint(BS.toggleTint)
-            .disabled(!tvmaze.isEnabled)
+            .disabled(!available)
         }
-        .opacity(tvmaze.isEnabled ? 1 : 0.55)
+        .opacity(available ? 1 : 0.55)
     }
 
     private func setFillMissing(_ on: Bool) {
@@ -396,7 +425,7 @@ struct CustomizerSheet: View {
     }
 
     private var tvmazeSubtitle: String {
-        if !tvmaze.isEnabled { return "Off. Turn it on in Discover › API Keys." }
+        if !tvmaze.isEnabled { return "Off. Turn it on in Discover › Metadata." }
         if let tvmazeNote { return tvmazeNote }
         if tvmazeBusy { return "Loading…" }
         guard let show = tvmaze.show(for: tvQuery) else { return "No match yet. Refresh, or match it by hand." }
@@ -435,6 +464,122 @@ struct CustomizerSheet: View {
             tvmazeBusy = false
             flashTVMazeNote(show.map { "Matched \($0.name)." } ?? (tvmaze.lastError ?? "Couldn't match that."))
             UINotificationFeedbackGenerator().notificationOccurred(show != nil ? .success : .warning)
+        }
+    }
+
+    // MARK: Trakt
+
+    private var traktRow: some View {
+        let _ = pinsRaw
+        let _ = calendarSourceRaw
+        let configured = TraktConfig.isConfigured
+        let pinned = TVCalShowSource.source(for: detail.itemID)
+        let calendar = TVCalSource.current
+        return Menu {
+            Section("Air Times From") {
+                Button { TVCalShowSource.set(nil, for: detail.itemID) } label: {
+                    if pinned == nil { Label("Calendar Setting (\(calendar.title))", systemImage: "checkmark") }
+                    else { Text("Calendar Setting (\(calendar.title))") }
+                }
+                ForEach(TVCalSource.allCases) { option in
+                    Button { TVCalShowSource.set(option, for: detail.itemID) } label: {
+                        if pinned == option { Label("Always \(option.title)", systemImage: "checkmark") }
+                        else { Text("Always \(option.title)") }
+                    }
+                }
+            }
+            Section {
+                Button { Task { await loadTrakt(force: true) } } label: {
+                    Label("Refresh from Trakt", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    traktIMDbText = knownIMDbID ?? ""
+                    showTraktIMDbAlert = true
+                } label: {
+                    Label("Match by IMDb ID…", systemImage: "number")
+                }
+            }
+        } label: {
+            rowLabel("clock", "Trakt", traktSubtitle(pinned: pinned)) {
+                if traktBusy { ProgressView().tint(BS.link) }
+                else { Image(systemName: "chevron.up.chevron.down").font(.system(size: 12, weight: .semibold)).foregroundColor(BS.tertiary) }
+            }
+        }
+        .disabled(!configured || traktBusy)
+        .opacity(configured ? 1 : 0.55)
+    }
+
+    private func traktSubtitle(pinned: TVCalSource?) -> String {
+        guard TraktConfig.isConfigured else { return "Needs the Trakt client ID (TraktClientID in Info.plist)." }
+        if let traktNote { return traktNote }
+        if traktBusy || !traktLoaded { return "Loading…" }
+        let source = "Air times: " + (pinned.map { "\($0.title) (this show)" } ?? "\(TVCalSource.current.title) (calendar)")
+        guard let s = trakt else {
+            return "No match on Trakt. Match it by IMDb ID. · " + source
+        }
+        var bits: [String] = [knownIMDbID != nil ? "By IMDb ID" : "By title"]
+        if let n = s.network, !n.isEmpty { bits.append(n) }
+        if let airs = Self.airsText(s.airs) { bits.append(airs) }
+        let now = Date()
+        if let next = s.episodes.filter({ ($0.firstAired ?? .distantPast) >= now })
+            .min(by: { ($0.firstAired ?? now) < ($1.firstAired ?? now) }),
+           let when = next.firstAired {
+            bits.append("Next: S\(next.season) · E\(next.number), \(TraktAirText.short(when))")
+        } else {
+            bits.append("Nothing scheduled")
+        }
+        return bits.joined(separator: " · ") + "\n" + source
+    }
+
+    /// Trakt's slot as published, e.g. "Sundays 20:00 EST" (the network's own time zone).
+    private static func airsText(_ airs: TraktAirSchedule.Airs?) -> String? {
+        guard let airs, let day = airs.day, !day.isEmpty else { return nil }
+        var text = day + "s"
+        if let t = airs.time, !t.isEmpty { text += " " + t }
+        if let tz = airs.timezone, !tz.isEmpty {
+            text += " " + (TimeZone(identifier: tz)?.abbreviation() ?? tz)
+        }
+        return text
+    }
+
+    private func loadTrakt(force: Bool) async {
+        guard TraktConfig.isConfigured, !traktBusy else { traktLoaded = true; return }
+        traktBusy = true
+        // Through the shared store, so the title page's upcoming rows update too.
+        trakt = await TraktAirStore.shared.load(itemID: detail.itemID, title: detail.name, imdb: knownIMDbID, force: force)
+        traktBusy = false
+        traktLoaded = true
+        if let id = pendingTraktMatch, id == knownIMDbID {
+            pendingTraktMatch = nil
+            flashTraktNote(trakt == nil ? "\(id) isn't on Trakt." : "Matched with \(id).")
+            UINotificationFeedbackGenerator().notificationOccurred(trakt == nil ? .warning : .success)
+        } else if force {
+            flashTraktNote(trakt == nil ? "No match on Trakt." : "Refreshed.")
+            UINotificationFeedbackGenerator().notificationOccurred(trakt == nil ? .warning : .success)
+        }
+    }
+
+    /// Pins the IMDb ID for this show (shared with Thumbnails, TVMaze and the TV Calendar), then reloads Trakt.
+    private func matchTrakt(_ text: String) {
+        guard let id = OMDBStore.parseIMDbID(text) else {
+            flashTraktNote("That isn't a valid IMDb ID.")
+            return
+        }
+        let changed = knownIMDbID != id
+        pendingTraktMatch = id
+        tmdb.setIMDbOverride(id, for: detail.itemID)
+        if changed {
+            Task { await tvmaze.rematch(tvQuery) }   // the `.task(id: knownIMDbID)` reloads Trakt with the new ID
+        } else {
+            Task { await loadTrakt(force: true) }
+        }
+    }
+
+    private func flashTraktNote(_ text: String) {
+        traktNote = text
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if traktNote == text { traktNote = nil }
         }
     }
 
@@ -505,7 +650,7 @@ struct CustomizerSheet: View {
 
     /// `imdbID` nil = automatic (clears any pinned ID); a value pins that IMDb ID for this show.
     private func importThumbnails(_ d: MediaDetail, imdbID manual: String? = nil) {
-        guard tmdb.hasKey else { pendingIMDb = manual; keyText = ""; showKeyAlert = true; return }
+        guard tmdb.hasKey else { pendingIMDb = manual; showKeyManager = true; return }
         guard !importing else { return }
         importing = true
         importNote = nil

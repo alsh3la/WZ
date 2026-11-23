@@ -38,6 +38,9 @@ struct StreamingRootView: View {
                 .navigationDestination(for: CatalogItem.self) { MediaDetailView(item: $0) }
                 .navigationDestination(for: CatalogRef.self) { CatalogGridView(ref: $0) }
                 .navigationDestination(for: LibraryRoute.self) { _ in PrivateLibraryView() }
+                // Discover's "Airing This Week" › See All. Remove the same line from PrivateLibraryView
+                // (SwiftUI uses the one closest to the root and logs a warning for the duplicate).
+                .navigationDestination(for: TVCalendarRoute.self) { _ in TVCalendarView() }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: bottomInset) }
         .environment(hub)

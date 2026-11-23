@@ -404,7 +404,7 @@ struct PrivateLibraryView: View {
             Color.clear.frame(height: bottomInset)   // last row scrolls clear of the tab bar
         }
         .swipeBack()
-        .navigationDestination(for: TVCalendarRoute.self) { _ in TVCalendarView() }
+        // TVCalendarRoute is registered in StreamingRootView (so Discover's rail can open it too).
         .navigationDestination(for: DownloadsRoute.self) { _ in DownloadsView() }
         .alert(editorTitle, isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })) {
             TextField("Collection name", text: $draftName)
@@ -444,7 +444,7 @@ struct PrivateLibraryView: View {
 
     // MARK: TV Calendar
 
-    /// Pushes the full-screen TV Calendar (air times from TVMaze) for the favorite TV shows.
+    /// Pushes the full-screen TV Calendar (air times from Trakt / TVMaze) for the favorite TV shows.
     private var calendarLink: some View {
         let count = hub.favorites.entries.filter(\.isShow).count
         return NavigationLink(value: TVCalendarRoute()) {

@@ -19,6 +19,11 @@
 //
 //  Also in this file: SeasonSummaryBar, the "9 of 26 watched" progress header.
 //
+//  Upcoming rows (added from TVMaze, not aired yet) also ask Trakt for the exact air moment and show it in
+//  the device's time zone: "Airs Thu 9:00 PM". TVMaze's date is the fallback. Skipped when the TV Calendar
+//  source is TVMaze only. In Auto, Trakt's time is dropped when it is clearly later than TVMaze's date
+//  (TVCalMerge.traktIsLate: a streaming drop listed at the later TV slot).
+//
 
 import SwiftUI
 
@@ -43,6 +48,11 @@ struct EpisodeRow: View {
     /// Add-on of the title; scopes watch progress per add-on.
     var addonID = ""
     let onPlay: () -> Void
+
+    /// Exact air moment from Trakt (upcoming rows only).
+    @State private var traktAir: Date?
+    /// TV Calendar's per-show source pins; a change re-runs the Trakt lookup.
+    @AppStorage(TVCalShowSource.storageKey) private var pinsRaw = ""
 
     // MARK: Metrics
 
@@ -99,6 +109,27 @@ struct EpisodeRow: View {
         .task(id: "\(tvmaze.generation)|\(tvQuery.cacheKey)") {   // cacheKey carries the IMDb ID, so a new pin reloads
             guard tvmaze.isEnabled, episode.id != episode.mediaID else { return }   // series episodes only
             await tvmaze.load(tvQuery)
+        }
+        .task(id: "\(episode.id)|\(episode.isUpcoming)|\(traktIMDb ?? "")|\(pinsRaw)") {
+            let source = TVCalSource.effective(for: episode.mediaID)   // the show's pin from TV Calendar, if any
+            guard episode.isUpcoming, episode.id != episode.mediaID, source != .tvmaze else { return }
+            let schedule = await TraktAirAPI.shared.schedule(title: showTitle, imdb: traktIMDb)
+            guard let air = schedule?.episode(season: episode.season, number: episode.number)?.firstAired else {
+                traktAir = nil
+                return
+            }
+            if source == .auto {
+                let item = CatalogItem(itemID: episode.mediaID, type: "series", name: showTitle, poster: nil,
+                                       addonID: addonID, addonName: "")
+                let id = await TVCalModel.tvmazeID(for: item)
+                if let maze = await TVCalAPI.shared.entries(for: item, tvmazeID: id, imdb: traktIMDb, force: false)?
+                    .first(where: { $0.season == episode.season && $0.number == episode.number }),
+                   TVCalMerge.traktIsLate(air, tvmaze: maze) {
+                    traktAir = nil   // TVMaze's earlier date is shown instead
+                    return
+                }
+            }
+            traktAir = air
         }
     }
 
@@ -184,6 +215,9 @@ struct EpisodeRow: View {
 
     private var imdbID: String? { OMDBStore.parseIMDbID(episode.mediaID) }
 
+    /// The user's IMDb pin for this show wins over the add-on's id (same rule as the TV Calendar).
+    private var traktIMDb: String? { tmdb.imdbOverride(for: episode.mediaID) ?? imdbID }
+
     private var fillerNote: String {
         if episode.isUpcoming { return "Not aired yet" }
         return episode.canTryPlay ? "From metadata · tries IMDb id" : "From metadata · no source"
@@ -231,7 +265,9 @@ struct EpisodeRow: View {
             parts.append(Text(timeLeft).foregroundColor(BS.secondary))
         }
         if let info = tvmazeInfo {
-            if timeLeft == nil, let date = info.releaseText {
+            if timeLeft == nil, !info.hasAired, let air = traktAir {
+                parts.append(Text("Airs \(TraktAirText.short(air))").foregroundColor(BS.link))
+            } else if timeLeft == nil, let date = info.releaseText {
                 parts.append(info.hasAired ? Text(date).foregroundColor(BS.tertiary)
                                            : Text("Airs \(date)").foregroundColor(BS.link))
             }
@@ -242,6 +278,8 @@ struct EpisodeRow: View {
             if let minutes = info.runtime, minutes > 0 {
                 parts.append(Text("\(minutes)m").foregroundColor(BS.tertiary))
             }
+        } else if timeLeft == nil, let air = traktAir {   // TVMaze off or no match: Trakt alone
+            parts.append(Text("Airs \(TraktAirText.short(air))").foregroundColor(BS.link))
         }
         return parts
     }
