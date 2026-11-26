@@ -282,7 +282,8 @@ class RSCodViewController: UIViewController,
         loadProfile()
         refreshEmpty()
         setupSync()
-        NotificationCenter.default.addObserver(self, selector: #selector(rscodListsDidChangeExternally),
+        installSmartImportButton()
+                NotificationCenter.default.addObserver(self, selector: #selector(rscodListsDidChangeExternally),
                                                name: .rscodListsChanged, object: nil)
     }
     
@@ -334,8 +335,10 @@ class RSCodViewController: UIViewController,
             onClearChecked: { [weak self] in self?.clearChecked() },
             onClipboard:    { [weak self] in
                 self?.navigationController?.pushViewController(ClipboardViewController(), animated: true)
-            }
-        ))
+            },
+            onSmartImport:  { [weak self] in self?.openSmartImport() }
+                   ))
+        
     }
     
     // MARK: - Profile Header
@@ -434,7 +437,7 @@ class RSCodViewController: UIViewController,
         tableView.tableHeaderView = profileHeaderView
     }
     
-    private func updateListPill() {
+     func updateListPill() {
         let name = lists.isEmpty ? "No List" : lists[activeIndex].name
         listPill.setTitle(name, for: .normal)
     }

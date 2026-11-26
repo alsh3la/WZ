@@ -29,6 +29,7 @@ struct GeminiSettingsView: View {
                 keySection
                 usageSection
                 modelSection
+                LiveIntelligenceSettingsSection()
                 behaviourSection
                 toolsSection
                 rulesSection

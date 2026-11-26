@@ -172,14 +172,11 @@ struct GeminiChatView: View {
                         pendingCard(plan)
                     }
                     if showsTypingIndicator {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Thinking…")
-                                .font(tokens.typography.subtitle)
-                                .foregroundColor(tokens.colors.textSecondary)
-                        }
-                        .padding(.leading, 2)
+                        // Live Intelligence: "Searching the web…", "Reading sources…", "Verifying…", "Generating…"
+                        LiveStatusIndicator(stage: model.liveStage)
                     }
+                    // Visible browsing: the research browser reading pages, on screen, with a Stop button.
+                    ResearchPanelView(onStop: { model.stop() })
                     if let message = model.errorMessage {
                         errorCard(message)
                     }
@@ -227,19 +224,29 @@ struct GeminiChatView: View {
             }
         case .model:
             if !message.text.isEmpty {
-                HStack {
-                    markdown(message.text)
-                        .font(.system(size: 15))
-                        .foregroundColor(tokens.colors.textPrimary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Spacer(minLength: 16)
-                }
-                .contextMenu {
-                    Button {
-                        UIPasteboard.general.string = message.text
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        markdown(message.text)
+                            .font(.system(size: 15))
+                            .foregroundColor(tokens.colors.textPrimary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Spacer(minLength: 16)
+                    }
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = message.text
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
+                    }
+                    // Live Intelligence: what was searched, the sources, verification, citations.
+                    if let provenance = message.provenance {
+                        let isLast = model.messages.last(where: { $0.role == .model })?.id == message.id
+                        SourceCitationsView(provenance: provenance,
+                                            canRefresh: isLast && model.canRefreshSources,
+                                            onRefresh: { model.refreshLastAnswer() },
+                                            onOpenInTabs: { openInBrowserTabs($0) })
                     }
                 }
             }
@@ -292,6 +299,24 @@ struct GeminiChatView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if url.pathExtension.lowercased() == "lrc" { lyricsTarget = GeminiLyricsEditorTarget(url: url) }
         else { editorTarget = LibraryEditorTarget(url: url) }
+    }
+
+    /// "Open sources in browser tabs": closes the chat and opens each source as a new tab, one after another.
+    private func openInBrowserTabs(_ urls: [URL]) {
+        let targets: [URL] = urls.compactMap { url in
+            var comps = URLComponents()
+            comps.scheme = "grim"
+            comps.host = "open"
+            comps.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+            return comps.url
+        }
+        guard !targets.isEmpty else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        focused = false
+        onClose()
+        for (i, target) in targets.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4 + Double(i) * 0.6) { UIApplication.shared.open(target) }
+        }
     }
 
     private func handleLink(_ url: URL) -> OpenURLAction.Result {
@@ -564,6 +589,11 @@ struct GeminiChatView: View {
             if let doc = model.attachment {
                 attachmentChip(doc)
             }
+            HStack {
+                IntelligenceModeMenu()
+                Spacer()
+            }
+            .padding(.leading, 4)
             HStack(alignment: .bottom, spacing: 8) {
                 Button {
                     focused = false

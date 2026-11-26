@@ -4,6 +4,11 @@
 //
 //  One shared instance, so the chat survives closing the screen and switching tabs.
 //
+//  Live Intelligence (AI/): before each turn, LiveIntelligenceEngine decides whether current
+//  information is needed, retrieves and verifies sources, and AIContextBuilder adds them to THIS
+//  request only (the saved history keeps the user's words). The answer's provenance — what was
+//  actually searched, which sources, how verified — is stored on the message for the UI.
+//
 
 import Foundation
 import SwiftUI
@@ -25,6 +30,8 @@ final class GeminiChatModel: ObservableObject {
         var text: String
         /// Set on "Saved …" notes: the chip stays in the chat and reopens the file.
         var fileURL: URL? = nil
+        /// Live Intelligence: what retrieval really happened for this answer (nil on older chats).
+        var provenance: AIProvenance? = nil
     }
 
     struct Attachment: Equatable {
@@ -49,6 +56,8 @@ final class GeminiChatModel: ObservableObject {
     @Published private(set) var errorHint: String?
     @Published private(set) var errorNeedsSettings = false
     @Published private(set) var errorIsQuota = false
+    /// Live Intelligence status line: searching / reading / verifying / generating.
+    @Published private(set) var liveStage: IntelligenceStage?
 
     var canRetry: Bool { !isBusy && lastPrompt != nil }
     var toolsEnabled: Bool { UserDefaults.standard.object(forKey: Self.toolsKey) as? Bool ?? true }
@@ -60,8 +69,22 @@ final class GeminiChatModel: ObservableObject {
     private let backend: GeminiBackend
     private var settings: GeminiSettings { .shared }
 
-    init(backend: GeminiBackend? = nil) {
+    // Live Intelligence state for the turn in flight.
+    private let engine: LiveIntelligenceEngine
+    private var turnContext: AIContext?
+    private var turnBriefing: IntelligenceBriefing?
+    private var turnProviderName = "Gemini"
+    private var turnProviderNote: String?
+    /// Where the current prompt sits in `history` (content index, part index).
+    private var turnPrompt: (content: Int, part: Int, text: String)?
+    /// History before the last turn, so "Refresh sources" can redo it without duplicating context.
+    private var lastTurnSnapshot: [GeminiContent]?
+    private var lastAnswerID: UUID?
+    private var bypassCacheNextTurn = false
+
+    init(backend: GeminiBackend? = nil, engine: LiveIntelligenceEngine = .shared) {
         self.backend = backend ?? GeminiClient(apiKey: { GeminiKeychain.load() })
+        self.engine = engine
         // Pick up where the last session ended instead of starting empty.
         chats = GeminiChatStore.load()
         if let last = chats.first {
@@ -92,18 +115,40 @@ final class GeminiChatModel: ObservableObject {
         if var last = history.last, last.role == "user", last.parts.allSatisfy({ $0.functionResponse == nil }) {
             last.parts.append(.text(text))
             history[history.count - 1] = last
+            turnPrompt = (history.count - 1, last.parts.count - 1, text)
         } else {
             history.append(.user([.text(text)]))
+            turnPrompt = (history.count - 1, 0, text)
         }
 
+        lastTurnSnapshot = snapshot
+        turnContext = nil
+        turnBriefing = nil
+        turnProviderNote = nil
+        lastAnswerID = nil
         isBusy = true
         let epoch = self.epoch
         persist()
-        task = Task { [weak self] in await self?.run(snapshot: snapshot, epoch: epoch) }
+        task = Task { [weak self] in await self?.runTurn(prompt: text, snapshot: snapshot, epoch: epoch) }
         return true
     }
 
-    func stop() { task?.cancel() }
+    /// Redoes the last answer with fresh sources (ignores the cache).
+    func refreshLastAnswer() {
+        guard !isBusy, let prompt = lastPrompt, let snapshot = lastTurnSnapshot,
+              let i = messages.lastIndex(where: { $0.role == .user }) else { return }
+        messages.removeSubrange(i...)
+        history = snapshot
+        bypassCacheNextTurn = true
+        send(prompt)
+    }
+
+    /// True when the last answer used live sources and can be refreshed.
+    var canRefreshSources: Bool {
+        !isBusy && lastTurnSnapshot != nil && messages.last(where: { $0.role == .model })?.provenance?.usedLiveSources == true
+    }
+
+    func stop() { task?.cancel(); liveStage = nil }
 
     /// Re-sends the last prompt after a failure.
     func retry() {
@@ -128,6 +173,8 @@ final class GeminiChatModel: ObservableObject {
         history = []
         pendingWrites = []
         lastPrompt = nil
+        clearTurnState()
+        lastTurnSnapshot = nil
         clearError()
     }
 
@@ -160,6 +207,8 @@ final class GeminiChatModel: ObservableObject {
         history = chat.history
         pendingWrites = []
         lastPrompt = chat.messages.last(where: { $0.role == .user })?.text
+        clearTurnState()
+        lastTurnSnapshot = nil
         clearError()
         scrollTick &+= 1
     }
@@ -214,13 +263,131 @@ final class GeminiChatModel: ObservableObject {
         persist()
     }
 
+    // MARK: Live Intelligence turn
+
+    /// Retrieval first (when needed), then the reasoning provider.
+    private func runTurn(prompt: String, snapshot: [GeminiContent], epoch: Int) async {
+        let intel = IntelligenceSettings.shared
+        let bypass = bypassCacheNextTurn
+        bypassCacheNextTurn = false
+
+        let briefing = await engine.prepare(question: prompt, mode: intel.mode, config: intel.config, bypassCache: bypass,
+                                            onStage: { stage in
+            Task { @MainActor [weak self] in
+                guard let self, epoch == self.epoch, self.isBusy else { return }
+                self.liveStage = stage
+            }
+        })
+        guard epoch == self.epoch else { return }
+        if Task.isCancelled {
+            isBusy = false; task = nil; liveStage = nil; persist()
+            return
+        }
+
+        let resolved = await AIProviderManager.shared.resolve()
+        guard epoch == self.epoch else { return }
+        let provider = resolved.provider
+        turnProviderName = provider?.displayName ?? "Gemini"
+        turnProviderNote = resolved.fallbackNote
+        turnBriefing = briefing
+        turnContext = AIContextBuilder.build(question: prompt, briefing: briefing, providerName: turnProviderName,
+                                             evidenceBudget: provider?.evidenceBudgetChars ?? 24_000)
+        liveStage = .generating
+
+        if let provider, provider.id != .gemini {
+            await runExternal(provider, snapshot: snapshot, epoch: epoch)
+        } else {
+            await run(snapshot: snapshot, epoch: epoch)
+        }
+    }
+
+    /// Non-Gemini providers: text-only turn (Documents tools need Gemini function calling).
+    private func runExternal(_ provider: AIProvider, snapshot: [GeminiContent], epoch: Int) async {
+        defer { if epoch == self.epoch { isBusy = false; task = nil; liveStage = nil; persist() } }
+        let bubble = Message(role: .model, text: "")
+        messages.append(bubble)
+        var text = ""
+        do {
+            let request = AIRequest(systemPrompt: systemPrompt(includeTools: false)
+                                        + "\n\nYou are running on \(provider.displayName). The Documents tools are not available in this mode.",
+                                    messages: Self.aiMessages(from: augmentedHistory()),
+                                    temperature: settings.temperature)
+            for try await chunk in provider.stream(request) {
+                guard epoch == self.epoch else { return }
+                if case .text(let t) = chunk {
+                    text += t
+                    setText(text, for: bubble.id)
+                }
+            }
+            if Task.isCancelled { throw GeminiError.cancelled }
+            guard !text.isEmpty else { throw AIProviderError.emptyResponse }
+            history.append(.model([.text(text)]))
+            lastAnswerID = bubble.id
+            applyProvenance()
+        } catch {
+            guard epoch == self.epoch else { return }
+            if text.isEmpty { removeMessage(bubble.id) } else if Task.isCancelled { history.append(.model([.text(text)])); return }
+            if error is CancellationError { return }
+            if let g = error as? GeminiError, g == .cancelled { return }
+            if let a = error as? AIProviderError, a == .cancelled { return }
+            history = snapshot
+            report(error)
+        }
+    }
+
+    /// Converts Gemini history to provider-neutral text messages (tool calls and results are skipped).
+    private static func aiMessages(from contents: [GeminiContent]) -> [AIMessage] {
+        contents.compactMap { c in
+            let text = c.parts.compactMap { $0.thought == true ? nil : $0.text }.joined(separator: "\n")
+            guard !text.isEmpty else { return nil }
+            return AIMessage(role: c.role == "model" ? .assistant : .user, text: text)
+        }
+    }
+
+    /// History for THIS request: the prompt part carries the retrieved evidence. `history` itself is untouched.
+    private func augmentedHistory() -> [GeminiContent] {
+        guard let ctx = turnContext, ctx.evidenceBlock != nil, let loc = turnPrompt,
+              history.indices.contains(loc.content), history[loc.content].parts.indices.contains(loc.part),
+              history[loc.content].parts[loc.part].text == loc.text else { return history }
+        var copy = history
+        copy[loc.content].parts[loc.part].text = AIContextBuilder.userTurn(question: loc.text, context: ctx)
+        return copy
+    }
+
+    /// Stores provenance on the final answer and turns [S1] markers into links.
+    private func applyProvenance() {
+        defer { liveStage = nil }
+        guard let briefing = turnBriefing, let id = lastAnswerID,
+              let i = messages.lastIndex(where: { $0.id == id }) else { return }
+        var provenance = briefing.provenance(providerName: turnProviderName)
+        if let note = turnProviderNote { provenance.notes.insert(note, at: 0) }
+        if !provenance.sources.isEmpty {
+            let cited = CitationManager.process(messages[i].text, sources: provenance.sources)
+            messages[i].text = cited.text
+            provenance.sources = CitationManager.mark(provenance.sources, cited: cited.citedIDs)
+            provenance.unknownCitations = cited.unknownIDs
+        }
+        messages[i].provenance = provenance
+        scrollTick &+= 1
+    }
+
+    private func clearTurnState() {
+        turnContext = nil
+        turnBriefing = nil
+        turnPrompt = nil
+        turnProviderNote = nil
+        lastAnswerID = nil
+        bypassCacheNextTurn = false
+        liveStage = nil
+    }
+
     // MARK: Turn loop
 
     private func run(snapshot: [GeminiContent], epoch: Int) async {
-        defer { if epoch == self.epoch { isBusy = false; task = nil; persist() } }
+        defer { if epoch == self.epoch { isBusy = false; task = nil; liveStage = nil; persist() } }
         do {
             for _ in 0..<Self.maxToolRounds {
-                if try await round() == false { return }
+                if try await round() == false { applyProvenance(); return }
             }
             messages.append(Message(role: .tool, text: "Stopped after \(Self.maxToolRounds) tool steps"))
         } catch {
@@ -278,7 +445,7 @@ final class GeminiChatModel: ObservableObject {
             throw error
         }
 
-        if text.isEmpty { removeMessage(bubble.id) }
+        if text.isEmpty { removeMessage(bubble.id) } else { lastAnswerID = bubble.id }
         if parts.isEmpty { throw GeminiError.emptyResponse(finish) }
 
         guard !calls.isEmpty else {
@@ -300,8 +467,20 @@ final class GeminiChatModel: ObservableObject {
     }
 
     private func makeRequest() -> GeminiRequest {
+        let thinking = settings.thinkingBudget.map { GeminiGenerationConfig.Thinking(thinkingBudget: $0, includeThoughts: nil) }
+        return GeminiRequest(
+            contents: augmentedHistory(),
+            systemInstruction: GeminiContent(parts: [.text(systemPrompt(includeTools: toolsEnabled))]),
+            tools: toolsEnabled ? [GeminiTool(functionDeclarations: GeminiAppTools.declarations)] : nil,
+            toolConfig: nil,
+            generationConfig: GeminiGenerationConfig(temperature: settings.temperature, topP: nil,
+                                                     maxOutputTokens: nil, thinkingConfig: thinking))
+    }
+
+    /// Trusted instructions only. Retrieved web content never goes here (see augmentedHistory()).
+    private func systemPrompt(includeTools: Bool) -> String {
         var system = "You are Gemini, the assistant built into RS Infinity, an iOS app with a browser, media library, music player, file manager and download manager. Reply in the language the user writes in. Be concise and direct; use Markdown sparingly."
-        if toolsEnabled {
+        if includeTools {
             system += " You have tools to read the user's Documents folder. Use them when the user refers to their files; never guess file names or contents."
             system += " write_document and shift_timestamps only PREPARE a file: the user sees it and taps Save. Call them once with the final content, then tell the user to tap Save; never claim it is already saved. Use shift_timestamps (not read + rewrite) to fix subtitle or lyrics timing. Use convert_currency for exchange rates."
         }
@@ -315,15 +494,10 @@ final class GeminiChatModel: ObservableObject {
             system += "\n\nThe user attached a document named “\(doc.name)”" + (doc.truncated ? " (cut short)" : "")
                 + ":\n<document>\n\(doc.text)\n</document>"
         }
-
-        let thinking = settings.thinkingBudget.map { GeminiGenerationConfig.Thinking(thinkingBudget: $0, includeThoughts: nil) }
-        return GeminiRequest(
-            contents: history,
-            systemInstruction: GeminiContent(parts: [.text(system)]),
-            tools: toolsEnabled ? [GeminiTool(functionDeclarations: GeminiAppTools.declarations)] : nil,
-            toolConfig: nil,
-            generationConfig: GeminiGenerationConfig(temperature: settings.temperature, topP: nil,
-                                                     maxOutputTokens: nil, thinkingConfig: thinking))
+        if let addendum = turnContext?.systemAddendum, !addendum.isEmpty {
+            system += "\n\n# Live information\n" + addendum
+        }
+        return system
     }
 
     // MARK: Tool execution

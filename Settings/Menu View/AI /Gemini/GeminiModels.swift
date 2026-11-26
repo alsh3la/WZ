@@ -131,8 +131,29 @@ struct GeminiFunctionDeclaration: Codable, Sendable {
     var parameters: GeminiSchema?
 }
 
+/// One entry of `tools`. Exactly one field is normally set per entry.
+///
+/// Built-in tools use the REST field names from the official docs
+/// (ai.google.dev/gemini-api/docs/generate-content/google-search, checked 2026-11-26):
+///     "tools": [{"google_search": {}}]      Grounding with Google Search (Gemini 2.0+; free tier only on 2.5 Flash / Flash-Lite)
+///     "tools": [{"url_context": {}}]        URL context
+/// The legacy `google_search_retrieval` tool (Gemini 1.5) is deliberately not modelled.
 struct GeminiTool: Codable, Sendable {
-    var functionDeclarations: [GeminiFunctionDeclaration]
+    /// Empty marker object, encodes as `{}`.
+    struct BuiltIn: Codable, Sendable, Equatable {}
+
+    var functionDeclarations: [GeminiFunctionDeclaration]? = nil
+    var googleSearch: BuiltIn? = nil
+    var urlContext: BuiltIn? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case functionDeclarations
+        case googleSearch = "google_search"
+        case urlContext = "url_context"
+    }
+
+    static var googleSearchTool: GeminiTool { GeminiTool(googleSearch: BuiltIn()) }
+    static var urlContextTool: GeminiTool { GeminiTool(urlContext: BuiltIn()) }
 }
 
 struct GeminiToolConfig: Codable, Sendable {
@@ -154,6 +175,69 @@ struct GeminiGenerationConfig: Codable, Sendable {
     var thinkingConfig: Thinking?
 }
 
+// MARK: - Grounding metadata (Grounding with Google Search)
+
+/// `candidates[].groundingMetadata`. Every field is optional: Google omits fields freely and
+/// a model may answer from its own knowledge even with the tool enabled (then this is absent).
+struct GeminiGroundingMetadata: Codable, Equatable, Sendable {
+    struct WebChunk: Codable, Equatable, Sendable {
+        /// Usually a vertexaisearch.cloud.google.com redirect, not the publisher URL.
+        var uri: String?
+        /// Usually the publisher's domain (e.g. "swift.org"), not the page title.
+        var title: String?
+        var domain: String?
+    }
+    struct Chunk: Codable, Equatable, Sendable {
+        var web: WebChunk?
+    }
+    struct Segment: Codable, Equatable, Sendable {
+        var partIndex: Int?
+        var startIndex: Int?
+        var endIndex: Int?
+        var text: String?
+    }
+    struct Support: Codable, Equatable, Sendable {
+        var segment: Segment?
+        var groundingChunkIndices: [Int]?
+        /// Returned by some models only; never required.
+        var confidenceScores: [Double]?
+    }
+    struct SearchEntryPoint: Codable, Equatable, Sendable {
+        /// HTML + CSS for the Google Search Suggestions chip that the Terms require apps to show.
+        var renderedContent: String?
+    }
+
+    var webSearchQueries: [String]?
+    var searchEntryPoint: SearchEntryPoint?
+    var groundingChunks: [Chunk]?
+    var groundingSupports: [Support]?
+
+    /// True only when Google reports that it actually searched or returned sources.
+    var searchHappened: Bool {
+        !(webSearchQueries ?? []).isEmpty || !(groundingChunks ?? []).isEmpty
+    }
+
+    /// Streaming sends metadata in pieces; later chunks add to earlier ones.
+    mutating func merge(_ other: GeminiGroundingMetadata) {
+        if let q = other.webSearchQueries { webSearchQueries = (webSearchQueries ?? []) + q.filter { !(webSearchQueries ?? []).contains($0) } }
+        if other.searchEntryPoint?.renderedContent != nil { searchEntryPoint = other.searchEntryPoint }
+        if let c = other.groundingChunks, !c.isEmpty {
+            // Supports index into the chunk list of the SAME message, so when Google resends the
+            // full list we take the newest one rather than appending.
+            groundingChunks = c
+        }
+        if let s = other.groundingSupports, !s.isEmpty { groundingSupports = s }
+    }
+}
+
+struct GeminiURLContextMetadata: Codable, Equatable, Sendable {
+    struct URLMetadata: Codable, Equatable, Sendable {
+        var retrievedUrl: String?
+        var urlRetrievalStatus: String?
+    }
+    var urlMetadata: [URLMetadata]?
+}
+
 // MARK: - Request / response
 
 struct GeminiRequest: Codable, Sendable {
@@ -169,6 +253,10 @@ struct GeminiResponse: Codable, Sendable {
         var content: GeminiContent?
         var finishReason: String?
         var index: Int?
+        /// Present only when Grounding with Google Search actually ran for this candidate.
+        var groundingMetadata: GeminiGroundingMetadata?
+        /// Present when the url_context tool fetched pages.
+        var urlContextMetadata: GeminiURLContextMetadata?
     }
     struct PromptFeedback: Codable, Sendable {
         var blockReason: String?
@@ -194,6 +282,8 @@ struct GeminiStreamEvent: Sendable {
     var finishReason: String?
     var blockReason: String?
     var usage: GeminiResponse.Usage?
+    /// Grounding metadata, when Google Search actually ran.
+    var grounding: GeminiGroundingMetadata?
 
     init() {}
 
@@ -202,6 +292,7 @@ struct GeminiStreamEvent: Sendable {
         usage = r.usageMetadata
         guard let candidate = r.candidates?.first else { return }
         finishReason = candidate.finishReason
+        grounding = candidate.groundingMetadata
         for part in candidate.content?.parts ?? [] where part.thought != true {
             parts.append(part)
             if let t = part.text { textDelta += t }
