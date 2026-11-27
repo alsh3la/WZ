@@ -5,6 +5,10 @@
 //  Countdowns, part 3 of 4: the main screen.
 //
 //   • Header: today's date, title, upcoming / done summary, back + add buttons
+//   • Week calendar card: greeting, "Week 2 of November", alerts bell, day pills
+//     (tap a day to see only that day's countdowns)
+//   • Milestone celebration: a small toast when a countdown reaches halfway,
+//     100 days to go or its final week (shown once per milestone)
 //   • "Next up" hero: the soonest countdown with live D·H·M·S and a progress line
 //   • Upcoming · Past · All switch
 //   • Timeline grouped by month: date column, icon, title, live remaining-time pill
@@ -34,6 +38,10 @@ struct CountdownView: View {
     @State private var showDeleteSelectedConfirm = false
     @State private var showWipeAllConfirm = false
     @State private var appeared = false
+    /// Day picked on the calendar card (start of day); nil = no day filter.
+    @State private var selectedDay: Date?
+    /// Milestone toast on screen (event id + milestone).
+    @State private var celebration: CDCelebration?
 
     private let refresh = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
@@ -50,6 +58,11 @@ struct CountdownView: View {
     private var nextUp: CountdownEvent? { upcoming.first }
 
     private var listed: [CountdownEvent] {
+        if let day = selectedDay {
+            // A picked day shows everything on it, upcoming and past, in time order.
+            return events.filter { Calendar.current.isDate($0.targetDate, inSameDayAs: day) }
+                .sorted { $0.targetDate < $1.targetDate }
+        }
         switch filter {
         case .upcoming: return upcoming
         case .past:     return past
@@ -81,12 +94,20 @@ struct CountdownView: View {
                 topBar
                 header
 
-                if let next = nextUp, !isSelectMode {
+                if !isSelectMode {
+                    CDCalendarCard(now: now, events: events, selectedDay: $selectedDay)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                }
+
+                if let next = nextUp, !isSelectMode, selectedDay == nil {
                     heroCard(next)
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
 
-                if !events.isEmpty {
+                if let day = selectedDay {
+                    CDSectionHeader(title: day.formatted(.dateTime.weekday(.wide).day().month(.wide)),
+                                    trailing: listed.isEmpty ? nil : "\(listed.count)")
+                } else if !events.isEmpty {
                     CDSegmented(selection: $filterRaw, options: [
                         (CDFilter.upcoming.rawValue, "Upcoming", upcoming.count),
                         (CDFilter.past.rawValue, "Past", past.count),
@@ -96,6 +117,8 @@ struct CountdownView: View {
 
                 if events.isEmpty {
                     emptyState(first: true)
+                } else if listed.isEmpty, selectedDay != nil {
+                    dayEmptyState
                 } else if listed.isEmpty {
                     emptyState(first: false)
                 } else {
@@ -107,6 +130,7 @@ struct CountdownView: View {
             .padding(.bottom, 24)
             .animation(.spring(response: 0.42, dampingFraction: 0.86), value: filterRaw)
             .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isSelectMode)
+            .animation(.spring(response: 0.42, dampingFraction: 0.86), value: selectedDay)
             .animation(.spring(response: 0.42, dampingFraction: 0.86), value: events)
         }
         .background(CDStyle.background.ignoresSafeArea())
@@ -114,6 +138,15 @@ struct CountdownView: View {
             VStack(spacing: 0) {
                 if isSelectMode { selectionBar }
                 Color.clear.frame(height: bottomInset)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let c = celebration, let e = events.first(where: { $0.id == c.eventID }) {
+                CDMilestoneToast(event: e, milestone: c.milestone) { finishCelebration() }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(1)
             }
         }
         .preferredColorScheme(.dark)
@@ -168,10 +201,12 @@ struct CountdownView: View {
         .onReceive(refresh) { date in
             now = date
             rollRepeating()
+            checkMilestones()
         }
         .onAppear {
             now = Date()
             rollRepeating()
+            checkMilestones()
             appeared = true
             CountdownStore.syncThemeToWidget()      // widget "Theme" colour follows the current Accent Theme
             // Reschedule only after the permission answer is known.
@@ -291,6 +326,7 @@ struct CountdownView: View {
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 6) {
                         if let cat = e.trimmedCategory { categoryTag(cat) }
+                        if let m = e.currentMilestone(now: now) { milestoneTag(m, accent: accent) }
                         if let rep = e.repeatLabel {
                             Label(rep, systemImage: "repeat")
                                 .font(.system(size: 10, weight: .medium))
@@ -307,8 +343,8 @@ struct CountdownView: View {
                         CDProgressLine(fraction: p, accent: accent)
                     }
                     HStack(spacing: 6) {
-                        Image(systemName: "calendar")
-                        Text(e.targetDate.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))
+                        Image(systemName: e.isHijri ? "moon" : "calendar")
+                        Text(e.hijriLabel ?? e.targetDate.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))
                             .lineLimit(1)
                         Spacer(minLength: 8)
                         if let p = e.progress(now: now) {
@@ -401,6 +437,15 @@ struct CountdownView: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Text(e.targetDate.formatted(.dateTime.hour().minute()))
+                        if let h = e.hijriLabel {
+                            Text("·")
+                            Text(h).lineLimit(1)
+                        }
+                        if !e.reminders.isEmpty {
+                            Image(systemName: "bell")
+                                .font(.system(size: 10, weight: .semibold))
+                                .accessibilityLabel("Has reminders")
+                        }
                         if e.repeats {
                             Image(systemName: "repeat")
                                 .font(.system(size: 10, weight: .semibold))
@@ -413,6 +458,13 @@ struct CountdownView: View {
                     }
                     .font(.system(size: 12))
                     .foregroundColor(CDStyle.textTertiary)
+
+                    if let m = e.currentMilestone(now: now) {
+                        Label(m.title, systemImage: m.symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(accent)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 6)
@@ -437,6 +489,17 @@ struct CountdownView: View {
         } label: { Label("Select", systemImage: "checkmark.circle") }
         Divider()
         Button(role: .destructive) { eventToDelete = e } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    private func milestoneTag(_ m: CDMilestone, accent: Color) -> some View {
+        Label(m.title.uppercased(), systemImage: m.symbol)
+            .font(.system(size: 9, weight: .bold))
+            .tracking(0.6)
+            .foregroundColor(accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(accent.opacity(0.12)))
+            .lineLimit(1)
     }
 
     private func categoryTag(_ text: String) -> some View {
@@ -496,6 +559,35 @@ struct CountdownView: View {
         .cdCard()
     }
 
+    /// Shown when the day picked on the calendar card has no countdowns.
+    private var dayEmptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "calendar")
+                .font(.system(size: 24, weight: .light))
+                .foregroundColor(CDStyle.textSecondary)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(CDStyle.surface))
+                .overlay(Circle().strokeBorder(CDStyle.hairline, lineWidth: 1))
+            Text("Nothing on this day")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(CDStyle.textPrimary)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                editor = CDEditorRoute(mode: .add)
+            } label: {
+                Label("New Countdown", systemImage: "plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 16).frame(height: 40)
+                    .background(Capsule().fill(Color.white))
+            }
+            .buttonStyle(CDPressStyle())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+        .cdCard()
+    }
+
     // MARK: Selection bar
 
     private var selectionBar: some View {
@@ -552,11 +644,38 @@ struct CountdownView: View {
         moved.forEach { NotificationManager.schedule(for: $0) }
     }
 
+    /// Shows the milestone toast for the soonest countdown that just reached one.
+    private func checkMilestones() {
+        guard celebration == nil else { return }
+        let date = Date()
+        guard let e = upcoming.first(where: { $0.milestoneToCelebrate(now: date) != nil }),
+              let m = e.milestoneToCelebrate(now: date) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.8)) {
+                celebration = CDCelebration(eventID: e.id, milestone: m)
+            }
+        }
+    }
+
+    /// Hides the toast and remembers the milestone so it shows only once.
+    private func finishCelebration() {
+        guard let c = celebration else { return }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { celebration = nil }
+        if let i = events.firstIndex(where: { $0.id == c.eventID }) {
+            events[i].markMilestonesCelebrated(now: Date())
+            CountdownStore.save(events)
+        }
+        // Another countdown may be waiting for its own moment.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { checkMilestones() }
+    }
+
     private func duplicate(_ e: CountdownEvent) {
         var copy = e
         copy.id = UUID()
         copy.title = e.title + " (copy)"
         copy.createdAt = Date()
+        copy.celebratedMilestones = nil
         add(copy)
     }
 
@@ -583,6 +702,97 @@ struct CountdownView: View {
         events.removeAll()
         CountdownStore.save(events)
         exitSelect()
+    }
+}
+
+// MARK: - Milestone celebration
+
+struct CDCelebration: Equatable {
+    let eventID: UUID
+    let milestone: CDMilestone
+}
+
+/// Quiet celebration card: the event's icon, a ring that fills to where the wait is,
+/// a few sparkles that drift up once, and the milestone name. Tap or wait to dismiss.
+struct CDMilestoneToast: View {
+    let event: CountdownEvent
+    let milestone: CDMilestone
+    let onDone: () -> Void
+
+    @State private var ring: Double = 0
+    @State private var burst = false
+
+    private var accent: Color { event.accentColor }
+
+    private var subtitle: String {
+        let days = max(0, Calendar.current.dateComponents([.day], from: Date(), to: event.targetDate).day ?? 0)
+        switch milestone {
+        case .halfway:     return "\(event.title) · \(days) days to go"
+        case .hundredDays: return "\(event.title) · 100 days left"
+        case .finalWeek:   return "\(event.title) · \(days == 1 ? "1 day" : "\(days) days") left"
+        }
+    }
+
+    var body: some View {
+        Button(action: onDone) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().stroke(CDStyle.hairline, lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: ring)
+                        .stroke(accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    CountdownIconView(raw: event.emoji, accent: accent, size: 18)
+
+                    // Sparkles drift up and fade once.
+                    ForEach(0..<5, id: \.self) { i in
+                        Image(systemName: "sparkle")
+                            .font(.system(size: CGFloat(7 + (i % 3) * 2), weight: .semibold))
+                            .foregroundColor(accent)
+                            .offset(x: CGFloat(i - 2) * 9, y: burst ? -30 - CGFloat(i % 2) * 8 : 0)
+                            .opacity(burst ? 0 : 0.9)
+                            .scaleEffect(burst ? 1 : 0.4)
+                            .animation(.easeOut(duration: 1.1).delay(0.25 + Double(i) * 0.05), value: burst)
+                    }
+                }
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: milestone.symbol)
+                            .symbolEffect(.bounce, value: burst)
+                        Text(milestone.title)
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(CDStyle.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(CDStyle.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(CDStyle.textTertiary)
+            }
+            .padding(14)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: CDStyle.radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CDStyle.radius, style: .continuous)
+                    .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+            )
+        }
+        .buttonStyle(CDPressStyle(scale: 0.98))
+        .accessibilityLabel("\(milestone.title). \(subtitle)")
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.9).delay(0.15)) { ring = event.progress() ?? 0.5 }
+            burst = true
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled else { return }   // already dismissed by a tap
+            onDone()
+        }
     }
 }
 

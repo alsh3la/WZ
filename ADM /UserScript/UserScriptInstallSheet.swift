@@ -39,6 +39,18 @@ struct UserScriptPreviewCard: View {
                 .font(.system(size: 12))
                 .foregroundColor(BS.tertiary)
                 .lineLimit(2)
+            if let perms = metadata.permissionsSummary {
+                Text("Uses: \(perms)")
+                    .font(.system(size: 12))
+                    .foregroundColor(BS.tertiary)
+                    .lineLimit(2)
+            }
+            if !metadata.requires.isEmpty {
+                Text("Libraries: \(metadata.requires.count) (@require, downloaded now)")
+                    .font(.system(size: 12))
+                    .foregroundColor(BS.tertiary)
+                    .lineLimit(1)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -60,7 +72,7 @@ struct UserScriptInstallSheet: View {
                 onInstall()
                 dismiss()
             } label: {
-                Text("Install Script")
+                Text(UserScriptManager.shared.existing(for: pending.metadata) == nil ? "Install Script" : "Update Script")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)

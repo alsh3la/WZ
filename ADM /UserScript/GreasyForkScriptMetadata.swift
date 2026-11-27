@@ -23,6 +23,13 @@ struct GreasyForkScriptMetadata: Sendable {
     var excludes: [String] = []
     var noFrames = false
     var runAt: String?
+    /// `@grant` values (GM_getValue, GM.setValue, none, ...). Decides the sandbox (UserScriptGM.swift).
+    var grants: [String] = []
+    /// `@require` URLs: fetched at install / update and run before the script.
+    var requires: [String] = []
+    var updateURL: String?
+    var downloadURL: String?
+    var homepageURL: String?
 
     static func parse(from code: String, fallbackName: String) -> GreasyForkScriptMetadata {
         var meta = GreasyForkScriptMetadata(name: fallbackName)
@@ -37,7 +44,8 @@ struct GreasyForkScriptMetadata: Sendable {
         for rawLine in header.split(separator: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.hasPrefix("//"), line.contains("@") else { continue }
-            let stripped = line.replacingOccurrences(of: "//", with: "").trimmingCharacters(in: .whitespaces)
+            // Only the leading "//": replacing every "//" broke URLs ("https://x" → "https:x").
+            let stripped = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
             guard let atRange = stripped.range(of: "@") else { continue }
             let afterAt = stripped[atRange.upperBound...]
             guard let spaceIdx = afterAt.firstIndex(where: { $0 == " " || $0 == "\t" }) else {
@@ -60,6 +68,11 @@ struct GreasyForkScriptMetadata: Sendable {
             case "include":                                meta.includes.append(value)
             case "exclude", "exclude-match":               meta.excludes.append(value)
             case "run-at":                                 meta.runAt = value
+            case "grant":                                  meta.grants.append(value)
+            case "require":                                meta.requires.append(value)
+            case "updateURL":                              meta.updateURL = value
+            case "downloadURL", "installURL":              meta.downloadURL = value
+            case "homepage", "homepageURL", "website", "source": meta.homepageURL = value
             default: break
             }
         }
@@ -85,6 +98,21 @@ struct GreasyForkScriptMetadata: Sendable {
             hosts.append(p)
         }
         return hosts.isEmpty ? "All sites" : hosts.joined(separator: ", ")
+    }
+
+    /// Readable list of what the script asks for ("Storage, Menu commands, Cross-site requests").
+    var permissionsSummary: String? {
+        let g = Set(grants.map { $0.lowercased() })
+        guard !g.isEmpty, g != ["none"] else { return nil }
+        var out: [String] = []
+        if g.contains(where: { $0.contains("value") }) { out.append("Storage") }
+        if g.contains(where: { $0.contains("menucommand") }) { out.append("Menu commands") }
+        if g.contains(where: { $0.contains("xmlhttprequest") }) { out.append("Cross-site requests") }
+        if g.contains(where: { $0.contains("openintab") }) { out.append("Open tabs") }
+        if g.contains(where: { $0.contains("clipboard") }) { out.append("Clipboard") }
+        if g.contains(where: { $0.contains("notification") }) { out.append("Notifications") }
+        if g.contains(where: { $0.contains("addstyle") }) { out.append("Styles") }
+        return out.isEmpty ? nil : out.joined(separator: ", ")
     }
 }
 
@@ -116,6 +144,8 @@ struct PendingUserScript: Identifiable, Sendable {
     let metadata: GreasyForkScriptMetadata
     let code: String
     let sourceURL: URL
+    /// The `@require` libraries, fetched and joined (nil = none).
+    var requireCode: String? = nil
 
     /// Honors `@run-at document-start`.
     var atStart: Bool { metadata.runAt?.lowercased() == "document-start" }
@@ -124,11 +154,13 @@ struct PendingUserScript: Identifiable, Sendable {
 enum UserScriptFetchError: LocalizedError {
     case unreadable
     case notUserScript
+    case requireFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .unreadable:    return "Couldn't read that URL."
         case .notUserScript: return "That doesn't look like a userscript (no ==UserScript== header)."
+        case .requireFailed(let name): return "Couldn't download the library “\(name)” this script needs (@require)."
         }
     }
 }
@@ -144,6 +176,28 @@ enum UserScriptFetcher {
         guard GreasyForkDetector.looksLikeUserScript(code) else { throw UserScriptFetchError.notUserScript }
         let fallback = url.deletingPathExtension().deletingPathExtension().lastPathComponent
         let meta = GreasyForkScriptMetadata.parse(from: code, fallbackName: fallback)
-        return PendingUserScript(metadata: meta, code: code, sourceURL: url)
+        let requires = try await fetchRequires(meta.requires, base: url, session: session)
+        return PendingUserScript(metadata: meta, code: code, sourceURL: url, requireCode: requires)
+    }
+
+    /// Downloads every `@require` (in order) so the script works offline and never re-fetches at page load.
+    static func fetchRequires(_ list: [String], base: URL, session: URLSession = .shared) async throws -> String? {
+        guard !list.isEmpty else { return nil }
+        var parts: [String] = []
+        for raw in list.prefix(12) {
+            guard let url = URL(string: raw, relativeTo: base)?.absoluteURL,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw UserScriptFetchError.requireFailed(url.lastPathComponent)
+            }
+            guard data.count <= 3_000_000, let text = String(data: data, encoding: .utf8) else {
+                throw UserScriptFetchError.requireFailed(url.lastPathComponent)
+            }
+            parts.append("// @require \(url.absoluteString)\n" + text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n;\n")
     }
 }

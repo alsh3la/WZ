@@ -58,11 +58,13 @@ struct UserScriptImportPage: View {
     }
 
     private func previewSection(_ pending: PendingUserScript) -> some View {
-        BSSection(title: "Preview") {
+        let existing = UserScriptManager.shared.existing(for: pending.metadata)
+        return BSSection(title: "Preview",
+                         footer: existing == nil ? nil : "Already installed: saving updates it and keeps its settings and stored data.") {
             UserScriptPreviewCard(metadata: pending.metadata)
             BSDivider()
-            BSActionRow(title: "Save Script") {
-                UserScriptManager.shared.add(name: pending.metadata.name, code: pending.code, atStart: pending.atStart)
+            BSActionRow(title: existing == nil ? "Save Script" : "Update Script") {
+                UserScriptManager.shared.install(pending)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 dismiss()
             }

@@ -15,7 +15,7 @@
 //
 //  - MusicPlaylistStore      persisted playlists (stable keys, not raw URLs)
 //  - MusicPlaylistsPage      all playlists, inline page inside MusicView (create / open / delete)
-//  - MusicPlaylistDetailView one playlist: Play / Shuffle / reorder / remove / add songs
+//  - MusicPlaylistDetailView one playlist: cinematic header, Play / Shuffle / reorder / remove / add songs
 //  - MusicSongPickerSheet    multi-select song picker
 //  - MusicAddToPlaylistSheet pick a playlist for one song
 //
@@ -368,44 +368,49 @@ struct MusicPlaylistDetailView: View {
         let rows = self.rows
         let tracks = rows.map(\.track)
 
-        List {
-            header(tracks)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
-
-            if tracks.isEmpty {
-                Text("This playlist is empty — tap Add Songs")
-                    .font(.subheadline)
-                    .foregroundColor(LibraryTheme.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
+        GeometryReader { geo in
+            List {
+                // Cinematic header: blurred cover behind, running under the status bar.
+                header(tracks, topInset: geo.safeAreaInsets.top)
+                    .listRowBackground(MusicHeroBackdrop(url: tracks.first?.url, blur: 26, fadeStart: 0.4))
                     .listRowSeparator(.hidden)
-            }
+                    .listRowInsets(EdgeInsets())
 
-            ForEach(tracks) { t in
-                Button { player.setShuffle(false); player.play(t, in: tracks) } label: { trackRow(t) }
-                    .buttonStyle(.plain)
-                    .listRowBackground(LibraryRowBackground())
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
-                    .contextMenu {
-                        Button { player.playNext(t) } label: { Label("Play Next", systemImage: "text.insert") }
-                        Button { player.addToQueue(t) } label: { Label("Add to Queue", systemImage: "text.append") }
-                        Button(role: .destructive) { remove(t, rows: rows) } label: {
-                            Label("Remove from Playlist", systemImage: "minus.circle")
+                if tracks.isEmpty {
+                    Text("This playlist is empty — tap + to add songs")
+                        .font(.subheadline)
+                        .foregroundColor(LibraryTheme.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 20)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+
+                ForEach(tracks) { t in
+                    Button { player.setShuffle(false); player.play(t, in: tracks) } label: { trackRow(t) }
+                        .buttonStyle(.plain)
+                        .listRowBackground(LibraryRowBackground())
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 30, bottom: 10, trailing: 30))
+                        .contextMenu {
+                            Button { player.playNext(t) } label: { Label("Play Next", systemImage: "text.insert") }
+                            Button { player.addToQueue(t) } label: { Label("Add to Queue", systemImage: "text.append") }
+                            Button(role: .destructive) { remove(t, rows: rows) } label: {
+                                Label("Remove from Playlist", systemImage: "minus.circle")
+                            }
                         }
-                    }
+                }
+                .onDelete { offsets in apply(rows: rows, removing: offsets) }
+                .onMove { from, to in apply(rows: rows, moving: from, to: to) }
             }
-            .onDelete { offsets in apply(rows: rows, removing: offsets) }
-            .onMove { from, to in apply(rows: rows, moving: from, to: to) }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
+            .ignoresSafeArea(edges: .top)
+            .environment(\.editMode, $editMode)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 0)
         .libraryBackground()
-        .environment(\.editMode, $editMode)
         .sheet(isPresented: $showPicker) {
             MusicSongPickerSheet(tracks: allTracks, alreadyIn: Set(tracks.map(\.playlistKey))) { picked in
                 store.add(picked, to: id)
@@ -424,18 +429,38 @@ struct MusicPlaylistDetailView: View {
 
     // MARK: Header
 
-    private func header(_ tracks: [MusicTrack]) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 14) {
-                MusicBackButton(label: "Playlists", action: onBack)
+    private func header(_ tracks: [MusicTrack], topInset: CGFloat) -> some View {
+        let seconds = tracks.reduce(0) { $0 + $1.duration }
+        let summary = "\(tracks.count) song\(tracks.count == 1 ? "" : "s")"
+            + (seconds >= 60 ? " · " + MusicCollectionPage.durationText(seconds) : "")
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Button(action: onBack) { MusicGlassIcon(symbol: "chevron.left", size: 42) }
+                    .buttonStyle(MusicPressStyle())
+                    .accessibilityLabel("Back to Playlists")
                 Spacer()
                 if !tracks.isEmpty {
-                    Button(editMode.isEditing ? "Done" : "Edit") {
+                    Button {
                         withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                    } label: {
+                        Text(editMode.isEditing ? "Done" : "Edit")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(editMode.isEditing ? .black : .white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 42)
+                            .background {
+                                if editMode.isEditing {
+                                    Capsule().fill(Color.white)
+                                } else {
+                                    Capsule().fill(.ultraThinMaterial)
+                                        .overlay(Capsule().fill(Color.black.opacity(0.32)))
+                                }
+                            }
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                            .contentShape(Capsule())
                     }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(LibraryTheme.accent)
-                    .buttonStyle(.plain)
+                    .buttonStyle(MusicPressStyle())
                 }
                 Menu {
                     Button { renameText = playlist?.name ?? ""; showRename = true } label: {
@@ -445,56 +470,60 @@ struct MusicPlaylistDetailView: View {
                         Label("Delete Playlist", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 20))
-                        .foregroundColor(LibraryTheme.accent)
+                    MusicGlassIcon(symbol: "ellipsis", size: 42)
                 }
+                .accessibilityLabel("Playlist options")
             }
-            LibraryHeader(eyebrow: "Playlist", title: playlist?.name ?? "Playlist")
+            .padding(.top, topInset + 6)
 
-            HStack(spacing: 10) {
-                Button {
+            HStack(alignment: .bottom, spacing: 16) {
+                MusicPlaylistCover(tracks: Array(tracks.prefix(4)), side: 132, corner: 22)
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.55), radius: 18, y: 10)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("PLAYLIST")
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(1.2)
+                        .foregroundColor(LibraryTheme.accentSoft)
+                    Text(playlist?.name ?? "Playlist")
+                        .font(.system(size: 30, weight: .heavy, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                    Text(summary)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 34)
+
+            HStack(spacing: 12) {
+                MusicPlayCapsule {
                     if let f = tracks.first { player.setShuffle(false); player.play(f, in: tracks) }
-                } label: {
-                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1).fixedSize()
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 22).padding(.vertical, 11)
-                        .background(Capsule().fill(LibraryTheme.accent))
                 }
-                Button { player.playShuffled(tracks) } label: {
-                    HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1).fixedSize()
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 22).padding(.vertical, 11)
-                        .background(Capsule().fill(LibraryTheme.card))
-                        .overlay(Capsule().stroke(LibraryTheme.stroke, lineWidth: 1))
-                }
-                Spacer()
-                Text("\(tracks.count) song\(tracks.count == 1 ? "" : "s")")
-                    .font(.system(size: 12, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundColor(LibraryTheme.secondary)
-            }
-            .buttonStyle(.plain)
-            .disabled(tracks.isEmpty)
+                .disabled(tracks.isEmpty)
+                .opacity(tracks.isEmpty ? 0.5 : 1)
 
-            Button { showPicker = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus.circle")
-                    Text("Add Songs")
-                    Spacer()
-                    Image(systemName: "plus")
-                }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(LibraryTheme.accentSoft)
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .libraryCard(corner: 16)
+                Button { player.playShuffled(tracks) } label: { MusicGlassSquare(symbol: "shuffle") }
+                    .buttonStyle(MusicPressStyle())
+                    .disabled(tracks.isEmpty)
+                    .opacity(tracks.isEmpty ? 0.5 : 1)
+                    .accessibilityLabel("Shuffle")
+
+                Spacer(minLength: 0)
+
+                Button { showPicker = true } label: { MusicGlassSquare(symbol: "plus") }
+                    .buttonStyle(MusicPressStyle())
+                    .accessibilityLabel("Add Songs")
             }
-            .buttonStyle(.plain)
+            .padding(.top, 22)
         }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 20)
     }
 
     // MARK: Row

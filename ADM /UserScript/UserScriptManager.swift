@@ -37,10 +37,49 @@ final class UserScriptManager {
 
     func script(id: UUID) -> UserScript? { scripts.first { $0.id == id } }
 
-    func add(name: String, code: String, atStart: Bool = false) {
+    func add(name: String, code: String, atStart: Bool = false,
+             sourceURL: URL? = nil, requireCode: String? = nil) {
         scripts.append(UserScript(name: name, code: code,
-                                  injectionTime: atStart ? .atDocumentStart : .atDocumentEnd))
+                                  injectionTime: atStart ? .atDocumentStart : .atDocumentEnd,
+                                  sourceURL: sourceURL?.absoluteString, requireCode: requireCode,
+                                  installedAt: Date()))
         commit()
+    }
+
+    /// Installs a fetched script. A script with the same @name + @namespace is updated in place
+    /// (keeps its on/off switch and stored values) instead of being added twice.
+    func install(_ pending: PendingUserScript) {
+        if let existing = scripts.first(where: { Self.sameScript($0, pending.metadata) }) {
+            replace(existing.id, with: pending)
+        } else {
+            add(name: pending.metadata.name, code: pending.code, atStart: pending.atStart,
+                sourceURL: pending.sourceURL, requireCode: pending.requireCode)
+        }
+    }
+
+    /// New code from an update / reinstall. Keeps id (= stored values), enabled state and the
+    /// person's Run At choice unless the new header sets @run-at itself.
+    func replace(_ id: UUID, with pending: PendingUserScript) {
+        guard let i = scripts.firstIndex(where: { $0.id == id }) else { return }
+        scripts[i].code = pending.code
+        scripts[i].name = pending.metadata.name
+        scripts[i].requireCode = pending.requireCode
+        scripts[i].sourceURL = pending.sourceURL.absoluteString
+        if pending.metadata.runAt != nil {
+            scripts[i].injectionTime = pending.atStart ? .atDocumentStart : .atDocumentEnd
+        }
+        scripts[i].updatedAt = Date()
+        commit()
+    }
+
+    func existing(for meta: GreasyForkScriptMetadata) -> UserScript? {
+        scripts.first { Self.sameScript($0, meta) }
+    }
+
+    private static func sameScript(_ s: UserScript, _ meta: GreasyForkScriptMetadata) -> Bool {
+        let m = GreasyForkScriptMetadata.parse(from: s.code, fallbackName: s.name)
+        return m.name.caseInsensitiveCompare(meta.name) == .orderedSame
+            && (m.namespace ?? "") == (meta.namespace ?? "")
     }
 
     func update(_ script: UserScript) {
@@ -51,6 +90,7 @@ final class UserScriptManager {
 
     func delete(id: UUID) {
         scripts.removeAll { $0.id == id }
+        UserScriptValueStore.shared.clear(id)   // its GM_setValue data goes with it
         commit()
     }
 
@@ -65,9 +105,18 @@ final class UserScriptManager {
         for script in scripts where script.enabled {
             let time: WKUserScriptInjectionTime = script.injectionTime == .atDocumentStart ? .atDocumentStart : .atDocumentEnd
             let meta = GreasyForkScriptMetadata.parse(from: script.code, fallbackName: script.name)
-            controller.addUserScript(WKUserScript(source: Self.guarded(script.code, meta: meta),
+            // @require libraries first, in the same scope as the script (they define its globals).
+            var body = script.code
+            if let libs = script.requireCode, !libs.isEmpty { body = libs + "\n;\n" + body }
+
+            // GM scripts: own content world + GM API (UserScriptGM.swift). `@grant none`: page world, as before.
+            let sandboxed = UserScriptGM.needsSandbox(meta, code: script.code)
+            if sandboxed { body = UserScriptGM.wrap(body, script: script, meta: meta) }
+
+            controller.addUserScript(WKUserScript(source: Self.guarded(body, meta: meta),
                                                   injectionTime: time,
-                                                  forMainFrameOnly: meta.noFrames))
+                                                  forMainFrameOnly: meta.noFrames,
+                                                  in: sandboxed ? UserScriptGM.world : .page))
         }
     }
 

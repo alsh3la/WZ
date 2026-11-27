@@ -337,6 +337,12 @@ final class MusicPlayerEngine: ObservableObject {
     private var artworkTask: Task<Void, Never>?
     private var itemTask: Task<Void, Never>?
     private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var wasPlayingBeforeInterruption = false
+    /// What the person asked for (Play / Pause / Stop), as opposed to what AVPlayer is doing right now.
+    /// Lets the player recover when the system pauses it behind our back (screen lock / backgrounding).
+    private var wantsPlaying = false
+    private var interrupted = false
+    private var statusObservation: NSKeyValueObservation?
 
     private init() {
         player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] t in
@@ -351,8 +357,46 @@ final class MusicPlayerEngine: ObservableObject {
             let shouldResume = optRaw.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if began { self.isPlaying = false; self.updateNowPlaying() }
-                else if shouldResume { self.resume() }
+                if began {
+                    // An interruption for an app that wasn't playing (e.g. it was suspended) changes nothing.
+                    guard self.isPlaying || self.wantsPlaying else { return }
+                    self.interrupted = true
+                    self.wasPlayingBeforeInterruption = self.wantsPlaying
+                    self.isPlaying = false
+                    self.updateNowPlaying()
+                } else {
+                    let was = self.wasPlayingBeforeInterruption
+                    self.interrupted = false
+                    self.wasPlayingBeforeInterruption = false
+                    if shouldResume, was {
+                        // Only if this player was the one playing (not paused because a Sources song took over).
+                        self.resume()
+                    } else if was {
+                        self.wantsPlaying = false     // e.g. a call that ended without "resume": stay paused
+                    }
+                }
+            }
+        }
+
+        // Headphones / Bluetooth disconnected: AVPlayer pauses itself. Treat it as the person pausing,
+        // so nothing below restarts the song through the speaker.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+            let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            guard raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { self?.pause() }
+        }
+
+        // Screen lock / app switch: if iOS paused the player while the person still wants music, restart it.
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keepPlayingIfWanted() }
+            }
+        }
+
+        // Keep the play / pause state honest when the system pauses or resumes the player itself.
+        statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.playerStatusChanged() }
             }
         }
 
@@ -361,10 +405,19 @@ final class MusicPlayerEngine: ObservableObject {
 
     // MARK: Public API
 
+    /// Position of the playing song inside `queue` (Up Next shows what follows it).
+    var currentIndex: Int { index }
+
     func play(_ track: MusicTrack, in list: [MusicTrack]) {
         source = list
         rebuildQueue(startWith: track)
         start(at: queue.firstIndex { $0.id == track.id } ?? 0)
+    }
+
+    /// Up Next: jump straight to a queued song, keeping the rest of the queue.
+    func jump(toQueueIndex i: Int) {
+        guard queue.indices.contains(i) else { return }
+        start(at: i)
     }
 
     func playShuffled(_ list: [MusicTrack]) {
@@ -386,6 +439,7 @@ final class MusicPlayerEngine: ObservableObject {
         if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
         current = nil
         isPlaying = false
+        wantsPlaying = false
         queue = []
         source = []
         index = 0
@@ -396,6 +450,7 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     func pause() {
+        wantsPlaying = false
         player.pause()
         isPlaying = false
         updateNowPlaying()
@@ -403,7 +458,9 @@ final class MusicPlayerEngine: ObservableObject {
 
     func resume() {
         guard current != nil else { return }
+        stopEnginePlayback()
         activateSession()
+        wantsPlaying = true
         player.play()
         isPlaying = true
         updateNowPlaying()
@@ -471,8 +528,11 @@ final class MusicPlayerEngine: ObservableObject {
         index = i
         let track = queue[i]
         current = track
+        MusicHistoryStore.shared.record(track)   // Recently Played / Daily Mix (MusicHome.swift)
+        stopEnginePlayback()
 
         activateSession()
+        wantsPlaying = true
         isPlaying = true
         progress.time = 0
         progress.duration = track.duration
@@ -503,6 +563,12 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
+    /// A Sources (Engine) song stops when a library song starts, so the two never play together
+    /// (the Engine already pauses this player when it starts).
+    private func stopEnginePlayback() {
+        if EnginePlayerState.shared.currentTrack != nil { MediaEnginePlaybackRegistry.shared.stop() }
+    }
+
     private func attach(_ item: AVPlayerItem) {
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
         endObserver = NotificationCenter.default.addObserver(
@@ -531,6 +597,7 @@ final class MusicPlayerEngine: ObservableObject {
         } else {
             player.pause()
             seek(to: 0)
+            wantsPlaying = false
             isPlaying = false
             updateNowPlaying()
         }
@@ -543,10 +610,43 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
+    /// The app's ONE audio-session setup (EngineAudioSession.swift: `.playback` + `.moviePlayback`).
+    /// This used to set `.playback` + `.default` here, while the browser / Sources set `.moviePlayback`
+    /// when the app went to the background (screen lock). Each switch reconfigured the live session
+    /// under AVPlayer, which is the stop → play stutter on lock. Same mode everywhere = nothing to switch.
     private func activateSession() {
-        let s = AVAudioSession.sharedInstance()
-        try? s.setCategory(.playback, mode: .default)
-        try? s.setActive(true)
+        AppAudioSession.activate(force: true)
+    }
+
+    /// Reflects pauses / resumes the system made itself (not ones we asked for).
+    private func playerStatusChanged() {
+        guard current != nil, player.currentItem != nil else { return }   // Drive stream still attaching
+        switch player.timeControlStatus {
+        case .playing:
+            if !isPlaying { isPlaying = true; updateNowPlaying() }
+        case .paused:
+            if isPlaying, !wantsPlaying || interrupted { isPlaying = false; updateNowPlaying() }
+        default:
+            break   // buffering: keep showing the person's intent
+        }
+    }
+
+    /// iOS can pause AVPlayer while the screen locks / the app backgrounds (another part of the app
+    /// grabbing the audio session for a moment). If the person still wants music and nothing is
+    /// interrupting (call, alarm, Siri), start it again — a few times, as the pause can land late.
+    private func keepPlayingIfWanted() {
+        for delay in [0.3, 1.0, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.wantsPlaying, !self.interrupted,
+                      self.current != nil, self.player.currentItem != nil,
+                      self.player.timeControlStatus == .paused,
+                      EnginePlayerState.shared.currentTrack == nil else { return }
+                self.activateSession()
+                self.player.play()
+                self.isPlaying = true
+                self.updateNowPlaying()
+            }
+        }
     }
 
     // MARK: Lock screen / Control Center

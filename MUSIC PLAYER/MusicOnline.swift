@@ -11,9 +11,12 @@
 //  Grim
 //
 //  Tag editor sheet: edit title / artist / album / genre / year / track / disc / cover / lyrics,
-//  auto-fill from the internet, and write everything into the file through MusicTagCodec.
+//  smart-match from the internet, and write everything into the file through MusicTagCodec.
 //
 //   • Metadata + cover  → iTunes Search API (no key)
+//   • Smart Match       → cleans messy names ("03. Artist - Song (Official Video) [320kbps]"),
+//                         tries a few query variants, scores every result (title · artist · length)
+//                         and only fills the fields itself when it is confident; otherwise you pick.
 //   • Lyrics            → LRCLIB (synced [mm:ss.xx] when available, else plain); lrc.red as second source
 //   • MP3/AAC/M4A/FLAC  → embedded in the file; WAV/AIFF/CAF → lyrics saved as a sidecar .lrc
 //
@@ -31,7 +34,11 @@ nonisolated enum MusicOnline {
         var artworkURL: URL?      // 1000×1000
         var thumbURL: URL?        // 100×100, for the list
         var duration: Double
+        var confidence: Double = 0    // 0…1
     }
+
+    /// At or above this (and not ambiguous) Smart Match fills the fields by itself.
+    static let confidentScore = 0.82
 
     private nonisolated struct ITunesResponse: Decodable { let results: [ITunesSong] }
     private nonisolated struct ITunesSong: Decodable {
@@ -78,19 +85,125 @@ nonisolated enum MusicOnline {
         return d
     }
 
-    private static func norm(_ s: String) -> String {
-        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    /// Case / accent / punctuation-insensitive key.
+    static func norm(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil)
+            .lowercased()
+            .filter { $0.isLetter || $0.isNumber }
     }
 
-    /// Best match first.
-    static func search(title: String, artist: String, duration: Double) async -> [Match] {
-        let term = [title, artist].filter { !$0.isEmpty }.joined(separator: " ")
+    // MARK: Name clean-up
+
+    private static func regexRemove(_ s: String, _ pattern: String) -> String {
+        s.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
+    }
+
+    /// "03. Artist_-_Song (Official Video) [320kbps] ft. X (y2mate.com)" → "Artist - Song"
+    static func clean(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "_", with: " ")
+        s = regexRemove(s, #"\[[^\]]*\]"#)                                                     // [anything]
+        s = regexRemove(s, #"\((?:[^)]*?)\b(official|video|audio|lyrics?|visuali[sz]er|explicit|\d*kbps|hd|hq|4k|mv|remastered|full song|music video)\b[^)]*\)"#)
+        s = regexRemove(s, #"\b(?:www\.)?[a-z0-9-]+\.(?:com|net|org|io|me|cc|to|co)\b"#)       // site names
+        s = regexRemove(s, #"\s[\(\[]?(?:feat|ft|featuring)\b\.?\s[^\)\]\-–—]*[\)\]]?"#)        // feat. X
+        s = regexRemove(s, #"^\s*\d{1,3}\s*[-.)]\s*"#)                                        // "03. " / "3 - "
+        s = s.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—·|")))
+    }
+
+    /// Removes "(Remastered 2011)" / "[Live]" style tails so versions compare as the same song.
+    private static func stripTail(_ s: String) -> String {
+        let t = s.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*[\)\]]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+-\s+.*(remaster|version|edit|mix|live).*$"#, with: "",
+                                  options: [.regularExpression, .caseInsensitive])
+        let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? s : trimmed
+    }
+
+    private static func splitDash(_ s: String) -> (String, String)? {
+        for sep in [" - ", " – ", " — ", " | "] {
+            if let r = s.range(of: sep) {
+                let a = s[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+                let b = s[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !a.isEmpty, !b.isEmpty { return (a, b) }
+            }
+        }
+        return nil
+    }
+
+    /// Up to four (title, artist) queries, most likely first.
+    static func queries(title: String, artist: String, fileName: String) -> [(title: String, artist: String)] {
+        let tagged = artist == "Google Drive" ? "" : clean(artist)
+        var out: [(title: String, artist: String)] = []
+        func add(_ t: String, _ a: String) {
+            let t = t.trimmingCharacters(in: .whitespaces), a = a.trimmingCharacters(in: .whitespaces)
+            guard !norm(t).isEmpty,
+                  !out.contains(where: { norm($0.title) == norm(t) && norm($0.artist) == norm(a) }) else { return }
+            out.append((t, a))
+        }
+        for raw in [title, fileName] where !raw.isEmpty {
+            let c = clean(raw)
+            if let parts = splitDash(c) {
+                let (left, right) = parts
+                add(right, tagged.isEmpty ? left : tagged)          // "Artist - Title"
+                if tagged.isEmpty { add(left, right) }              // "Title - Artist"
+            }
+            add(c, tagged)
+        }
+        if let first = out.first, !first.artist.isEmpty { add(first.title, "") }  // title only
+        return Array(out.prefix(4))
+    }
+
+    // MARK: Scoring
+
+    private static func tokens(_ s: String) -> Set<String> {
+        Set(s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty })
+    }
+
+    private static func similarity(_ a: String, _ b: String) -> Double {
+        let x = norm(a), y = norm(b)
+        guard !x.isEmpty, !y.isEmpty else { return 0 }
+        if x == y { return 1 }
+        if x.contains(y) || y.contains(x) {
+            return 0.15 + 0.75 * Double(min(x.count, y.count)) / Double(max(x.count, y.count))
+        }
+        let tx = tokens(a), ty = tokens(b)
+        let union = tx.union(ty).count
+        return union == 0 ? 0 : 0.7 * Double(tx.intersection(ty).count) / Double(union)
+    }
+
+    /// 0…1 — title 50 %, artist 30 %, length 20 %. Unknown parts count as half.
+    private static func confidence(_ m: Match, title: String, artist: String, duration: Double) -> Double {
+        let t = similarity(stripTail(m.tags.title), stripTail(title))
+        let a: Double
+        if artist.isEmpty {
+            a = 0.5
+        } else {
+            let found = m.tags.artist, wanted = artist
+            a = norm(found).contains(norm(wanted)) || norm(wanted).contains(norm(found))
+                ? max(similarity(found, wanted), 0.9) : similarity(found, wanted)
+        }
+        let d: Double
+        if duration > 0, m.duration > 0 {
+            let diff = abs(m.duration - duration)
+            d = diff <= 2 ? 1 : diff <= 5 ? 0.85 : diff <= 10 ? 0.5 : 0
+        } else {
+            d = 0.5
+        }
+        return 0.5 * t + 0.3 * a + 0.2 * d
+    }
+
+    // MARK: Search
+
+    private static func itunes(_ term: String) async -> [Match] {
         guard !term.isEmpty,
               let d = await get("https://itunes.apple.com/search",
                                 [("term", term), ("media", "music"), ("entity", "song"), ("limit", "15")]),
               let r = try? JSONDecoder().decode(ITunesResponse.self, from: d) else { return [] }
 
-        let matches = r.results.enumerated().compactMap { i, s -> Match? in
+        return r.results.enumerated().compactMap { i, s -> Match? in
             guard let name = s.trackName, !name.isEmpty else { return nil }
             var t = MusicTags()
             t.title = name
@@ -108,17 +221,36 @@ nonisolated enum MusicOnline {
             let big = s.artworkUrl100.flatMap { URL(string: $0.replacingOccurrences(of: "100x100bb", with: "1000x1000bb")) }
             return Match(id: i, tags: t, artworkURL: big, thumbURL: thumb, duration: (s.trackTimeMillis ?? 0) / 1000)
         }
+    }
 
-        func score(_ m: Match) -> Double {          // lower = better
-            var v = 0.0
-            let a = norm(m.tags.title), b = norm(title)
-            if a == b { v -= 100 } else if !b.isEmpty, a.contains(b) || b.contains(a) { v -= 40 }
-            let x = norm(m.tags.artist), y = norm(artist)
-            if !y.isEmpty, x.contains(y) || y.contains(x) { v -= 30 }
-            if duration > 0, m.duration > 0 { v += min(abs(m.duration - duration), 60) }
-            return v
+    /// Best match first, each with a confidence score. `fileName` helps when the tags are empty or messy.
+    static func search(title: String, artist: String, duration: Double, fileName: String = "") async -> [Match] {
+        let variants = queries(title: title, artist: artist, fileName: fileName)
+        var all: [Match] = []
+        var seen = Set<String>()
+
+        for q in variants {
+            let term = [q.title, q.artist].filter { !$0.isEmpty }.joined(separator: " ")
+            for var m in await itunes(term) {
+                let key = norm(m.tags.title) + "|" + norm(m.tags.artist) + "|" + norm(m.tags.album)
+                guard seen.insert(key).inserted else { continue }
+                m.confidence = variants.map { confidence(m, title: $0.title, artist: $0.artist, duration: duration) }.max() ?? 0
+                m = Match(id: all.count, tags: m.tags, artworkURL: m.artworkURL, thumbURL: m.thumbURL,
+                          duration: m.duration, confidence: m.confidence)
+                all.append(m)
+            }
+            if all.contains(where: { $0.confidence >= 0.9 }) { break }    // good enough, stop asking
         }
-        return matches.sorted { score($0) < score($1) }
+        return all.sorted { $0.confidence > $1.confidence }
+    }
+
+    /// The top match is clearly the one (not just one of several similar songs by different artists).
+    static func isConfident(_ found: [Match]) -> Bool {
+        guard let best = found.first, best.confidence >= confidentScore else { return false }
+        guard found.count > 1 else { return true }
+        let second = found[1]
+        let close = second.confidence > best.confidence - 0.03
+        return !(close && norm(second.tags.artist) != norm(best.tags.artist))
     }
 
     static func artwork(_ url: URL) async -> Data? {
@@ -201,18 +333,26 @@ final class MusicTagEditorModel: ObservableObject {
 
     // MARK: Online
 
+    /// Smart Match: search with cleaned-up names, fill the fields only when the best result is
+    /// clearly right; otherwise list the candidates (with scores) and let you pick.
     func autoFill() async {
         guard busy == nil else { return }
         message = nil
         busy = "Searching…"
         defer { busy = nil }
-        let found = await MusicOnline.search(title: tags.title, artist: tags.artist, duration: track.duration)
+        let found = await MusicOnline.search(title: tags.title, artist: tags.artist, duration: track.duration,
+                                             fileName: track.url.deletingPathExtension().lastPathComponent)
         matches = Array(found.prefix(6))
         guard let best = found.first else {
-            message = "No match found (or you're offline)."
+            message = "No match found (or you're offline). Try fixing the Title / Artist first."
+            return
+        }
+        guard MusicOnline.isConfident(found) else {
+            message = "Not sure which song this is — tap the right match below, or fix the Title / Artist and search again."
             return
         }
         await apply(best)
+        message = "Filled in from the best match (\(Int((best.confidence * 100).rounded()))%). Check the fields, then Save."
         if tags.lyrics.isEmpty {
             busy = "Finding lyrics…"
             await fetchLyrics()
@@ -241,6 +381,7 @@ final class MusicTagEditorModel: ObservableObject {
         busy = "Applying…"
         defer { busy = nil }
         await apply(m)
+        message = "Applied. Check the fields, then Save."
     }
 
     func findLyrics() async {
@@ -406,7 +547,7 @@ struct MusicTagEditorView: View {
     private var onlineCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button { Task { await model.autoFill() } } label: {
-                Label("Auto-fill from Internet", systemImage: "wand.and.stars")
+                Label("Smart Match", systemImage: "wand.and.stars")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
@@ -415,6 +556,11 @@ struct MusicTagEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.busy != nil || !model.loaded)
+
+            Text("Cleans up the name, searches online and only fills in by itself when it's sure. Nothing is saved until you tap Save.")
+                .font(.system(size: 12))
+                .foregroundColor(LibraryTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             status
 
@@ -445,7 +591,12 @@ struct MusicTagEditorView: View {
     }
 
     private func matchRow(_ m: MusicOnline.Match) -> some View {
-        HStack(spacing: 12) {
+        let pct = Int((m.confidence * 100).rounded())
+        let color: Color = m.confidence >= MusicOnline.confidentScore ? .green
+            : m.confidence >= 0.6 ? .orange : LibraryTheme.secondary
+        let detail = [m.tags.artist, m.tags.album, m.duration > 0 ? musicTime(m.duration) : ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 12) {
             AsyncImage(url: m.thumbURL) { $0.resizable().scaledToFill() } placeholder: {
                 ZStack {
                     LibraryTheme.tile
@@ -457,10 +608,16 @@ struct MusicTagEditorView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(m.tags.title).font(.system(size: 15, weight: .medium)).foregroundColor(.white).lineLimit(1)
-                Text([m.tags.artist, m.tags.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(detail)
                     .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            Text("\(pct)%")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundColor(color)
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(Capsule().fill(color.opacity(0.16)))
+                .accessibilityLabel("\(pct) percent match")
         }
         .contentShape(Rectangle())
     }

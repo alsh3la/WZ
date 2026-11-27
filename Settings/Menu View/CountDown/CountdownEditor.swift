@@ -9,6 +9,8 @@
 //  The editor keeps a live preview at the top, quick date chips (Tomorrow, Next week …),
 //  category suggestions from your existing countdowns, the icon picker
 //  (CountdownIconPicker.swift) and flat colour swatches. Save sits pinned at the bottom.
+//  Dates can be picked in the Gregorian or Hijri calendar (with Ramadan / Eid presets that
+//  repeat every Hijri year), and each countdown can have extra reminders and milestone alerts.
 //
 
 import SwiftUI
@@ -43,6 +45,13 @@ struct CountdownEditorSheet: View {
     @State private var category: String
     /// 0 = doesn't repeat.
     @State private var repeatDays: Int
+    /// Date picked in the Hijri calendar.
+    @State private var useHijri: Bool
+    /// Repeats every Hijri year (only while useHijri).
+    @State private var hijriYearly: Bool
+    /// Extra alerts before zero, in minutes.
+    @State private var reminderOffsets: Set<Int>
+    @State private var milestoneAlerts: Bool
     @FocusState private var titleFocused: Bool
 
     init(mode: CDEditorMode, existingCategories: [String] = [], onSave: @escaping (CountdownEvent) -> Void) {
@@ -57,6 +66,10 @@ struct CountdownEditorSheet: View {
             _accentHex = State(initialValue: CountdownEvent.themeAccent)
             _category = State(initialValue: "")
             _repeatDays = State(initialValue: 0)
+            _useHijri = State(initialValue: false)
+            _hijriYearly = State(initialValue: false)
+            _reminderOffsets = State(initialValue: Set(CDReminder.defaultOffsets))
+            _milestoneAlerts = State(initialValue: false)
         case .edit(let e):
             _title = State(initialValue: e.title)
             _emoji = State(initialValue: e.emoji)
@@ -64,6 +77,10 @@ struct CountdownEditorSheet: View {
             _accentHex = State(initialValue: e.accentHex)
             _category = State(initialValue: e.category ?? "")
             _repeatDays = State(initialValue: e.repeatDays ?? 0)
+            _useHijri = State(initialValue: e.isHijri)
+            _hijriYearly = State(initialValue: e.repeatsHijriYearly)
+            _reminderOffsets = State(initialValue: Set(e.reminders))
+            _milestoneAlerts = State(initialValue: e.milestoneAlerts == true)
         case .imported(let ek):
             _title = State(initialValue: ek.title ?? "")
             _emoji = State(initialValue: "📅")
@@ -71,6 +88,10 @@ struct CountdownEditorSheet: View {
             _accentHex = State(initialValue: CountdownEvent.themeAccent)
             _category = State(initialValue: ek.calendar?.title ?? "")
             _repeatDays = State(initialValue: 0)
+            _useHijri = State(initialValue: false)
+            _hijriYearly = State(initialValue: false)
+            _reminderOffsets = State(initialValue: Set(CDReminder.defaultOffsets))
+            _milestoneAlerts = State(initialValue: false)
         }
     }
 
@@ -100,14 +121,22 @@ struct CountdownEditorSheet: View {
         return c.isEmpty ? nil : c
     }
 
+    private var yearlyHijri: Bool { useHijri && hijriYearly }
+
     private var draft: CountdownEvent {
         var e = CountdownEvent(title: trimmedTitle.isEmpty ? "Untitled" : trimmedTitle,
                                emoji: emoji, targetDate: targetDate, accentHex: accentHex,
                                category: trimmedCategory, createdAt: Date(),
-                               repeatDays: repeatDays > 0 ? repeatDays : nil)
+                               repeatDays: (!yearlyHijri && repeatDays > 0) ? repeatDays : nil,
+                               hijri: useHijri ? true : nil,
+                               hijriYearly: yearlyHijri ? true : nil,
+                               reminderOffsets: reminderOffsets.isEmpty ? nil : reminderOffsets.sorted(by: >),
+                               milestoneAlerts: milestoneAlerts ? true : nil)
         if case .edit(let original) = mode {
             e.id = original.id
             e.createdAt = original.createdAt ?? Date()
+            // Same round → keep what was already celebrated; a new date starts fresh.
+            if original.targetDate == targetDate { e.celebratedMilestones = original.celebratedMilestones }
         }
         return e
     }
@@ -147,6 +176,8 @@ struct CountdownEditorSheet: View {
                     }
 
                     repeatSection
+
+                    remindersSection
 
                     categorySection
 
@@ -217,6 +248,12 @@ struct CountdownEditorSheet: View {
                         .font(.system(size: 12))
                         .foregroundColor(CDStyle.textTertiary)
                         .lineLimit(1)
+                    if useHijri {
+                        Text(CDHijri.label(targetDate))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(accent)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
                 if let cat = trimmedCategory {
@@ -267,19 +304,22 @@ struct CountdownEditorSheet: View {
     }
 
     private var whenSection: some View {
-        CDFormSection(title: "When") {
-            Group {
-                if isAdd {
-                    DatePicker("Date", selection: $targetDate, in: Date()..., displayedComponents: [.date])
-                } else {
-                    DatePicker("Date", selection: $targetDate, displayedComponents: [.date])
-                }
+        CDFormSection(title: "When",
+                      footer: useHijri ? "Hijri dates use the Umm al-Qura calendar. Where Ramadan or Eid depends on moon sighting, the real day can be one day off." : nil) {
+            CDSegmented(selection: hijriBinding, options: [
+                (false, "Gregorian", nil),
+                (true, "Hijri", nil),
+            ])
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            CDFormDivider()
+
+            if useHijri {
+                hijriPickers
+            } else {
+                gregorianDatePicker
             }
-            .datePickerStyle(.compact)
-            .font(.system(size: 15))
-            .foregroundColor(CDStyle.textSecondary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
 
             CDFormDivider()
 
@@ -292,6 +332,114 @@ struct CountdownEditorSheet: View {
 
             CDFormDivider()
 
+            if useHijri { hijriPresetChips } else { quickPickChips }
+        }
+    }
+
+    private var hijriBinding: Binding<Bool> {
+        Binding(get: { useHijri },
+                set: { on in
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                        useHijri = on
+                        if !on { hijriYearly = false }
+                    }
+                })
+    }
+
+    private var gregorianDatePicker: some View {
+            Group {
+                if isAdd {
+                    DatePicker("Date", selection: $targetDate, in: Date()..., displayedComponents: [.date])
+                } else {
+                    DatePicker("Date", selection: $targetDate, displayedComponents: [.date])
+                }
+            }
+            .datePickerStyle(.compact)
+            .font(.system(size: 15))
+            .foregroundColor(CDStyle.textSecondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+    }
+
+    // MARK: Hijri
+
+    private var hijriParts: (year: Int, month: Int, day: Int) { CDHijri.parts(targetDate) }
+
+    /// Moves targetDate to another Hijri day, keeping the time of day.
+    private func setHijri(year: Int? = nil, month: Int? = nil, day: Int? = nil) {
+        let p = hijriParts
+        let t = Calendar.current.dateComponents([.hour, .minute], from: targetDate)
+        if let d = CDHijri.date(year: year ?? p.year, month: month ?? p.month, day: day ?? p.day,
+                                hour: t.hour ?? 0, minute: t.minute ?? 0) {
+            UISelectionFeedbackGenerator().selectionChanged()
+            targetDate = d
+        }
+    }
+
+    private var hijriPickers: some View {
+        let p = hijriParts
+        let thisYear = CDHijri.parts(Date()).year
+        let years = Array(min(p.year, thisYear - 1)...max(p.year, thisYear + 20))
+        let days = CDHijri.daysInMonth(year: p.year, month: p.month)
+        let months = CDHijri.monthNames
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("Day", selection: Binding(get: { p.day }, set: { setHijri(day: $0) })) {
+                    ForEach(1...days, id: \.self) { Text("\($0)").tag($0) }
+                }
+                Picker("Month", selection: Binding(get: { p.month }, set: { setHijri(month: $0) })) {
+                    ForEach(Array(months.enumerated()), id: \.offset) { i, name in
+                        Text(name).tag(i + 1)
+                    }
+                }
+                Picker("Year", selection: Binding(get: { p.year }, set: { setHijri(year: $0) })) {
+                    ForEach(years, id: \.self) { Text(String($0)).tag($0) }
+                }
+                Spacer(minLength: 0)
+            }
+            .pickerStyle(.menu)
+            .tint(CDStyle.textPrimary)
+
+            Text(targetDate.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))
+                .font(.system(size: 12))
+                .foregroundColor(CDStyle.textTertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+    }
+
+    private var hijriPresetChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(CDHijri.presets) { preset in
+                    let p = hijriParts
+                    let on = p.month == preset.month && p.day == preset.day
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            targetDate = CDHijri.next(month: preset.month, day: preset.day)
+                            if trimmedTitle.isEmpty { title = preset.name; emoji = preset.emoji }
+                            hijriYearly = true          // these come round every Hijri year
+                            repeatDays = 0
+                        }
+                    } label: {
+                        Text(preset.name)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(on ? .black : CDStyle.textPrimary)
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .background(Capsule().fill(on ? Color.white : CDStyle.surfaceRaised))
+                            .overlay(Capsule().strokeBorder(on ? .clear : CDStyle.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(CDPressStyle(scale: 0.94))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private var quickPickChips: some View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(quickPicks) { q in
@@ -312,7 +460,6 @@ struct CountdownEditorSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-        }
     }
 
     // MARK: Repeat
@@ -320,18 +467,30 @@ struct CountdownEditorSheet: View {
     private static let repeatPresets: [Int] = [1, 7, 14, 30, 365]
 
     private var repeatsBinding: Binding<Bool> {
-        Binding(get: { repeatDays > 0 },
+        Binding(get: { repeatDays > 0 || yearlyHijri },
                 set: { on in
                     UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { repeatDays = on ? 7 : 0 }
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                        if on {
+                            if useHijri { hijriYearly = true } else { repeatDays = 7 }
+                        } else {
+                            repeatDays = 0
+                            hijriYearly = false
+                        }
+                    }
                 })
     }
 
+    private var repeatFooter: String {
+        if yearlyHijri { return "When it reaches zero it starts again on the same Hijri day next year, at the same time." }
+        if repeatDays > 0 {
+            return "When it reaches zero it starts again \(repeatDays == 1 ? "1 day" : "\(repeatDays) days") later, at the same time."
+        }
+        return "Off: the countdown ends and moves to Past."
+    }
+
     private var repeatSection: some View {
-        CDFormSection(title: "Repeat",
-                      footer: repeatDays > 0
-                        ? "When it reaches zero it starts again \(repeatDays == 1 ? "1 day" : "\(repeatDays) days") later, at the same time."
-                        : "Off: the countdown ends and moves to Past.") {
+        CDFormSection(title: "Repeat", footer: repeatFooter) {
             Toggle(isOn: repeatsBinding) {
                 HStack(spacing: 10) {
                     Image(systemName: "repeat")
@@ -346,7 +505,25 @@ struct CountdownEditorSheet: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
 
-            if repeatDays > 0 {
+            if useHijri && (repeatDays > 0 || hijriYearly) {
+                CDFormDivider()
+                HStack(spacing: 8) {
+                    repeatModeChip("Every Hijri year", on: hijriYearly) {
+                        hijriYearly = true
+                        repeatDays = 0
+                    }
+                    repeatModeChip("Every few days", on: !hijriYearly) {
+                        hijriYearly = false
+                        if repeatDays == 0 { repeatDays = 7 }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .transition(.opacity)
+            }
+
+            if repeatDays > 0 && !yearlyHijri {
                 CDFormDivider()
 
                 HStack(spacing: 12) {
@@ -392,7 +569,9 @@ struct CountdownEditorSheet: View {
                     .padding(.vertical, 12)
                 }
                 .transition(.opacity)
+            }
 
+            if repeatDays > 0 || yearlyHijri {
                 if let next = nextRoundDate {
                     CDFormDivider()
                     HStack {
@@ -410,10 +589,87 @@ struct CountdownEditorSheet: View {
         }
     }
 
+    private func repeatModeChip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { action() }
+        } label: {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(on ? .black : CDStyle.textPrimary)
+                .padding(.horizontal, 12).frame(height: 32)
+                .background(Capsule().fill(on ? Color.white : CDStyle.surfaceRaised))
+                .overlay(Capsule().strokeBorder(on ? .clear : CDStyle.hairline, lineWidth: 1))
+        }
+        .buttonStyle(CDPressStyle(scale: 0.94))
+    }
+
     /// The occurrence after the one being edited (shown as "Then …").
     private var nextRoundDate: Date? {
+        if yearlyHijri { return CDHijri.adding(years: 1, to: targetDate) }
         guard repeatDays > 0 else { return nil }
         return Calendar.current.date(byAdding: .day, value: repeatDays, to: targetDate)
+    }
+
+    // MARK: Reminders
+
+    private var remindersFooter: String {
+        let before = CDReminder.presets.filter(reminderOffsets.contains).reversed().map(CDReminder.label)
+        let start = before.isEmpty ? "You'll get an alert when it reaches zero."
+                                   : "You'll get an alert \(before.joined(separator: ", ")) before, and at zero."
+        return milestoneAlerts ? start + " Milestones also send an alert." : start
+    }
+
+    private var remindersSection: some View {
+        CDFormSection(title: "Reminders", footer: remindersFooter) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(CDReminder.presets.reversed(), id: \.self) { minutes in
+                        let on = reminderOffsets.contains(minutes)
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                if on { reminderOffsets.remove(minutes) } else { reminderOffsets.insert(minutes) }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)) }
+                                Text("\(CDReminder.label(minutes)) before")
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(on ? .black : CDStyle.textPrimary)
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .background(Capsule().fill(on ? Color.white : CDStyle.surfaceRaised))
+                            .overlay(Capsule().strokeBorder(on ? .clear : CDStyle.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(CDPressStyle(scale: 0.94))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+
+            CDFormDivider()
+
+            Toggle(isOn: $milestoneAlerts) {
+                HStack(spacing: 10) {
+                    Image(systemName: "flag.checkered")
+                        .font(.system(size: 14))
+                        .foregroundColor(CDStyle.textTertiary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Milestone alerts")
+                            .font(.system(size: 15))
+                            .foregroundColor(CDStyle.textPrimary)
+                        Text("Halfway, 100 days to go, final week")
+                            .font(.system(size: 12))
+                            .foregroundColor(CDStyle.textTertiary)
+                    }
+                }
+            }
+            .tint(accent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+        }
     }
 
     // MARK: Category

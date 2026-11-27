@@ -37,6 +37,7 @@ struct UserScriptEditorPage: View {
             content: {
                 nameSection
                 timingSection
+                headerSection
                 codeSection
                 if scriptID != nil { deleteSection }
             }
@@ -74,6 +75,28 @@ struct UserScriptEditorPage: View {
         }
     }
 
+    /// What the `==UserScript==` header says, with one tap to take its name and run-at.
+    @ViewBuilder private var headerSection: some View {
+        if GreasyForkDetector.looksLikeUserScript(code) {
+            let meta = GreasyForkScriptMetadata.parse(from: code, fallbackName: trimmedName)
+            let headerStart = meta.runAt?.lowercased() == "document-start"
+            let differs = (meta.name != trimmedName && !meta.name.isEmpty) || (meta.runAt != nil && headerStart != runAtStart)
+            BSSection(title: "Header",
+                      footer: UserScriptGM.needsSandbox(meta, code: code)
+                        ? "Uses the GM API: runs in its own sandbox with storage, menu commands and cross-site requests."
+                        : "@grant none: runs in the page itself.") {
+                UserScriptPreviewCard(metadata: meta)
+                if differs {
+                    BSDivider()
+                    BSActionRow(title: "Use Header Name & Run At") {
+                        if !meta.name.isEmpty { name = meta.name }
+                        if meta.runAt != nil { runAtStart = headerStart }
+                    }
+                }
+            }
+        }
+    }
+
     private var codeSection: some View {
         BSSection(
             title: "Code",
@@ -104,6 +127,11 @@ struct UserScriptEditorPage: View {
     }
 
     private func save() {
+        // No name typed: take @name from the header.
+        if trimmedName.isEmpty, GreasyForkDetector.looksLikeUserScript(code) {
+            let headerName = GreasyForkScriptMetadata.parse(from: code, fallbackName: "").name
+            if !headerName.isEmpty { name = headerName }
+        }
         guard !trimmedName.isEmpty, !code.isEmpty else {
             attempted = true
             UINotificationFeedbackGenerator().notificationOccurred(.error)

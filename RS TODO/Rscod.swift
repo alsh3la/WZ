@@ -146,112 +146,228 @@ class RSCodViewController: UIViewController,
     private var settingsCancellables = Set<AnyCancellable>()
     
     // MARK: Profile header UI
+    //
+    //  ┌──────────────────────────────────────────────┐
+    //  │ (avatar)  Name                     [☁︎ cloud] │
+    //  │           3 lists · 18/40 checked             │
+    //  │ ┌──────────────────────────────────────────┐ │
+    //  │ │ (ring 67%)  My Setup ⌃⌄                  │ │  ← tap = list switcher
+    //  │ │             8 of 12 checked · 3 cat.      │ │
+    //  │ └──────────────────────────────────────────┘ │
+    //  │ [◔ My Setup 8/12] [◑ Ranked 2/4] [＋]         │  ← one tiny ring per list
+    //  └──────────────────────────────────────────────┘
+
     private let profileHeaderView: UIView = {
         let v = UIView(); v.backgroundColor = .clear; return v
     }()
-    
+
     private let profileCard: UIView = {
         let v = UIView()
         v.translatesAutoresizingMaskIntoConstraints = false
-        v.layer.cornerRadius = CODDS.radiusGroup
+        v.layer.cornerRadius = 20
+        v.layer.cornerCurve  = .continuous
         v.backgroundColor = CODDS.groupFill
         v.layer.borderWidth = 1
         v.layer.borderColor = CODDS.border.cgColor
         v.clipsToBounds = true
         return v
     }()
-    
+
     private let profileGlow: UIView = {
         let v = UIView()
         v.translatesAutoresizingMaskIntoConstraints = false
         v.backgroundColor = CODDS.accent.withAlphaComponent(0.10)
-        v.layer.cornerRadius = 70
+        v.layer.cornerRadius = 80
+        v.isUserInteractionEnabled = false
         return v
     }()
-    
+
     private let avatarContainer: UIView = {
         let v = UIView()
         v.translatesAutoresizingMaskIntoConstraints = false
-        v.layer.cornerRadius = 32
+        v.layer.cornerRadius = 26
         v.layer.borderWidth = 2
         v.layer.borderColor = CODDS.accent.withAlphaComponent(0.45).cgColor
         v.clipsToBounds = true
         v.backgroundColor = CODDS.bgInput
         return v
     }()
-    
+
     private let avatarImageView: UIImageView = {
         let iv = UIImageView()
         iv.translatesAutoresizingMaskIntoConstraints = false
         iv.contentMode = .scaleAspectFill
         iv.clipsToBounds = true
-        let cfg = UIImage.SymbolConfiguration(pointSize: 28, weight: .light)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .light)
         iv.image = UIImage(systemName: "person.crop.circle.fill", withConfiguration: cfg)
         iv.tintColor = CODDS.accent.withAlphaComponent(0.7)
         return iv
     }()
-    
+
     private let cameraBadge: UIView = {
         let v = UIView()
         v.translatesAutoresizingMaskIntoConstraints = false
         v.backgroundColor = CODDS.accent
-        v.layer.cornerRadius = 11
+        v.layer.cornerRadius = 10
         v.layer.borderWidth = 2
         v.layer.borderColor = CODDS.bgCard.cgColor
         v.isUserInteractionEnabled = false
         return v
     }()
-    
+
     private let cameraIcon: UIImageView = {
         let iv = UIImageView()
         iv.translatesAutoresizingMaskIntoConstraints = false
         iv.contentMode = .scaleAspectFit
         iv.tintColor = .white
         iv.image = UIImage(systemName: "camera.fill",
-                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .medium))
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .medium))
         return iv
     }()
-    
+
     private let usernameLabel: UILabel = {
         let l = UILabel()
-        l.font = .systemFont(ofSize: 17, weight: .semibold)
+        l.font = CODDS.rounded(18, .bold)
         l.textColor = CODDS.textPrimary
         l.translatesAutoresizingMaskIntoConstraints = false
+        l.lineBreakMode = .byTruncatingTail
         return l
     }()
-    
-    // List switcher pill
-    private let listPill: UIButton = {
-        let b = UIButton(type: .system)
-        b.translatesAutoresizingMaskIntoConstraints = false
-        b.backgroundColor = CODDS.accent.withAlphaComponent(0.12)
-        b.layer.cornerRadius = 10
-        b.layer.borderWidth  = 1
-        b.layer.borderColor  = CODDS.accent.withAlphaComponent(0.25).cgColor
-        b.contentEdgeInsets  = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 8)
-        b.titleLabel?.font   = .systemFont(ofSize: 12, weight: .medium)
-        b.setTitleColor(CODDS.accent, for: .normal)
-        b.setImage(UIImage(systemName: "chevron.up.chevron.down",
-                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)), for: .normal)
-        b.tintColor = CODDS.accent
-        b.semanticContentAttribute = .forceRightToLeft
-        b.imageEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
-        return b
+
+    /// "3 lists · 18/40 checked"
+    private let headerStatsLabel: UILabel = {
+        let l = UILabel()
+        l.font = .systemFont(ofSize: 12, weight: .medium)
+        l.textColor = CODDS.textMuted
+        l.translatesAutoresizingMaskIntoConstraints = false
+        l.lineBreakMode = .byTruncatingTail
+        return l
     }()
-    
-    // Push-to-Drive icon, sits right of the list pill (uploads RS COD lists to Drive "Other").
-    private let listPushButton: UIButton = {
-        let b = UIButton(type: .system)
+
+    /// Upload-to-cloud button (menu: Drive upload + WiFi push to Mac).
+    private let cloudButton: RSCodPressButton = {
+        let b = RSCodPressButton(type: .system)
         b.translatesAutoresizingMaskIntoConstraints = false
         b.setImage(UIImage(systemName: "icloud.and.arrow.up",
-                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)), for: .normal)
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
         b.tintColor = CODDS.accent
         b.backgroundColor = CODDS.accent.withAlphaComponent(0.12)
-        b.layer.cornerRadius = 10
+        b.layer.cornerRadius = 12
+        b.layer.cornerCurve  = .continuous
         b.layer.borderWidth  = 1
         b.layer.borderColor  = CODDS.accent.withAlphaComponent(0.25).cgColor
+        b.accessibilityLabel = "Upload"
         return b
     }()
+
+    /// Little green dot on the cloud button while the Mac (WiFi sync) is connected.
+    private let cloudStatusDot: UIView = {
+        let v = UIView()
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.backgroundColor = CODDS.success
+        v.layer.cornerRadius = 4
+        v.layer.borderWidth = 1.5
+        v.layer.borderColor = CODDS.bgCard.cgColor
+        v.isUserInteractionEnabled = false
+        v.alpha = 0
+        return v
+    }()
+
+    /// Active list panel (tap → list switcher sheet).
+    private let listPanel: RSCodPressControl = {
+        let c = RSCodPressControl()
+        c.translatesAutoresizingMaskIntoConstraints = false
+        c.backgroundColor = UIColor(white: 1, alpha: 0.04)
+        c.layer.cornerRadius = 14
+        c.layer.cornerCurve  = .continuous
+        c.layer.borderWidth  = 1
+        c.layer.borderColor  = CODDS.border.cgColor
+        c.accessibilityTraits = .button
+        c.isAccessibilityElement = true
+        return c
+    }()
+
+    private let listRing = RSCodProgressRing(lineWidth: 5, showsCenter: true, centerFontSize: 12)
+
+    private let listTitleLabel: UILabel = {
+        let l = UILabel()
+        l.font = CODDS.rounded(16, .bold)
+        l.textColor = CODDS.textPrimary
+        l.translatesAutoresizingMaskIntoConstraints = false
+        l.lineBreakMode = .byTruncatingTail
+        l.isUserInteractionEnabled = false
+        return l
+    }()
+
+    private let listSwitchIcon: UIImageView = {
+        let iv = UIImageView(image: UIImage(systemName: "chevron.up.chevron.down",
+                                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.tintColor = CODDS.accent
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = false
+        iv.setContentHuggingPriority(.required, for: .horizontal)
+        iv.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return iv
+    }()
+
+    private let listMetaLabel: UILabel = {
+        let l = UILabel()
+        l.font = .systemFont(ofSize: 12, weight: .medium)
+        l.textColor = CODDS.textSecond
+        l.translatesAutoresizingMaskIntoConstraints = false
+        l.lineBreakMode = .byTruncatingTail
+        l.isUserInteractionEnabled = false
+        return l
+    }()
+
+    /// Horizontal row of chips, one per list, each with a tiny progress ring.
+    private let listChipsScroll: UIScrollView = {
+        let s = UIScrollView()
+        s.translatesAutoresizingMaskIntoConstraints = false
+        s.showsHorizontalScrollIndicator = false
+        s.showsVerticalScrollIndicator = false
+        s.alwaysBounceHorizontal = true
+        s.clipsToBounds = false
+        return s
+    }()
+
+    private let listChipsStack: UIStackView = {
+        let st = UIStackView()
+        st.translatesAutoresizingMaskIntoConstraints = false
+        st.axis = .horizontal
+        st.spacing = 8
+        st.alignment = .center
+        return st
+    }()
+
+    private let newListChip: RSCodPressButton = {
+        let b = RSCodPressButton(type: .system)
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.setImage(UIImage(systemName: "plus",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)), for: .normal)
+        b.tintColor = CODDS.textSecond
+        b.backgroundColor = UIColor(white: 1, alpha: 0.04)
+        b.layer.cornerRadius = 15
+        b.layer.borderWidth  = 1
+        b.layer.borderColor  = CODDS.border.cgColor
+        b.accessibilityLabel = "New List"
+        return b
+    }()
+
+    private var listChips: [RSCodListChip] = []
+
+    // Header animation state
+    private var didAnimateCardIn = false
+    private var headerLastListID: UUID?
+    private var headerWasComplete = false
+    private enum CloudState { case idle, uploading, success, failed }
+    private var cloudStateGeneration = 0
+
+    // Collapsible categories: drag-hover auto-expand state
+    private var hoverExpandSection: Int?
+    private var hoverExpandWork: DispatchWorkItem?
+
 
     // MARK: UI
      let tableView: UITableView = {
@@ -265,6 +381,20 @@ class RSCodViewController: UIViewController,
     }()
     
     private lazy var emptyView: UIView = makeEmptyView()
+
+    /// Holds the empty-state message below the header card (so the card, its
+    /// list chips and the switcher stay usable on an empty list).
+    private lazy var emptyFooter: UIView = {
+        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        wrap.backgroundColor = .clear
+        let empty = self.emptyView
+        wrap.addSubview(empty)
+        NSLayoutConstraint.activate([
+            empty.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
+            empty.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 36),
+        ])
+        return wrap
+    }()
     
     // MARK: - Lifecycle
     
@@ -283,8 +413,30 @@ class RSCodViewController: UIViewController,
         refreshEmpty()
         setupSync()
         installSmartImportButton()
+        hookCloudStatusDot()
+        refreshHeaderCard(animated: false)
                 NotificationCenter.default.addObserver(self, selector: #selector(rscodListsDidChangeExternally),
                                                name: .rscodListsChanged, object: nil)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        startGlowBreathing()
+        updateCloudStatusDot(connected: syncClient.isConnected)
+        if !didAnimateCardIn {
+            didAnimateCardIn = true
+            animateCardIn()
+        }
+    }
+
+    /// Chains onto the WiFi sync connection callback (set in setupSync) so the
+    /// cloud button's green dot follows the Mac connection.
+    private func hookCloudStatusDot() {
+        let previous = syncClient.onConnectionChange
+        syncClient.onConnectionChange = { [weak self] connected in
+            previous?(connected)
+            DispatchQueue.main.async { self?.updateCloudStatusDot(connected: connected) }
+        }
     }
     
     // MARK: - Navigation Bar
@@ -317,6 +469,14 @@ class RSCodViewController: UIViewController,
             style: .plain, target: self, action: #selector(showOptionsMenu)
         )
         navigationItem.rightBarButtonItems = [addBtn, optionsBtn]
+
+        // Left: category layout menu (Expand All / Collapse All)
+        let layoutBtn = UIBarButtonItem(title: nil,
+                                        image: UIImage(systemName: "rectangle.expand.vertical"),
+                                        primaryAction: nil,
+                                        menu: makeCategoryLayoutMenu())
+        layoutBtn.accessibilityLabel = "Categories"
+        navigationItem.leftBarButtonItem = layoutBtn
         // NOTE: syncBarButton is appended to rightBarButtonItems inside setupSync()
         //       (defined in RScodviewcontroller+sync.swift).
     }
@@ -342,90 +502,148 @@ class RSCodViewController: UIViewController,
     }
     
     // MARK: - Profile Header
-    
+
     private func setupProfileHeader() {
-        cameraIcon.translatesAutoresizingMaskIntoConstraints = false
         cameraBadge.addSubview(cameraIcon)
-        
-        avatarImageView.translatesAutoresizingMaskIntoConstraints = false
         avatarContainer.addSubview(avatarImageView)
-        
-        [profileGlow, avatarContainer, cameraBadge, usernameLabel, listPill, listPushButton].forEach {
+
+        [profileGlow, avatarContainer, cameraBadge, usernameLabel, headerStatsLabel,
+         cloudButton, cloudStatusDot, listPanel, listChipsScroll].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             profileCard.addSubview($0)
         }
-        
+        [listRing, listTitleLabel, listSwitchIcon, listMetaLabel].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            listPanel.addSubview($0)
+        }
+        listChipsScroll.addSubview(listChipsStack)
+        listChipsStack.addArrangedSubview(newListChip)
+
         profileCard.translatesAutoresizingMaskIntoConstraints = false
         profileHeaderView.addSubview(profileCard)
-        
+
+        let pad: CGFloat = 14
+
         NSLayoutConstraint.activate([
-            // Glow blob
-            profileGlow.widthAnchor.constraint(equalToConstant: 120),
-            profileGlow.heightAnchor.constraint(equalToConstant: 120),
-            profileGlow.trailingAnchor.constraint(equalTo: profileCard.trailingAnchor, constant: 30),
-            profileGlow.topAnchor.constraint(equalTo: profileCard.topAnchor, constant: -30),
-            
+            // Glow blob (top-right, breathes slowly)
+            profileGlow.widthAnchor.constraint(equalToConstant: 160),
+            profileGlow.heightAnchor.constraint(equalToConstant: 160),
+            profileGlow.trailingAnchor.constraint(equalTo: profileCard.trailingAnchor, constant: 50),
+            profileGlow.topAnchor.constraint(equalTo: profileCard.topAnchor, constant: -60),
+
             // Avatar
-            avatarContainer.leadingAnchor.constraint(equalTo: profileCard.leadingAnchor, constant: 16),
-            avatarContainer.centerYAnchor.constraint(equalTo: profileCard.centerYAnchor),
-            avatarContainer.widthAnchor.constraint(equalToConstant: 64),
-            avatarContainer.heightAnchor.constraint(equalToConstant: 64),
-            
+            avatarContainer.topAnchor.constraint(equalTo: profileCard.topAnchor, constant: pad),
+            avatarContainer.leadingAnchor.constraint(equalTo: profileCard.leadingAnchor, constant: pad),
+            avatarContainer.widthAnchor.constraint(equalToConstant: 52),
+            avatarContainer.heightAnchor.constraint(equalToConstant: 52),
+
             avatarImageView.topAnchor.constraint(equalTo: avatarContainer.topAnchor),
             avatarImageView.bottomAnchor.constraint(equalTo: avatarContainer.bottomAnchor),
             avatarImageView.leadingAnchor.constraint(equalTo: avatarContainer.leadingAnchor),
             avatarImageView.trailingAnchor.constraint(equalTo: avatarContainer.trailingAnchor),
-            
+
             // Camera badge
-            cameraBadge.widthAnchor.constraint(equalToConstant: 22),
-            cameraBadge.heightAnchor.constraint(equalToConstant: 22),
-            cameraBadge.trailingAnchor.constraint(equalTo: avatarContainer.trailingAnchor, constant: 4),
-            cameraBadge.bottomAnchor.constraint(equalTo: avatarContainer.bottomAnchor, constant: 4),
-            
+            cameraBadge.widthAnchor.constraint(equalToConstant: 20),
+            cameraBadge.heightAnchor.constraint(equalToConstant: 20),
+            cameraBadge.trailingAnchor.constraint(equalTo: avatarContainer.trailingAnchor, constant: 3),
+            cameraBadge.bottomAnchor.constraint(equalTo: avatarContainer.bottomAnchor, constant: 3),
+
             cameraIcon.centerXAnchor.constraint(equalTo: cameraBadge.centerXAnchor),
             cameraIcon.centerYAnchor.constraint(equalTo: cameraBadge.centerYAnchor),
-            cameraIcon.widthAnchor.constraint(equalToConstant: 11),
-            cameraIcon.heightAnchor.constraint(equalToConstant: 11),
-            
-            // Username — upper half of text area
-            usernameLabel.leadingAnchor.constraint(equalTo: avatarContainer.trailingAnchor, constant: 14),
-            usernameLabel.trailingAnchor.constraint(equalTo: profileCard.trailingAnchor, constant: -16),
-            usernameLabel.bottomAnchor.constraint(equalTo: profileCard.centerYAnchor, constant: -3),
-            
-            // List pill — lower half
-            listPill.leadingAnchor.constraint(equalTo: usernameLabel.leadingAnchor),
-            listPill.topAnchor.constraint(equalTo: profileCard.centerYAnchor, constant: 5),
+            cameraIcon.widthAnchor.constraint(equalToConstant: 10),
+            cameraIcon.heightAnchor.constraint(equalToConstant: 10),
 
-            // Push icon — right of the list pill
-            listPushButton.leadingAnchor.constraint(equalTo: listPill.trailingAnchor, constant: 8),
-            listPushButton.centerYAnchor.constraint(equalTo: listPill.centerYAnchor),
-            listPushButton.widthAnchor.constraint(equalToConstant: 30),
-            listPushButton.heightAnchor.constraint(equalToConstant: 30),
-            listPushButton.trailingAnchor.constraint(lessThanOrEqualTo: profileCard.trailingAnchor, constant: -12),
-            
+            // Cloud button (right, aligned with avatar)
+            cloudButton.trailingAnchor.constraint(equalTo: profileCard.trailingAnchor, constant: -12),
+            cloudButton.centerYAnchor.constraint(equalTo: avatarContainer.centerYAnchor),
+            cloudButton.widthAnchor.constraint(equalToConstant: 38),
+            cloudButton.heightAnchor.constraint(equalToConstant: 38),
+
+            cloudStatusDot.widthAnchor.constraint(equalToConstant: 8),
+            cloudStatusDot.heightAnchor.constraint(equalToConstant: 8),
+            cloudStatusDot.topAnchor.constraint(equalTo: cloudButton.topAnchor, constant: 5),
+            cloudStatusDot.trailingAnchor.constraint(equalTo: cloudButton.trailingAnchor, constant: -5),
+
+            // Name + stats
+            usernameLabel.leadingAnchor.constraint(equalTo: avatarContainer.trailingAnchor, constant: 12),
+            usernameLabel.trailingAnchor.constraint(lessThanOrEqualTo: cloudButton.leadingAnchor, constant: -10),
+            usernameLabel.bottomAnchor.constraint(equalTo: avatarContainer.centerYAnchor, constant: 1),
+
+            headerStatsLabel.leadingAnchor.constraint(equalTo: usernameLabel.leadingAnchor),
+            headerStatsLabel.trailingAnchor.constraint(lessThanOrEqualTo: cloudButton.leadingAnchor, constant: -10),
+            headerStatsLabel.topAnchor.constraint(equalTo: avatarContainer.centerYAnchor, constant: 3),
+
+            // Active list panel
+            listPanel.topAnchor.constraint(equalTo: avatarContainer.bottomAnchor, constant: 12),
+            listPanel.leadingAnchor.constraint(equalTo: profileCard.leadingAnchor, constant: 12),
+            listPanel.trailingAnchor.constraint(equalTo: profileCard.trailingAnchor, constant: -12),
+            listPanel.heightAnchor.constraint(equalToConstant: 66),
+
+            listRing.leadingAnchor.constraint(equalTo: listPanel.leadingAnchor, constant: 10),
+            listRing.centerYAnchor.constraint(equalTo: listPanel.centerYAnchor),
+            listRing.widthAnchor.constraint(equalToConstant: 46),
+            listRing.heightAnchor.constraint(equalToConstant: 46),
+
+            listTitleLabel.leadingAnchor.constraint(equalTo: listRing.trailingAnchor, constant: 12),
+            listTitleLabel.bottomAnchor.constraint(equalTo: listPanel.centerYAnchor, constant: 1),
+
+            listSwitchIcon.leadingAnchor.constraint(equalTo: listTitleLabel.trailingAnchor, constant: 6),
+            listSwitchIcon.centerYAnchor.constraint(equalTo: listTitleLabel.centerYAnchor),
+            listSwitchIcon.trailingAnchor.constraint(lessThanOrEqualTo: listPanel.trailingAnchor, constant: -12),
+
+            listMetaLabel.leadingAnchor.constraint(equalTo: listTitleLabel.leadingAnchor),
+            listMetaLabel.topAnchor.constraint(equalTo: listPanel.centerYAnchor, constant: 4),
+            listMetaLabel.trailingAnchor.constraint(lessThanOrEqualTo: listPanel.trailingAnchor, constant: -12),
+
+            // Chips row (one tiny ring per list)
+            listChipsScroll.topAnchor.constraint(equalTo: listPanel.bottomAnchor, constant: 10),
+            listChipsScroll.leadingAnchor.constraint(equalTo: profileCard.leadingAnchor),
+            listChipsScroll.trailingAnchor.constraint(equalTo: profileCard.trailingAnchor),
+            listChipsScroll.heightAnchor.constraint(equalToConstant: 32),
+            listChipsScroll.bottomAnchor.constraint(equalTo: profileCard.bottomAnchor, constant: -12),
+
+            listChipsStack.topAnchor.constraint(equalTo: listChipsScroll.contentLayoutGuide.topAnchor),
+            listChipsStack.bottomAnchor.constraint(equalTo: listChipsScroll.contentLayoutGuide.bottomAnchor),
+            listChipsStack.leadingAnchor.constraint(equalTo: listChipsScroll.contentLayoutGuide.leadingAnchor, constant: 12),
+            listChipsStack.trailingAnchor.constraint(equalTo: listChipsScroll.contentLayoutGuide.trailingAnchor, constant: -12),
+            listChipsStack.heightAnchor.constraint(equalTo: listChipsScroll.frameLayoutGuide.heightAnchor),
+
+            newListChip.widthAnchor.constraint(equalToConstant: 30),
+            newListChip.heightAnchor.constraint(equalToConstant: 30),
+
             // Card
-            profileCard.heightAnchor.constraint(equalToConstant: 90),
-            profileCard.topAnchor.constraint(equalTo: profileHeaderView.topAnchor, constant: 12),
+            profileCard.topAnchor.constraint(equalTo: profileHeaderView.topAnchor, constant: 10),
             profileCard.leadingAnchor.constraint(equalTo: profileHeaderView.leadingAnchor, constant: 16),
             profileCard.trailingAnchor.constraint(equalTo: profileHeaderView.trailingAnchor, constant: -16),
-            profileCard.bottomAnchor.constraint(equalTo: profileHeaderView.bottomAnchor, constant: -12),
+            profileCard.bottomAnchor.constraint(equalTo: profileHeaderView.bottomAnchor, constant: -10),
         ])
-        
+
+        // Long names give way before the switch chevron / count labels.
+        listTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        usernameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         // Avatar tap → photo picker
         let avatarTap = UITapGestureRecognizer(target: self, action: #selector(avatarTapped))
         avatarContainer.isUserInteractionEnabled = true
         avatarContainer.addGestureRecognizer(avatarTap)
-        
+
         // Username tap → edit name
         let nameTap = UITapGestureRecognizer(target: self, action: #selector(editUsernameTapped))
         usernameLabel.isUserInteractionEnabled = true
         usernameLabel.addGestureRecognizer(nameTap)
-        
-        // List pill tap → switcher
-        listPill.addTarget(self, action: #selector(listPillTapped), for: .touchUpInside)
-        listPushButton.addTarget(self, action: #selector(pushToDriveTapped), for: .touchUpInside)
+
+        // Active list panel → switcher sheet
+        listPanel.addTarget(self, action: #selector(listPillTapped), for: .touchUpInside)
+
+        // "+" chip → new list
+        newListChip.addTarget(self, action: #selector(newListChipTapped), for: .touchUpInside)
+
+        // Cloud button → menu (Drive + Mac). Menu is rebuilt every time it opens,
+        // so the Mac connection state is always current.
+        cloudButton.menu = makeCloudMenu()
+        cloudButton.showsMenuAsPrimaryAction = true
     }
-    
+
     private func installProfileHeader() {
         let targetWidth = tableView.bounds.width > 0 ? tableView.bounds.width : view.bounds.width
         profileHeaderView.frame.size.width = targetWidth
@@ -436,10 +654,272 @@ class RSCodViewController: UIViewController,
         profileHeaderView.frame.size.height = size.height
         tableView.tableHeaderView = profileHeaderView
     }
-    
-     func updateListPill() {
-        let name = lists.isEmpty ? "No List" : lists[activeIndex].name
-        listPill.setTitle(name, for: .normal)
+
+    /// Kept for older call sites (Smart Import, sync): now refreshes the whole card.
+    func updateListPill() {
+        refreshHeaderCard(animated: view.window != nil)
+    }
+
+    // MARK: - Header card refresh + animations
+
+    /// Recomputes progress for every list and updates the card (rings, labels, chips).
+    func refreshHeaderCard(animated: Bool) {
+        let list: CODList? = lists.indices.contains(activeIndex) ? lists[activeIndex] : nil
+        let counts = list?.progressCounts ?? (done: 0, total: 0)
+        let done = counts.done
+        let total = counts.total
+        let fraction: CGFloat = total == 0 ? 0 : CGFloat(done) / CGFloat(total)
+        let complete = total > 0 && done == total
+        let tint = complete ? CODDS.success : CODDS.accent
+
+        // Title
+        let title = list?.name ?? "No List"
+        if animated && listTitleLabel.text != title {
+            let t = CATransition()
+            t.type = .push
+            t.subtype = .fromTop
+            t.duration = 0.25
+            t.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            listTitleLabel.layer.add(t, forKey: "rs.title")
+        }
+        listTitleLabel.text = title
+
+        // Meta line
+        let catCount = list?.categories.count ?? 0
+        let catText = "\(catCount) categor\(catCount == 1 ? "y" : "ies")"
+        let progressText: String
+        if total == 0 {
+            progressText = "No items yet"
+        } else if complete {
+            progressText = "All \(total) checked"
+        } else {
+            progressText = "\(done) of \(total) checked"
+        }
+        listMetaLabel.text = "\(progressText) · \(catText)"
+        listMetaLabel.textColor = complete ? CODDS.success : CODDS.textSecond
+        listPanel.accessibilityLabel = "\(title), \(progressText). Double-tap to switch list."
+
+        // Big ring
+        listRing.ringColor = tint
+        listRing.setProgress(fraction, animated: animated)
+        listRing.setCenter(text: total == 0 ? "–" : "\(Int((fraction * 100).rounded()))%",
+                           complete: complete, animated: animated)
+        listSwitchIcon.tintColor = CODDS.accent
+
+        // Celebrate when the SAME list just reached 100 %.
+        if animated, complete, !headerWasComplete, list?.id == headerLastListID {
+            listRing.pulse()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        headerLastListID  = list?.id
+        headerWasComplete = complete
+
+        // Glow follows the state (accent → green when complete)
+        UIView.animate(withDuration: animated ? 0.4 : 0) {
+            self.profileGlow.backgroundColor = tint.withAlphaComponent(complete ? 0.16 : 0.10)
+        }
+
+        // Stats line under the name
+        var allDone = 0, allTotal = 0
+        for l in lists {
+            let c = l.progressCounts
+            allDone += c.done
+            allTotal += c.total
+        }
+        headerStatsLabel.text = "\(lists.count) list\(lists.count == 1 ? "" : "s") · \(allDone)/\(allTotal) checked"
+
+        refreshListChips(animated: animated)
+    }
+
+    private func refreshListChips(animated: Bool) {
+        if listChips.count != lists.count {
+            listChips.forEach { $0.removeFromSuperview() }
+            listChips = lists.indices.map { _ -> RSCodListChip in
+                let chip = RSCodListChip()
+                chip.addTarget(self, action: #selector(listChipTapped(_:)), for: .touchUpInside)
+                return chip
+            }
+            for (i, chip) in listChips.enumerated() {
+                listChipsStack.insertArrangedSubview(chip, at: i)   // "+" chip stays last
+            }
+        }
+        for (i, chip) in listChips.enumerated() {
+            let c = lists[i].progressCounts
+            chip.tag = i
+            chip.configure(name: lists[i].name, done: c.done, total: c.total,
+                           active: i == activeIndex, animated: animated)
+        }
+        scrollActiveChipIntoView(animated: animated)
+    }
+
+    private func scrollActiveChipIntoView(animated: Bool) {
+        guard listChips.indices.contains(activeIndex) else { return }
+        listChipsScroll.layoutIfNeeded()
+        let chip = listChips[activeIndex]
+        let rect = listChipsStack.convert(chip.frame, to: listChipsScroll).insetBy(dx: -12, dy: 0)
+        listChipsScroll.scrollRectToVisible(rect, animated: animated)
+    }
+
+    @objc private func listChipTapped(_ sender: UIControl) {
+        let i = sender.tag
+        guard lists.indices.contains(i) else { return }
+        guard i != activeIndex else { showListSwitcher(); return }   // tap the active chip = open switcher
+        UISelectionFeedbackGenerator().selectionChanged()
+        switchToList(i)
+    }
+
+    @objc private func newListChipTapped() {
+        promptNewList()
+    }
+
+    /// First appearance: card springs in, rings sweep from 0, chips stagger in.
+    private func animateCardIn() {
+        profileCard.alpha = 0
+        profileCard.transform = CGAffineTransform(translationX: 0, y: 16).scaledBy(x: 0.97, y: 0.97)
+        UIView.animate(withDuration: 0.75, delay: 0.05,
+                       usingSpringWithDamping: 0.8, initialSpringVelocity: 0.3,
+                       options: [.allowUserInteraction],
+                       animations: {
+            self.profileCard.alpha = 1
+            self.profileCard.transform = .identity
+        })
+
+        listRing.setProgress(0, animated: false)
+        listChips.forEach { $0.ring.setProgress(0, animated: false) }
+
+        var staggered: [UIView] = listChips
+        staggered.append(newListChip)
+        for (i, v) in staggered.enumerated() {
+            v.alpha = 0
+            v.transform = CGAffineTransform(translationX: 14, y: 0)
+            UIView.animate(withDuration: 0.5, delay: 0.15 + 0.05 * Double(i),
+                           usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4,
+                           options: [.allowUserInteraction],
+                           animations: {
+                v.alpha = 1
+                v.transform = .identity
+            })
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.refreshHeaderCard(animated: true)
+        }
+    }
+
+    /// Slow "breathing" of the glow blob behind the card.
+    private func startGlowBreathing() {
+        let a = CABasicAnimation(keyPath: "transform.scale")
+        a.fromValue = 0.9
+        a.toValue   = 1.15
+        a.duration  = 3.2
+        a.autoreverses = true
+        a.repeatCount  = .infinity
+        a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        profileGlow.layer.add(a, forKey: "rs.breathe")
+    }
+
+    // MARK: - Cloud button (Drive upload + WiFi push to Mac)
+
+    private func makeCloudMenu() -> UIMenu {
+        let deferred = UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { completion([]); return }
+            let macOn = self.syncClient.isConnected
+
+            let drive = UIAction(title: "Upload to Drive",
+                                 image: UIImage(systemName: "icloud.and.arrow.up")) { [weak self] _ in
+                self?.pushToDriveTapped()
+            }
+            drive.subtitle = GoogleAuth.shared.isSignedIn ? "All lists → Sync / Other"
+                                                          : "Sign in under Drive Sync first"
+
+            let pushAll = UIAction(title: "Push All Lists to Mac",
+                                   image: UIImage(systemName: "desktopcomputer"),
+                                   attributes: macOn ? [] : [.disabled]) { [weak self] _ in
+                guard let self else { return }
+                self.pushLocalTasks()
+                self.showToast("Pushed to Mac ✓")
+                self.setCloudState(.success)
+            }
+            let pick = UIAction(title: "Select Lists to Push…",
+                                image: UIImage(systemName: "checklist"),
+                                attributes: macOn ? [] : [.disabled]) { [weak self] _ in
+                self?.showSyncListSelector()
+            }
+            let wifi = UIAction(title: macOn ? "WiFi Sync · Connected" : "WiFi Sync…",
+                                image: UIImage(systemName: macOn ? "wifi" : "wifi.slash")) { [weak self] _ in
+                self?.syncButtonTapped()
+            }
+
+            completion([
+                UIMenu(title: "Google Drive", options: .displayInline, children: [drive]),
+                UIMenu(title: "Mac (WiFi)", options: .displayInline, children: [pushAll, pick, wifi]),
+            ])
+        }
+        return UIMenu(title: "", children: [deferred])
+    }
+
+    private func setCloudState(_ state: CloudState) {
+        cloudStateGeneration += 1
+        let generation = cloudStateGeneration
+        let cfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        let imageName: String
+        let tint: UIColor
+        switch state {
+        case .idle:      imageName = "icloud.and.arrow.up";          tint = CODDS.accent
+        case .uploading: imageName = "arrow.triangle.2.circlepath";  tint = CODDS.accent
+        case .success:   imageName = "checkmark";                    tint = CODDS.success
+        case .failed:    imageName = "exclamationmark.icloud";       tint = CODDS.danger
+        }
+
+        cloudButton.imageView?.layer.removeAnimation(forKey: "rs.spin")
+        UIView.transition(with: cloudButton, duration: 0.2,
+                          options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: {
+            self.cloudButton.setImage(UIImage(systemName: imageName, withConfiguration: cfg), for: .normal)
+            self.cloudButton.tintColor = tint
+            self.cloudButton.backgroundColor = tint.withAlphaComponent(0.12)
+        })
+        cloudButton.layer.borderColor = tint.withAlphaComponent(0.25).cgColor
+
+        switch state {
+        case .uploading:
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = CGFloat.pi * 2
+            spin.duration = 0.9
+            spin.repeatCount = .infinity
+            cloudButton.imageView?.layer.add(spin, forKey: "rs.spin")
+        case .success:
+            cloudButton.rsPressAnimate(true, scale: 1.15)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.cloudButton.rsPressAnimate(false)
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                guard let self, self.cloudStateGeneration == generation else { return }
+                self.setCloudState(.idle)
+            }
+        case .failed:
+            cloudButton.rsShake()
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self, self.cloudStateGeneration == generation else { return }
+                self.setCloudState(.idle)
+            }
+        case .idle:
+            break
+        }
+    }
+
+    /// Green dot on the cloud button while the Mac is connected over WiFi.
+    private func updateCloudStatusDot(connected: Bool) {
+        UIView.animate(withDuration: 0.35, delay: 0,
+                       usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5,
+                       options: [.allowUserInteraction, .beginFromCurrentState],
+                       animations: {
+            self.cloudStatusDot.alpha = connected ? 1 : 0
+            self.cloudStatusDot.transform = connected ? .identity : CGAffineTransform(scaleX: 0.2, y: 0.2)
+        })
     }
     
     // Profile name + photo live in AppSettingsStore (Settings → Profile), so RScod,
@@ -465,7 +945,7 @@ class RSCodViewController: UIViewController,
             avatarImageView.image     = image
             avatarImageView.tintColor = .clear
         } else {
-            let cfg = UIImage.SymbolConfiguration(pointSize: 28, weight: .light)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .light)
             avatarImageView.image     = UIImage(systemName: "person.crop.circle.fill", withConfiguration: cfg)
             avatarImageView.tintColor = CODDS.accent.withAlphaComponent(0.7)
         }
@@ -556,21 +1036,23 @@ class RSCodViewController: UIViewController,
     
     private func setupLayout() {
         view.addSubview(tableView)
-        view.addSubview(emptyView)
         tableView.showsVerticalScrollIndicator = false
         tableView.showsHorizontalScrollIndicator = false
         tableView.delegate   = self
         tableView.dataSource = self
         tableView.register(CODItemCell.self, forCellReuseIdentifier: CODItemCell.reuseID)
+        tableView.register(CODCategoryHeaderView.self,
+                           forHeaderFooterViewReuseIdentifier: CODCategoryHeaderView.reuseID)
+        // Drag tasks between categories (drag is off by default on iPhone)
+        tableView.dragInteractionEnabled = true
+        tableView.dragDelegate = self
+        tableView.dropDelegate = self
         
         NSLayoutConstraint.activate([
             tableView.topAnchor.constraint(equalTo: view.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            
-            emptyView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            emptyView.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -40),
         ])
         
         // Install after view hierarchy is set and a real width is available
@@ -656,6 +1138,8 @@ class RSCodViewController: UIViewController,
             UserDefaults.standard.set(encoded, forKey: listsKey)
         }
         UserDefaults.standard.set(activeIndex, forKey: activeIndexKey)
+        // Every data change goes through here → progress rings stay live.
+        refreshHeaderCard(animated: view.window != nil)
     }
     
     // Alias so older call sites still compile.
@@ -665,7 +1149,13 @@ class RSCodViewController: UIViewController,
      func refreshEmpty() {
         let hasData = !lists.isEmpty && (!categories.isEmpty)
         emptyView.isHidden = hasData
-        tableView.isHidden = !hasData
+        tableView.isHidden = false
+        if hasData {
+            if tableView.tableFooterView === emptyFooter { tableView.tableFooterView = nil }
+        } else if tableView.tableFooterView !== emptyFooter {
+            emptyFooter.frame.size.height = 240
+            tableView.tableFooterView = emptyFooter
+        }
         // Ensure header always stays visible
         if tableView.tableHeaderView == nil { installProfileHeader() }
     }
@@ -676,15 +1166,22 @@ class RSCodViewController: UIViewController,
 
     /// Uploads all RS COD lists to Drive → Sync/Other/rscod-lists.json (DriveSyncTarget.rscod).
     @objc private func pushToDriveTapped() {
-        guard GoogleAuth.shared.isSignedIn else { showToast("Sign in under Drive Sync first"); return }
+        guard GoogleAuth.shared.isSignedIn else {
+            setCloudState(.failed)
+            showToast("Sign in under Drive Sync first")
+            return
+        }
         guard !DriveSyncEngine.shared.busy else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         saveLists()
+        setCloudState(.uploading)
         showToast("Uploading to Drive…")
         Task { @MainActor [weak self] in
             await DriveSyncEngine.shared.sync(.rscod, upload: true)
             let status = DriveSyncEngine.shared.status[.rscod] ?? ""
-            self?.showToast(status.hasPrefix("Uploaded") ? "Uploaded to Drive ✓" : status)
+            let ok = status.hasPrefix("Uploaded")
+            self?.setCloudState(ok ? .success : .failed)
+            self?.showToast(ok ? "Uploaded to Drive ✓" : status)
         }
     }
 
@@ -751,9 +1248,10 @@ class RSCodViewController: UIViewController,
     
     private func switchToList(_ index: Int) {
         activeIndex = index
-        saveLists()
-        updateListPill()
-        tableView.reloadData()
+        saveLists()          // also refreshes the header card (rings, chips)
+        UIView.transition(with: tableView, duration: 0.28,
+                          options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: { self.tableView.reloadData() })
         refreshEmpty()
     }
     
@@ -826,7 +1324,7 @@ class RSCodViewController: UIViewController,
     }
     
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        categories[section].items.count
+        isCategoryExpanded(section) ? categories[section].items.count : 0
     }
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -838,6 +1336,7 @@ class RSCodViewController: UIViewController,
             self.categories[indexPath.section].items[indexPath.row].isChecked.toggle()
             self.saveData()
             tableView.reloadRows(at: [indexPath], with: .none)
+            self.refreshCategoryHeader(indexPath.section)
             if self.isSyncList {
                 let updatedItem = self.categories[indexPath.section].items[indexPath.row]
                 let catName     = self.categories[indexPath.section].name
@@ -850,50 +1349,13 @@ class RSCodViewController: UIViewController,
     // MARK: - Section Headers (editable)
     
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        let cat = categories[section]
-        
-        let container = UIView()
-        container.backgroundColor = .clear
-        
-        // Category name
-        let nameLabel = UILabel()
-        nameLabel.text = cat.name.uppercased()
-        nameLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-        nameLabel.textColor = CODDS.textMuted
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        
-        // Item count badge
-        let countBadge = makeBadge(count: cat.items.count)
-        
-        // Edit button
-        let editBtn = iconButton(systemName: "pencil", tag: section, selector: #selector(editCategoryTapped(_:)))
-        
-        // Add-to-section button
-        let addBtn = iconButton(systemName: "plus", tag: section, selector: #selector(addToSectionTapped(_:)))
-        
-        [nameLabel, countBadge, editBtn, addBtn].forEach { container.addSubview($0) }
-        
-        NSLayoutConstraint.activate([
-            nameLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
-            nameLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            
-            countBadge.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 8),
-            countBadge.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            
-            addBtn.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            addBtn.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            addBtn.widthAnchor.constraint(equalToConstant: 28),
-            addBtn.heightAnchor.constraint(equalToConstant: 28),
-            
-            editBtn.trailingAnchor.constraint(equalTo: addBtn.leadingAnchor, constant: -2),
-            editBtn.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            editBtn.widthAnchor.constraint(equalToConstant: 28),
-            editBtn.heightAnchor.constraint(equalToConstant: 28),
-        ])
-        
-        return container
+        guard categories.indices.contains(section) else { return nil }
+        let header = (tableView.dequeueReusableHeaderFooterView(withIdentifier: CODCategoryHeaderView.reuseID)
+                      as? CODCategoryHeaderView) ?? CODCategoryHeaderView(reuseIdentifier: CODCategoryHeaderView.reuseID)
+        configureCategoryHeader(header, section: section)
+        return header
     }
-    
+
     private func makeBadge(count: Int) -> UIView {
         let bg = UIView()
         bg.translatesAutoresizingMaskIntoConstraints = false
@@ -933,7 +1395,7 @@ class RSCodViewController: UIViewController,
         return btn
     }
     
-    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { 44 }
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { 48 }
     func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { 6 }
     func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? { UIView() }
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat { 58 }
@@ -979,6 +1441,7 @@ class RSCodViewController: UIViewController,
             self.categories[indexPath.section].items[indexPath.row].isChecked.toggle()
             self.saveData()
             tableView.reloadRows(at: [indexPath], with: .none)
+            self.refreshCategoryHeader(indexPath.section)
             if self.isSyncList {
                 let updatedItem = self.categories[indexPath.section].items[indexPath.row]
                 let catName     = self.categories[indexPath.section].name
@@ -1015,9 +1478,7 @@ class RSCodViewController: UIViewController,
             },
             onRename: { [weak self] index, name in
                 guard let self, index < self.categories.count else { return }
-                self.categories[index].name = name
-                self.tableView.reloadSections(IndexSet(integer: index), with: .none)
-                self.saveData()
+                self.renameCategory(at: index, to: name)   // keeps collapse/colour state
             },
             onDelete: { [weak self] index in
                 guard let self, index < self.categories.count else { return }
@@ -1027,6 +1488,7 @@ class RSCodViewController: UIViewController,
     }
     
     private func deleteCategory(section: Int) {
+        if let key = categoryKey(section) { RSCodCategoryPrefs.forget(key) }
         categories.remove(at: section)
         tableView.deleteSections(IndexSet(integer: section), with: .fade)
         saveData()
@@ -1075,6 +1537,14 @@ class RSCodViewController: UIViewController,
         ) { [weak self] catIndex, name, value in
             guard let self else { return }
             let item = CODItem(name: name, value: value)
+            if !self.isCategoryExpanded(catIndex) {
+                // Collapsed → open it so the new task is visible.
+                self.categories[catIndex].items.append(item)
+                self.storeCategoryExpanded(true, section: catIndex)
+                self.tableView.reloadSections(IndexSet(integer: catIndex), with: .fade)
+                self.saveData()
+                return
+            }
             self.categories[catIndex].items.append(item)
             let row = IndexPath(row: self.categories[catIndex].items.count - 1, section: catIndex)
             self.tableView.insertRows(at: [row], with: .fade)
@@ -1344,6 +1814,40 @@ class RSCodViewController: UIViewController,
             (pillText as NSString).draw(
                 at: CGPoint(x: pillRect.minX + pillPadH, y: pillRect.minY + pillPadV),
                 withAttributes: pillAttrs)
+
+            // Progress ring (checked / total) on the right of the card
+            let shotCounts = lists.indices.contains(activeIndex)
+                ? lists[activeIndex].progressCounts : (done: 0, total: 0)
+            let ringD: CGFloat = 46
+            let ringLine: CGFloat = 5
+            let ringCenter = CGPoint(x: cardRect.maxX - 16 - ringD / 2, y: cardRect.midY)
+            let ringRadius = (ringD - ringLine) / 2
+            let ringTrack = UIBezierPath(arcCenter: ringCenter, radius: ringRadius,
+                                         startAngle: -CGFloat.pi / 2, endAngle: CGFloat.pi * 1.5,
+                                         clockwise: true)
+            ringTrack.lineWidth = ringLine
+            UIColor(white: 1, alpha: 0.09).setStroke(); ringTrack.stroke()
+            let shotComplete = shotCounts.total > 0 && shotCounts.done == shotCounts.total
+            if shotCounts.total > 0 && shotCounts.done > 0 {
+                let frac = CGFloat(shotCounts.done) / CGFloat(shotCounts.total)
+                let ringArc = UIBezierPath(arcCenter: ringCenter, radius: ringRadius,
+                                           startAngle: -CGFloat.pi / 2,
+                                           endAngle: -CGFloat.pi / 2 + CGFloat.pi * 2 * frac,
+                                           clockwise: true)
+                ringArc.lineWidth = ringLine
+                ringArc.lineCapStyle = .round
+                (shotComplete ? CODDS.success : CODDS.accent).setStroke(); ringArc.stroke()
+            }
+            let ringText = shotCounts.total == 0 ? "–" : "\(shotCounts.done)/\(shotCounts.total)"
+            let ringAttrs: [NSAttributedString.Key: Any] = [
+                .font: CODDS.rounded(11, .heavy),
+                .foregroundColor: shotComplete ? CODDS.success : CODDS.textPrimary,
+            ]
+            let ringTextSize = (ringText as NSString).size(withAttributes: ringAttrs)
+            (ringText as NSString).draw(
+                at: CGPoint(x: ringCenter.x - ringTextSize.width / 2,
+                            y: ringCenter.y - ringTextSize.height / 2),
+                withAttributes: ringAttrs)
             
             y += profileH
             
@@ -1509,6 +2013,461 @@ class RSCodViewController: UIViewController,
         present(activity, animated: true)
     }
 }
+// MARK: - Collapsible categories
+
+extension RSCodViewController {
+
+    // MARK: Saved state
+
+    /// UserDefaults key for a category of the active list (list id + category id).
+    fileprivate func categoryKey(_ section: Int) -> String? {
+        guard lists.indices.contains(activeIndex), categories.indices.contains(section) else { return nil }
+        return RSCodCategoryPrefs.key(list: lists[activeIndex], category: categories[section])
+    }
+
+    fileprivate func isCategoryExpanded(_ section: Int) -> Bool {
+        guard let key = categoryKey(section) else { return true }
+        return RSCodCategoryPrefs.isExpanded(key)
+    }
+
+    fileprivate func storeCategoryExpanded(_ expanded: Bool, section: Int) {
+        guard let key = categoryKey(section) else { return }
+        RSCodCategoryPrefs.setExpanded(expanded, key: key)
+    }
+
+    fileprivate func categoryColor(_ section: Int) -> RSCodCategoryColor {
+        guard let key = categoryKey(section) else { return .accent }
+        return RSCodCategoryPrefs.color(key)
+    }
+
+    fileprivate func sectionIndex(forCategory id: UUID) -> Int? {
+        categories.firstIndex(where: { $0.id == id })
+    }
+
+    // MARK: Header
+
+    fileprivate func configureCategoryHeader(_ header: CODCategoryHeaderView, section: Int) {
+        let cat = categories[section]
+        let id = cat.id
+        let remaining = cat.items.reduce(0) { $0 + ($1.isChecked ? 0 : 1) }
+
+        header.configure(title: cat.name,
+                         color: categoryColor(section).color,
+                         remaining: remaining,
+                         total: cat.items.count,
+                         expanded: isCategoryExpanded(section))
+
+        header.onToggle = { [weak self] in
+            guard let self, let s = self.sectionIndex(forCategory: id) else { return }
+            self.setCategoryExpanded(!self.isCategoryExpanded(s), section: s, animated: true)
+        }
+        header.onAdd = { [weak self] in
+            guard let self, let s = self.sectionIndex(forCategory: id) else { return }
+            self.promptAddItem(toSection: s)
+        }
+        header.menuProvider = { [weak self] in
+            self?.makeCategoryMenu(categoryID: id)
+        }
+        header.dragItemsProvider = { [weak self] in
+            guard let self, let s = self.sectionIndex(forCategory: id) else { return [] }
+            let provider = NSItemProvider(object: self.categories[s].name as NSString)
+            let item = UIDragItem(itemProvider: provider)
+            item.localObject = RSCodDragPayload.category(id)
+            return [item]
+        }
+    }
+
+    /// Updates the x/y pill of one header in place (no reload → no flicker).
+    func refreshCategoryHeader(_ section: Int) {
+        guard categories.indices.contains(section),
+              let header = tableView.headerView(forSection: section) as? CODCategoryHeaderView else { return }
+        let cat = categories[section]
+        let remaining = cat.items.reduce(0) { $0 + ($1.isChecked ? 0 : 1) }
+        header.updateCounts(remaining: remaining, total: cat.items.count, animated: true)
+    }
+
+    // MARK: Expand / collapse
+
+    fileprivate func setCategoryExpanded(_ expanded: Bool, section: Int, animated: Bool) {
+        guard categories.indices.contains(section), isCategoryExpanded(section) != expanded else { return }
+        let paths = categories[section].items.indices.map { IndexPath(row: $0, section: section) }
+
+        (tableView.headerView(forSection: section) as? CODCategoryHeaderView)?
+            .setExpanded(expanded, animated: animated)
+
+        if paths.isEmpty {
+            storeCategoryExpanded(expanded, section: section)   // empty category: nothing to animate
+            return
+        }
+        guard animated else {
+            storeCategoryExpanded(expanded, section: section)
+            UIView.performWithoutAnimation {
+                tableView.reloadSections(IndexSet(integer: section), with: .none)
+            }
+            return
+        }
+        tableView.performBatchUpdates({
+            self.storeCategoryExpanded(expanded, section: section)
+            if expanded {
+                self.tableView.insertRows(at: paths, with: .fade)
+            } else {
+                self.tableView.deleteRows(at: paths, with: .fade)
+            }
+        })
+    }
+
+    fileprivate func setAllCategoriesExpanded(_ expanded: Bool) {
+        var changed: [Int] = []
+        var paths: [IndexPath] = []
+        for s in categories.indices where isCategoryExpanded(s) != expanded {
+            changed.append(s)
+            paths += categories[s].items.indices.map { IndexPath(row: $0, section: s) }
+        }
+        guard !changed.isEmpty else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        for s in changed {
+            (tableView.headerView(forSection: s) as? CODCategoryHeaderView)?.setExpanded(expanded, animated: true)
+        }
+        tableView.performBatchUpdates({
+            for s in changed { self.storeCategoryExpanded(expanded, section: s) }
+            if expanded {
+                self.tableView.insertRows(at: paths, with: .fade)
+            } else {
+                self.tableView.deleteRows(at: paths, with: .fade)
+            }
+        })
+    }
+
+    // MARK: Menus
+
+    /// Left bar button menu (rebuilt each time it opens).
+    fileprivate func makeCategoryLayoutMenu() -> UIMenu {
+        let deferred = UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { completion([]); return }
+            let hasCats = !self.categories.isEmpty
+            let expand = UIAction(title: "Expand All Categories",
+                                  image: UIImage(systemName: "rectangle.expand.vertical"),
+                                  attributes: hasCats ? [] : [.disabled]) { [weak self] _ in
+                self?.setAllCategoriesExpanded(true)
+            }
+            let collapse = UIAction(title: "Collapse All Categories",
+                                    image: UIImage(systemName: "rectangle.compress.vertical"),
+                                    attributes: hasCats ? [] : [.disabled]) { [weak self] _ in
+                self?.setAllCategoriesExpanded(false)
+            }
+            let edit = UIAction(title: "Edit Categories…",
+                                image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
+                self?.showEditCategoriesSheet()
+            }
+            completion([
+                UIMenu(options: .displayInline, children: [expand, collapse]),
+                UIMenu(options: .displayInline, children: [edit]),
+            ])
+        }
+        return UIMenu(title: "", children: [deferred])
+    }
+
+    /// Long-press menu on a category header.
+    fileprivate func makeCategoryMenu(categoryID id: UUID) -> UIMenu? {
+        guard let s = sectionIndex(forCategory: id) else { return nil }
+        let cat = categories[s]
+        let current = categoryColor(s)
+        let expanded = isCategoryExpanded(s)
+
+        let add = UIAction(title: "Add Task Here", image: UIImage(systemName: "plus.circle")) { [weak self] _ in
+            guard let self, let s = self.sectionIndex(forCategory: id) else { return }
+            self.promptAddItem(toSection: s)
+        }
+        let toggle = UIAction(title: expanded ? "Collapse" : "Expand",
+                              image: UIImage(systemName: expanded ? "chevron.up" : "chevron.down")) { [weak self] _ in
+            guard let self, let s = self.sectionIndex(forCategory: id) else { return }
+            self.setCategoryExpanded(!expanded, section: s, animated: true)
+        }
+        let rename = UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { [weak self] _ in
+            self?.promptRenameCategory(id: id)
+        }
+        let colorActions: [UIMenuElement] = RSCodCategoryColor.allCases.map { c in
+            UIAction(title: c.title, image: c.menuImage, state: c == current ? .on : .off) { [weak self] _ in
+                self?.setCategoryColor(c, id: id)
+            }
+        }
+        let colorMenu = UIMenu(title: "Change Color",
+                               image: UIImage(systemName: "paintpalette"),
+                               children: colorActions)
+        let delete = UIAction(title: "Delete Category",
+                              image: UIImage(systemName: "trash"),
+                              attributes: .destructive) { [weak self] _ in
+            self?.confirmDeleteCategory(id: id)
+        }
+
+        return UIMenu(title: cat.name, children: [
+            UIMenu(options: .displayInline, children: [add, toggle]),
+            UIMenu(options: .displayInline, children: [rename, colorMenu]),
+            UIMenu(options: .displayInline, children: [delete]),
+        ])
+    }
+
+    fileprivate func setCategoryColor(_ color: RSCodCategoryColor, id: UUID) {
+        guard let s = sectionIndex(forCategory: id), let key = categoryKey(s) else { return }
+        RSCodCategoryPrefs.setColor(color, key: key)
+        UISelectionFeedbackGenerator().selectionChanged()
+        (tableView.headerView(forSection: s) as? CODCategoryHeaderView)?.setColor(color.color, animated: true)
+    }
+
+    fileprivate func renameCategory(at s: Int, to name: String) {
+        guard categories.indices.contains(s) else { return }
+        let oldKey = categoryKey(s)
+        categories[s].name = name
+        if let oldKey, let newKey = categoryKey(s) { RSCodCategoryPrefs.move(from: oldKey, to: newKey) }
+        tableView.reloadSections(IndexSet(integer: s), with: .none)
+        saveData()
+    }
+
+    fileprivate func promptRenameCategory(id: UUID) {
+        guard let s = sectionIndex(forCategory: id) else { return }
+        let alert = UIAlertController(title: "Rename Category", message: nil, preferredStyle: .alert)
+        let currentName = categories[s].name
+        alert.addTextField { tf in
+            tf.text = currentName
+            tf.autocapitalizationType = .words
+            tf.tintColor = CODDS.accent
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
+            guard let self, let raw = alert.textFields?.first?.text else { return }
+            let name = raw.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, let s = self.sectionIndex(forCategory: id) else { return }
+            self.renameCategory(at: s, to: name)
+        })
+        present(alert, animated: true) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                alert.textFields?.first?.becomeFirstResponder()
+            }
+        }
+    }
+
+    fileprivate func confirmDeleteCategory(id: UUID) {
+        guard let s = sectionIndex(forCategory: id) else { return }
+        let cat = categories[s]
+        let n = cat.items.count
+        let alert = UIAlertController(
+            title: "Delete “\(cat.name)”?",
+            message: n == 0 ? nil : "Its \(n) task\(n == 1 ? "" : "s") will be removed too.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
+            guard let self, let s = self.sectionIndex(forCategory: id) else { return }
+            self.deleteCategory(section: s)
+        })
+        present(alert, animated: true)
+    }
+
+    // MARK: Drag-hover auto-expand (0.6 s)
+
+    fileprivate func scheduleHoverExpand(section: Int) {
+        if hoverExpandSection == section { return }
+        cancelHoverExpand()
+        hoverExpandSection = section
+        (tableView.headerView(forSection: section) as? CODCategoryHeaderView)?.setDropHighlighted(true)
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.hoverExpandSection == section else { return }
+            (self.tableView.headerView(forSection: section) as? CODCategoryHeaderView)?.setDropHighlighted(false)
+            self.hoverExpandSection = nil
+            self.hoverExpandWork = nil
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.setCategoryExpanded(true, section: section, animated: true)
+        }
+        hoverExpandWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    fileprivate func cancelHoverExpand() {
+        hoverExpandWork?.cancel()
+        hoverExpandWork = nil
+        if let s = hoverExpandSection {
+            (tableView.headerView(forSection: s) as? CODCategoryHeaderView)?.setDropHighlighted(false)
+        }
+        hoverExpandSection = nil
+    }
+
+    /// Section whose header contains the point (table coordinates).
+    fileprivate func headerSection(at point: CGPoint) -> Int? {
+        for s in categories.indices where tableView.rectForHeader(inSection: s).contains(point) {
+            return s
+        }
+        return nil
+    }
+
+    /// Section under the point (header + rows); clamps above/below to first/last.
+    fileprivate func sectionForCategoryDrop(at point: CGPoint) -> Int? {
+        guard !categories.isEmpty else { return nil }
+        for s in categories.indices where tableView.rect(forSection: s).contains(point) {
+            return s
+        }
+        if point.y < tableView.rect(forSection: 0).minY { return 0 }
+        return categories.count - 1
+    }
+
+    // MARK: Moves
+
+    fileprivate func moveTask(itemID: UUID, fromCategory catID: UUID,
+                              toSection: Int, row: Int, coordinatorItem: UITableViewDropItem?,
+                              coordinator: UITableViewDropCoordinator) {
+        guard let fromS = sectionIndex(forCategory: catID),
+              let fromR = categories[fromS].items.firstIndex(where: { $0.id == itemID }),
+              categories.indices.contains(toSection) else { return }
+
+        let source = IndexPath(row: fromR, section: fromS)
+        let sourceVisible = isCategoryExpanded(fromS)
+        let destVisible = isCategoryExpanded(toSection)
+
+        let item = categories[fromS].items.remove(at: fromR)
+        let toR = max(0, min(row, categories[toSection].items.count))
+        categories[toSection].items.insert(item, at: toR)
+        let dest = IndexPath(row: toR, section: toSection)
+
+        if source != dest {
+            if sourceVisible && destVisible {
+                tableView.moveRow(at: source, to: dest)
+            } else if sourceVisible {
+                tableView.deleteRows(at: [source], with: .fade)
+            } else if destVisible {
+                tableView.insertRows(at: [dest], with: .fade)
+            }
+        }
+        if destVisible, let dropItem = coordinatorItem {
+            _ = coordinator.drop(dropItem.dragItem, toRowAt: dest)
+        }
+
+        saveData()
+        refreshCategoryHeader(fromS)
+        if toSection != fromS { refreshCategoryHeader(toSection) }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        if isSyncList && toSection != fromS {
+            notifyItemEdited(item: item, category: categories[toSection].name)
+        }
+    }
+
+    fileprivate func moveCategory(id: UUID, toSection target: Int) {
+        guard let from = sectionIndex(forCategory: id) else { return }
+        let to = max(0, min(target, categories.count - 1))
+        guard from != to else { return }
+        let cat = categories.remove(at: from)
+        categories.insert(cat, at: to)
+        tableView.moveSection(from, toSection: to)
+        saveData()
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+}
+
+// MARK: - Drag & drop (tasks between categories, category reorder)
+
+extension RSCodViewController: UITableViewDragDelegate, UITableViewDropDelegate {
+
+    func tableView(_ tableView: UITableView, itemsForBeginning session: UIDragSession,
+                   at indexPath: IndexPath) -> [UIDragItem] {
+        guard categories.indices.contains(indexPath.section),
+              categories[indexPath.section].items.indices.contains(indexPath.row) else { return [] }
+        let cat = categories[indexPath.section]
+        let item = cat.items[indexPath.row]
+        let dragItem = UIDragItem(itemProvider: NSItemProvider(object: item.name as NSString))
+        dragItem.localObject = RSCodDragPayload.task(itemID: item.id, categoryID: cat.id)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        return [dragItem]
+    }
+
+    func tableView(_ tableView: UITableView,
+                   dragPreviewParametersForRowAt indexPath: IndexPath) -> UIDragPreviewParameters? {
+        guard let cell = tableView.cellForRow(at: indexPath) else { return nil }
+        let p = UIDragPreviewParameters()
+        p.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: 12)
+        p.backgroundColor = CODDS.bgElevated
+        return p
+    }
+
+    func tableView(_ tableView: UITableView, canHandle session: UIDropSession) -> Bool {
+        session.localDragSession != nil
+    }
+
+    func tableView(_ tableView: UITableView,
+                   dropSessionDidUpdate session: UIDropSession,
+                   withDestinationIndexPath destinationIndexPath: IndexPath?) -> UITableViewDropProposal {
+        guard let payload = session.localDragSession?.items.first?.localObject as? RSCodDragPayload else {
+            return UITableViewDropProposal(operation: .cancel)
+        }
+        let point = session.location(in: tableView)
+
+        switch payload {
+        case .category:
+            cancelHoverExpand()
+            return UITableViewDropProposal(operation: .move, intent: .unspecified)
+
+        case .task:
+            // Hovering a header: collapsed → auto-expand after 0.6 s.
+            if let s = headerSection(at: point) {
+                if !isCategoryExpanded(s) {
+                    scheduleHoverExpand(section: s)
+                    return UITableViewDropProposal(operation: .move, intent: .unspecified)
+                }
+                cancelHoverExpand()
+                return UITableViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+            }
+            cancelHoverExpand()
+            // Never insert a visible row into a collapsed section.
+            if let dest = destinationIndexPath,
+               categories.indices.contains(dest.section),
+               !isCategoryExpanded(dest.section) {
+                return UITableViewDropProposal(operation: .move, intent: .unspecified)
+            }
+            return UITableViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+        }
+    }
+
+    func tableView(_ tableView: UITableView, dropSessionDidExit session: UIDropSession) {
+        cancelHoverExpand()
+    }
+
+    func tableView(_ tableView: UITableView, dropSessionDidEnd session: UIDropSession) {
+        cancelHoverExpand()
+    }
+
+    func tableView(_ tableView: UITableView, performDropWith coordinator: UITableViewDropCoordinator) {
+        let point = coordinator.session.location(in: tableView)
+        let hoveredHeader = headerSection(at: point)
+        cancelHoverExpand()
+
+        guard let dropItem = coordinator.items.first,
+              let payload = dropItem.dragItem.localObject as? RSCodDragPayload else { return }
+
+        switch payload {
+        case .category(let id):
+            if let target = sectionForCategoryDrop(at: point) {
+                moveCategory(id: id, toSection: target)
+            }
+
+        case .task(let itemID, let catID):
+            let toSection: Int
+            let row: Int
+            if let s = hoveredHeader {
+                // Dropped on a header: expanded → top of the category, collapsed → end.
+                toSection = s
+                row = isCategoryExpanded(s) ? 0 : categories[s].items.count
+            } else if let dest = coordinator.destinationIndexPath, categories.indices.contains(dest.section) {
+                toSection = dest.section
+                row = isCategoryExpanded(dest.section) ? dest.row : categories[dest.section].items.count
+            } else {
+                return
+            }
+            moveTask(itemID: itemID, fromCategory: catID, toSection: toSection, row: row,
+                     coordinatorItem: dropItem, coordinator: coordinator)
+        }
+    }
+}
+
 // MARK: - RS SETUP Legacy Format Importer
 
 

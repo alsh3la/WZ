@@ -10,9 +10,9 @@
 //  MusicPlaylistShelf.swift
 //  Grim
 //
-//  One horizontal slider that merges your own playlists (MusicPlaylistStore)
-//  with albums / playlists pinned from Sources (EnginePinnedTracklistsStore).
-//  Used by MusicView in place of the old "Pinned From Sources" rows.
+//  One shelf that merges your own playlists (MusicPlaylistStore) with albums /
+//  playlists pinned from Sources (EnginePinnedTracklistsStore).
+//  Used by MusicView: a horizontal row on For You, a 2-column grid on the Playlists tab.
 //
 //  - "New" card        create a playlist
 //  - playlist cards    cover mosaic + song count -> opens the playlist page
@@ -22,6 +22,11 @@
 import SwiftUI
 
 struct MusicPlaylistShelf: View {
+    enum Layout: Equatable {
+        case row
+        case grid(columns: Int)
+    }
+
     let playlists: [MusicPlaylist]
     let pinned: [EngineTracklist]
     let allTracks: [MusicTrack]
@@ -29,22 +34,34 @@ struct MusicPlaylistShelf: View {
     let onNew: () -> Void
     let onOpenPlaylist: (UUID) -> Void
     let onOpenPinned: (EngineTracklist) -> Void
+    var layout: Layout = .row
+    var side: CGFloat = 140
 
     @ObservedObject private var store = MusicPlaylistStore.shared
 
-    private let side: CGFloat = 140
     private let corner: CGFloat = 18
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 14) {
-                if showsNew { newCard }
-                ForEach(playlists) { playlistCard($0) }
-                ForEach(pinned, id: \.self) { pinnedCard($0) }
+        switch layout {
+        case .row:
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) { cards }
+                    .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 30)
+            .scrollClipDisabled()
+        case .grid(let columns):
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 14, alignment: .top),
+                                     count: max(columns, 1)),
+                      alignment: .leading, spacing: 20) { cards }
+                .padding(.horizontal, 20)
         }
-        .scrollClipDisabled()
+    }
+
+    @ViewBuilder
+    private var cards: some View {
+        if showsNew { newCard }
+        ForEach(playlists) { playlistCard($0) }
+        ForEach(pinned, id: \.self) { pinnedCard($0) }
     }
 
     // MARK: Cards
@@ -54,12 +71,15 @@ struct MusicPlaylistShelf: View {
             VStack(alignment: .leading, spacing: 9) {
                 ZStack {
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .fill(LibraryTheme.card)
+                        .fill(Color.white.opacity(0.05))
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .strokeBorder(LibraryTheme.stroke, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        .strokeBorder(Color.white.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                     Image(systemName: "plus")
                         .font(.system(size: 26, weight: .semibold))
-                        .foregroundColor(LibraryTheme.accent)
+                        .foregroundColor(.white)
+                        .frame(width: 54, height: 54)
+                        .background(Circle().fill(LibraryTheme.accent.opacity(0.85)))
+                        .shadow(color: LibraryTheme.accent.opacity(0.45), radius: 12, y: 4)
                 }
                 .frame(width: side, height: side)
 
@@ -78,9 +98,9 @@ struct MusicPlaylistShelf: View {
                 MusicPlaylistCover(tracks: Array(tracks.prefix(4)), side: side, corner: corner)
                     .overlay(
                         RoundedRectangle(cornerRadius: corner, style: .continuous)
-                            .stroke(LibraryTheme.stroke, lineWidth: 1)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
                     )
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 6)
 
                 labels(title: p.name,
                        subtitle: "\(tracks.count) song\(tracks.count == 1 ? "" : "s")")
@@ -126,7 +146,7 @@ struct MusicPlaylistShelf: View {
                 .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .stroke(LibraryTheme.stroke, lineWidth: 1)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
                 )
                 .overlay(alignment: .topLeading) {
                     Image(systemName: "pin.fill")
@@ -136,7 +156,7 @@ struct MusicPlaylistShelf: View {
                         .background(Circle().fill(Color.black.opacity(0.55)))
                         .padding(8)
                 }
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+                .shadow(color: .black.opacity(0.4), radius: 10, y: 6)
 
                 labels(title: t.title, subtitle: detail)
             }
@@ -154,11 +174,11 @@ struct MusicPlaylistShelf: View {
     private func labels(title: String, subtitle: String, highlight: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(highlight ? LibraryTheme.accentSoft : .white)
                 .lineLimit(1)
             Text(subtitle)
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .foregroundColor(LibraryTheme.secondary)
                 .lineLimit(1)
         }
