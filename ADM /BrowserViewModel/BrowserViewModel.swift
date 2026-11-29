@@ -17,6 +17,24 @@ import SwiftUI
 import Combine
 import WebKit
 
+// MARK: - Local file hand-off
+
+/// A local file another screen wants shown in the browser (Note editor → "Open in Browser").
+/// Held until the browser's view model exists, like IncomingURLRouter does for shared links.
+final class BrowserOpenRequests: ObservableObject {
+    static let shared = BrowserOpenRequests()
+    @Published private(set) var pendingFile: URL?
+
+    func open(_ url: URL) { pendingFile = url }
+
+    /// Returns the waiting file once.
+    func consume() -> URL? {
+        guard let url = pendingFile else { return nil }
+        pendingFile = nil
+        return url
+    }
+}
+
 // MARK: - Browser View Model
 
 final class BrowserViewModel: ObservableObject {
@@ -156,6 +174,26 @@ final class BrowserViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Local files from the Note editor ("Open in Browser"). One waiting at launch
+        // replaces the default start page, like a shared link.
+        let files = BrowserOpenRequests.shared
+        if let file = files.consume() {
+            if didRestore {
+                newTab(startURL: file.absoluteString)
+            } else {
+                addressText = file.absoluteString
+                tabs[0].addressText = addressText
+            }
+        }
+        files.$pendingFile
+            .compactMap { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let url = BrowserOpenRequests.shared.consume() else { return }
+                self?.openLocalFile(url)
+            }
+            .store(in: &cancellables)
+
         // Trusted list is baked into the injected guard script: rebuild it and reload.
         // `.receive(on:)` defers past @Published's willSet so the store holds the new list.
         settings.$trustedSites.dropFirst().removeDuplicates()
@@ -227,7 +265,27 @@ final class BrowserViewModel: ObservableObject {
     /// at once (Favorites, History, Bookmarks, ...) instead of waiting for the navigation to commit.
     func open(_ url: URL) {
         addressText = url.absoluteString
-        webView?.load(URLRequest(url: url))
+        if let webView { Self.load(url, in: webView) }
+    }
+
+    /// file:// pages get read access to their own folder (relative CSS / JS / images);
+    /// anything else is a normal request.
+    static func load(_ url: URL, in webView: WKWebView) {
+        if url.isFileURL {
+            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        } else {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    /// A local HTML file in a new tab. Already showing that file: reload it (picks up the edit).
+    func openLocalFile(_ url: URL) {
+        if let webView, let live = webView.url, live.isFileURL,
+           live.standardizedFileURL == url.standardizedFileURL {
+            webView.reload()
+            return
+        }
+        newTab(startURL: url.absoluteString)
     }
 
     /// Shows the Home Screen in the active tab ("Open Home Screen"). The page stays in the
@@ -343,7 +401,9 @@ final class BrowserViewModel: ObservableObject {
         tabs[idx].addressText = addressText
         tabs[idx].url = currentURL
         // Back/forward list, scroll position and form data, as WebKit records them.
-        if let wv = webView, webViewIsIncognito == tabs[idx].isIncognito, wv.url != nil,
+        // Not for file:// pages: restoring them skips loadFileURL's read access, so they reload from the address.
+        if let wv = webView, webViewIsIncognito == tabs[idx].isIncognito,
+           let live = wv.url, !live.isFileURL,
            let state = wv.interactionState as? Data {
             if tabs[idx].isIncognito { tabs[idx].interactionData = state }
             else { BrowserTabStore.saveState(state, id: tabs[idx].id) }
@@ -674,7 +734,7 @@ final class BrowserViewModel: ObservableObject {
         guard let webView = webView else { return }
         let text = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let url = resolveInput(text) else { return }
-        webView.load(URLRequest(url: url))
+        Self.load(url, in: webView)
     }
 
     /// Turns whatever was typed into a URL: real addresses load directly,

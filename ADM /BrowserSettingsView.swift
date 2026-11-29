@@ -7,8 +7,11 @@
 //  mode, JavaScript, local media player. Opened by long-pressing the Browser
 //  icon in the tab bar. Styled with AppHeaderTheme to match the app's Settings screen.
 //
-//  Screen order: Current Page · Browsing · Media Player · Privacy · Trusted Sites ·
-//  Hidden Elements · Library · Extension · Developer · Cleaner.
+//  Screen order: Current Page · Page Export · Browsing · Media Player · Privacy ·
+//  Trusted Sites · Hidden Elements · Library · Extension · Developer · Cleaner.
+//
+//  Page Export (capture visible / scrolling page, export PDF) lives in
+//  BrowserPageExport.swift.
 //
 //  Requires iOS 17+.
 //
@@ -1057,6 +1060,12 @@ struct BrowserSettingsView: View {
     @State private var isCleaning = false
     @State private var cleanedFlash = false
     @State private var showImport = false
+    /// Export currently running (spinner on its row).
+    @State private var exporting: PageExportKind?
+    /// Finished capture / PDF, shown in PageExportResultView.
+    @State private var exportResult: PageExportOutput?
+    @State private var exportError: String?
+    @State private var choosePDFStyle = false
 
     private var nothingToClean: Bool {
         !(options.cache || options.cookies || options.siteData || options.history)
@@ -1073,6 +1082,7 @@ struct BrowserSettingsView: View {
             ) {
                 // What you're looking at right now
                 currentPageSection
+                pageExportSection
                 // How pages load and play
                 browsingSection
                 BrowserLocalPlayerSection()          // Media Player (BrowserLocalPlayer.swift)
@@ -1092,6 +1102,23 @@ struct BrowserSettingsView: View {
                 Button("Cancel", role: .cancel) {}
             }
             .bookmarkImporter(isPresented: $showImport)
+            .confirmationDialog("Export Page as PDF", isPresented: $choosePDFStyle, titleVisibility: .visible) {
+                Button("Single Page (as on screen)") { runExport(.pdfSingle) }
+                Button(Locale.current.measurementSystem == .us ? "Printable Pages (Letter)" : "Printable Pages (A4)") {
+                    runExport(.pdfPaged)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("One long page keeps the layout exactly as you see it. Printable pages split it for printing.")
+            }
+            .alert("Export Failed", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(exportError ?? "")
+            }
+            .sheet(item: $exportResult) { result in
+                PageExportResultView(fileURL: result.url, kind: result.kind)
+            }
         }
         .preferredColorScheme(.dark)
         .presentationDragIndicator(.visible)
@@ -1150,6 +1177,47 @@ struct BrowserSettingsView: View {
                 viewModel.newTab()
                 isPresented = false
             }
+        }
+    }
+
+    private var pageExportSection: some View {
+        let ready = viewModel.canExportPage
+        let busy = exporting != nil
+        return BSSection(
+            title: "Page Export",
+            footer: ready
+                ? "Captures are saved to Library › Downloads. Share or save them to Photos from the preview."
+                : "Open a web page to capture or export it."
+        ) {
+            BSExportRow(
+                symbol: "camera.viewfinder",
+                title: "Capture Current Page",
+                subtitle: "Screenshot of what's on screen",
+                isBusy: exporting == .visible,
+                isDisabled: !ready || busy
+            ) { runExport(.visible) }
+
+            BSDivider()
+
+            BSExportRow(
+                symbol: "arrow.up.and.down.text.horizontal",
+                color: BS.purple,
+                title: "Capture Scrolling",
+                subtitle: "The whole page as one tall image",
+                isBusy: exporting == .scrolling,
+                isDisabled: !ready || busy
+            ) { runExport(.scrolling) }
+
+            BSDivider()
+
+            BSExportRow(
+                symbol: "doc.richtext.fill",
+                color: BS.red,
+                title: "Export Page as PDF",
+                subtitle: "One long page or printable pages",
+                isBusy: exporting == .pdfSingle || exporting == .pdfPaged,
+                isDisabled: !ready || busy
+            ) { choosePDFStyle = true }
         }
     }
 
@@ -1397,6 +1465,23 @@ struct BrowserSettingsView: View {
     private func open(_ url: URL) {
         viewModel.open(url)
         isPresented = false
+    }
+
+    private func runExport(_ kind: PageExportKind) {
+        guard exporting == nil else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        exporting = kind
+        Task { @MainActor in
+            defer { exporting = nil }
+            do {
+                let url = try await viewModel.exportPage(kind)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                exportResult = PageExportOutput(url: url, kind: kind)
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                exportError = error.localizedDescription
+            }
+        }
     }
 
     private func runClean() {

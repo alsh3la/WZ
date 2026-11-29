@@ -298,6 +298,10 @@ struct MainAppView: View {
         .onReceive(IncomingURLRouter.shared.$pendingURL.compactMap { $0 }) { _ in
             showBrowserForExtension()
         }
+        // Note editor → "Open in Browser": same jump; the browser's view model opens the file.
+        .onReceive(BrowserOpenRequests.shared.$pendingFile.compactMap { $0 }) { _ in
+            showBrowserForExtension()
+        }
         // Files shared into the app from the share sheet (grim://import).
         .onReceive(sharedRouter.$importRequested.filter { $0 }) { _ in
             runShareImport()

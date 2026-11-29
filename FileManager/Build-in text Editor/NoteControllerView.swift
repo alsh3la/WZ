@@ -394,6 +394,12 @@ public struct NoteControllerView: View {
             Label("Translate", systemImage: "translate")
         }
 
+        if viewModel.canOpenInBrowser {
+            Button { openInBrowser() } label: {
+                Label("Open in Browser", systemImage: "safari")
+            }
+        }
+
         Divider()
 
         // ── Font size (nested menu keeps top-level tidy) ──────────────────
@@ -545,6 +551,18 @@ public struct NoteControllerView: View {
     }
 
     // MARK: Actions
+
+    /// Saves if needed, closes the editor (a sheet would otherwise cover the browser),
+    /// then MainAppView switches to the Browser tab and the browser opens the file.
+    private func openInBrowser() {
+        viewModel.prepareBrowserOpen { url in
+            onDismiss?()
+            dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                BrowserOpenRequests.shared.open(url)
+            }
+        }
+    }
 
     private func handleClose() {
         if viewModel.hasUnsavedChanges {

@@ -2,15 +2,10 @@
 //  ExportHistoryService.swift
 //  Grim
 //
-//  Created by rs on 30/07/2026.
-//
-
-
-//
-//  ExportHistoryService.swift
-//  Photo Export: lists and deletes completed exports from Documents/Exports.
+//  Photo Export: lists and deletes exports in Documents/Exports.
 //  Multi-part exports ("<name> Part N of M.zip") are grouped into one entry
-//  since they were produced by a single backup run.
+//  since they were produced by a single run. Parts still being written are
+//  hidden ".partial" files and never listed.
 //
 
 import Foundation
@@ -19,15 +14,10 @@ actor ExportHistoryService {
 
     private let fileManager = FileManager.default
 
-    private var exportsDirectory: URL {
-        let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return documents.appendingPathComponent("Exports", isDirectory: true)
-    }
-
     func loadEntries() -> [ExportHistoryEntry] {
         guard let files = try? fileManager.contentsOfDirectory(
-            at: exportsDirectory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            at: PhotoExportPaths.exports,
+            includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey],
             options: .skipsHiddenFiles
         ) else {
             return []
@@ -41,44 +31,62 @@ actor ExportHistoryService {
         }
 
         let entries: [ExportHistoryEntry] = groups.compactMap { baseName, urls in
-            let sortedURLs = urls.sorted { $0.lastPathComponent < $1.lastPathComponent }
-            guard let earliestDate = sortedURLs.compactMap(modificationDate(of:)).min() else { return nil }
-            let totalBytes = sortedURLs.reduce(Int64(0)) { $0 + fileSize(of: $1) }
+            let sortedURLs = urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            guard let earliestDate = sortedURLs.compactMap(Self.date(of:)).min() else { return nil }
+            let totalBytes = sortedURLs.reduce(Int64(0)) { $0 + Self.fileSize(of: $1) }
+            let isIncomplete = baseName.hasSuffix(" (Incomplete)")
+            let title = isIncomplete ? String(baseName.dropLast(" (Incomplete)".count)) : baseName
+
+            let marks = sortedURLs.map(ExportVerificationMark.get)
+            let verification: ExportVerificationStatus? =
+                marks.contains(.failed) ? .failed
+                : (marks.allSatisfy { $0 == .verified } ? .verified : nil)
 
             return ExportHistoryEntry(
                 id: baseName,
-                title: baseName,
+                title: title,
                 fileURLs: sortedURLs,
                 totalBytes: totalBytes,
-                createdAt: earliestDate
+                createdAt: earliestDate,
+                kind: title.hasPrefix("Photo Export Patch") ? .patch : .full,
+                isIncomplete: isIncomplete,
+                verification: verification
             )
         }
 
         return entries.sorted { $0.createdAt > $1.createdAt }
     }
 
-    func delete(_ entry: ExportHistoryEntry) {
-        for url in entry.fileURLs {
-            try? fileManager.removeItem(at: url)
+    /// Returns the URLs that couldn't be removed (empty on success).
+    func delete(_ entry: ExportHistoryEntry) -> [URL] {
+        entry.fileURLs.filter { url in
+            do {
+                try fileManager.removeItem(at: url)
+                return false
+            } catch {
+                return fileManager.fileExists(atPath: url.path)
+            }
         }
     }
 
     // MARK: Helpers
 
-    /// Strips a " Part N of M" suffix so all parts of one export group together.
+    /// Strips a " Part N of M" (or " Part N" for recovered parts) suffix so
+    /// all parts of one export group together.
     private static func baseName(for url: URL) -> String {
         let name = url.deletingPathExtension().lastPathComponent
-        if let range = name.range(of: " Part \\d+ of \\d+$", options: .regularExpression) {
+        if let range = name.range(of: " Part \\d+( of \\d+)?$", options: .regularExpression) {
             return String(name[name.startIndex..<range.lowerBound])
         }
         return name
     }
 
-    private func modificationDate(of url: URL) -> Date? {
-        (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    private static func date(of url: URL) -> Date? {
+        let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        return values?.creationDate ?? values?.contentModificationDate
     }
 
-    private func fileSize(of url: URL) -> Int64 {
-        (try? fileManager.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+    private static func fileSize(of url: URL) -> Int64 {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map(Int64.init) ?? 0
     }
 }

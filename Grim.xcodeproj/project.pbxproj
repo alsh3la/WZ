@@ -109,6 +109,10 @@
 		538FC01E308268E4005AFCAB /* DriveMusicFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538FC01D308268E4005AFCAB /* DriveMusicFolder.swift */; };
 		539CE26630B9FE6000C9C109 /* MusicHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539CE26530B9FE6000C9C109 /* MusicHome.swift */; };
 		539CE26A30BA123400C9C109 /* MusicSourcesModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539CE26930BA123400C9C109 /* MusicSourcesModel.swift */; };
+		539CE27730BB6DA500C9C109 /* BrowserPageExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539CE27630BB6DA500C9C109 /* BrowserPageExport.swift */; };
+		539CE27B30BB765F00C9C109 /* PhotoExportTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539CE27A30BB765F00C9C109 /* PhotoExportTheme.swift */; };
+		539CE27D30BB76B600C9C109 /* ZipVerifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539CE27C30BB76B600C9C109 /* ZipVerifier.swift */; };
+		539CE27F30BB7B4300C9C109 /* ThumbnailLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539CE27E30BB7B4300C9C109 /* ThumbnailLoader.swift */; };
 		53A0C67F308C85F1005E3AAE /* JSONPathBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C66B308C85F1005E3AAE /* JSONPathBuilder.swift */; };
 		53A0C680308C85F1005E3AAE /* RecipeAddonModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C670308C85F1005E3AAE /* RecipeAddonModels.swift */; };
 		53A0C681308C85F1005E3AAE /* PlaygroundRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C67C308C85F1005E3AAE /* PlaygroundRecorder.swift */; };
@@ -413,6 +417,10 @@
 		538FC01D308268E4005AFCAB /* DriveMusicFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveMusicFolder.swift; sourceTree = "<group>"; };
 		539CE26530B9FE6000C9C109 /* MusicHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicHome.swift; sourceTree = "<group>"; };
 		539CE26930BA123400C9C109 /* MusicSourcesModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicSourcesModel.swift; sourceTree = "<group>"; };
+		539CE27630BB6DA500C9C109 /* BrowserPageExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPageExport.swift; sourceTree = "<group>"; };
+		539CE27A30BB765F00C9C109 /* PhotoExportTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoExportTheme.swift; sourceTree = "<group>"; };
+		539CE27C30BB76B600C9C109 /* ZipVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipVerifier.swift; sourceTree = "<group>"; };
+		539CE27E30BB7B4300C9C109 /* ThumbnailLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbnailLoader.swift; sourceTree = "<group>"; };
 		53A0C66B308C85F1005E3AAE /* JSONPathBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONPathBuilder.swift; sourceTree = "<group>"; };
 		53A0C66D308C85F1005E3AAE /* SelectorGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectorGenerator.swift; sourceTree = "<group>"; };
 		53A0C66E308C85F1005E3AAE /* VariableDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VariableDetector.swift; sourceTree = "<group>"; };
@@ -903,6 +911,9 @@
 		537DBD35307E62380024134B /* Photo Exporter */ = {
 			isa = PBXGroup;
 			children = (
+				539CE27E30BB7B4300C9C109 /* ThumbnailLoader.swift */,
+				539CE27C30BB76B600C9C109 /* ZipVerifier.swift */,
+				539CE27A30BB765F00C9C109 /* PhotoExportTheme.swift */,
 				53D99DF6308B9E5500216C10 /* IncrementalPlan.swift */,
 				53D99DF4308B9E4000216C10 /* ManifestStore.swift */,
 				53D99DF2308B9E3500216C10 /* ExportManifest.swift */,
@@ -1183,6 +1194,7 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				539CE27630BB6DA500C9C109 /* BrowserPageExport.swift */,
 				5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */,
 				5320CD1230ACF86F00D693AA /* BrowserBottomDock.swift */,
 				5320CD0C30ABE0F100D693AA /* DownloadResumeHelper.swift */,
@@ -1486,7 +1498,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				539CE27B30BB765F00C9C109 /* PhotoExportTheme.swift in Sources */,
 				539CE26630B9FE6000C9C109 /* MusicHome.swift in Sources */,
+				539CE27D30BB76B600C9C109 /* ZipVerifier.swift in Sources */,
 				F5EDA0EDD6D6F243E76D0E40 /* AppHeaderTheme.swift in Sources */,
 				E8EC7828D5D7FE66CC2EC817 /* AppSettingsStore+Export.swift in Sources */,
 				5377B8F8308308F400F2DE8B /* BookmarkNode.swift in Sources */,
@@ -1496,6 +1510,7 @@
 				53F929833089A18E0079E1A5 /* R2BucketStats.swift in Sources */,
 				EBD564C3FAF7AFA2833CF18B /* AppSettingsStore.swift in Sources */,
 				2F4D653D24EACF20AEFC3DEE /* AudioManager.swift in Sources */,
+				539CE27730BB6DA500C9C109 /* BrowserPageExport.swift in Sources */,
 				53F81C0230B323ED0033AACF /* ThunderAutomation.swift in Sources */,
 				53F81C0330B323ED0033AACF /* ThunderExecutor.swift in Sources */,
 				539CE26A30BA123400C9C109 /* MusicSourcesModel.swift in Sources */,
@@ -1519,6 +1534,7 @@
 				53F81C1430B323ED0033AACF /* ThunderScopes.swift in Sources */,
 				53F81C1530B323ED0033AACF /* ThunderSettingsView.swift in Sources */,
 				53F81C1630B323ED0033AACF /* ThunderDuplicatesView.swift in Sources */,
+				539CE27F30BB7B4300C9C109 /* ThumbnailLoader.swift in Sources */,
 				53F81C1730B323ED0033AACF /* ThunderRuleListView.swift in Sources */,
 				53F81C1830B323ED0033AACF /* ThunderUI.swift in Sources */,
 				53F81C1930B323ED0033AACF /* ThunderNaming.swift in Sources */,

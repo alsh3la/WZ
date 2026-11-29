@@ -2,23 +2,13 @@
 //  ManifestStore.swift
 //  Grim
 //
-//  Created by rs on 23/10/2026.
+//  Photo Export: persists export_manifest.json in Application Support
+//  (not in Exports, so clearing or moving ZIPs never affects it).
+//  One manifest per scope (album + media type), saved atomically.
 //
 
-
-//
-//  ManifestStore.swift
-//  Photo Export: loads, atomically saves, and updates export manifests that
-//  live next to the ZIP parts in Documents/Exports.
-//
-//  One manifest per backup "set" (an initial export plus its incremental
-//  runs), stored as "<setName>.manifest.json". A manifest is only applied to
-//  fetches with the same scope (album + media type).
-//
 import Foundation
 
-/// Persists export_manifest.json in Application Support (not in Exports, so
-/// clearing or moving ZIPs never affects it). One manifest per scope.
 actor ManifestStore {
 
     static let fileName = "export_manifest.json"
@@ -51,6 +41,7 @@ actor ManifestStore {
     }
 
     func save(_ manifest: ExportManifest) throws {
+        guard isReadable else { throw CocoaError(.fileReadNoPermission) }
         var file = load()
         if let index = file.manifests.firstIndex(where: { $0.scope == manifest.scope }) {
             file.manifests[index] = manifest
@@ -62,6 +53,7 @@ actor ManifestStore {
 
     /// Forgets what was backed up for `scope`; the next incremental run is a full export.
     func reset(scope: ExportManifest.Scope) throws {
+        guard isReadable else { throw CocoaError(.fileReadNoPermission) }
         var file = load()
         file.manifests.removeAll { $0.scope == scope }
         try write(file)
@@ -69,24 +61,40 @@ actor ManifestStore {
 
     // MARK: Private
 
+    /// False while the file exists but can't be read; saving then would
+    /// replace the real history with a partial one.
+    private var isReadable: Bool {
+        if cache != nil { return true }
+        _ = load()
+        return cache != nil
+    }
+
     private func load() -> ExportManifestFile {
         if let cache { return cache }
-        let file = readFromDisk()
-        cache = file
+        let (file, cacheable) = readFromDisk()
+        if cacheable { cache = file }
         return file
     }
 
-    private func readFromDisk() -> ExportManifestFile {
-        guard let data = try? Data(contentsOf: fileURL) else { return ExportManifestFile() }
+    private func readFromDisk() -> (ExportManifestFile, cacheable: Bool) {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return (ExportManifestFile(), true) }
+        let data: Data
         do {
-            return try decoder.decode(ExportManifestFile.self, from: data)
+            data = try Data(contentsOf: fileURL)
+        } catch {
+            // Exists but unreadable right now (e.g. device locked). Don't
+            // cache an empty file, or the next save would erase history.
+            return (ExportManifestFile(), false)
+        }
+        do {
+            return (try decoder.decode(ExportManifestFile.self, from: data), true)
         } catch {
             // Don't silently overwrite an unreadable manifest: set it aside.
             let quarantine = directory.appendingPathComponent(
                 "export_manifest.corrupt-\(Int(Date().timeIntervalSince1970)).json"
             )
             try? fileManager.moveItem(at: fileURL, to: quarantine)
-            return ExportManifestFile()
+            return (ExportManifestFile(), true)
         }
     }
 

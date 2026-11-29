@@ -204,7 +204,7 @@ struct WebView: UIViewRepresentable {
             if let state = viewModel.restoreDataForActiveTab() {
                 webView.interactionState = state
             } else if !initialText.isEmpty, let url = URL(string: normalized) {
-                webView.load(URLRequest(url: url))
+                BrowserViewModel.load(url, in: webView)   // file:// needs loadFileURL
             }
         }
 

@@ -516,7 +516,28 @@ final class NoteEditorViewModel: ObservableObject {
         toast.show("Will save as UTF-8", type: .info, duration: 2)
     }
 
-    func save() {
+    // MARK: Open in Browser
+
+    private static let browserExtensions: Set<String> = ["html", "htm", "xhtml", "svg"]
+
+    /// Shows "Open in Browser" in the menu.
+    var canOpenInBrowser: Bool {
+        guard let ext = fileURL?.pathExtension.lowercased() else { return false }
+        return Self.browserExtensions.contains(ext)
+    }
+
+    /// Saves first when there are unsaved edits (the browser reads the file on disk), then hands the URL over.
+    func prepareBrowserOpen(_ go: @escaping (URL) -> Void) {
+        guard let url = fileURL else { toast.show("No file selected", type: .warning); return }
+        if hasUnsavedChanges, !isReadOnly {
+            save { go(url) }
+        } else {
+            go(url)
+        }
+    }
+
+    /// `completion` runs only after a successful write.
+    func save(then completion: (() -> Void)? = nil) {
         guard !isReadOnly else { toast.show("This file is read-only", type: .warning); return }
         guard let url = fileURL else { toast.show("No file selected", type: .warning); return }
         // Snapshot so the async write captures a stable copy even if the user keeps typing.
@@ -542,6 +563,7 @@ final class NoteEditorViewModel: ObservableObject {
                     self.removeDraft()
                 }
                 self.toast.show("File saved", type: .success, duration: 2)
+                completion?()
             } catch let error as CocoaError where error.code == .fileWriteInapplicableStringEncoding {
                 self.toast.show("Can't represent this text in \(self.encoding.title) — use Encoding ▸ Save as UTF-8",
                                 type: .error, duration: 4)
