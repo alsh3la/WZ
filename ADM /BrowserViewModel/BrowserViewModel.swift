@@ -70,6 +70,16 @@ final class BrowserViewModel: ObservableObject {
     weak var webView: WKWebView?
     let engine: MultipartDownloadEngine
 
+    /// Article shown in Reader View (BrowserEnhancements.swift); nil = closed.
+    @Published var readerArticle: ReaderArticle?
+    /// Site Info sheet (lock icon in the address bar).
+    @Published var showSiteInfo = false
+    /// Watch Library (Playground/WatchLibrary.swift): saved recipes as sources to browse and watch.
+    @Published var showWatchLibrary = false
+
+    /// Find on Page bar + highlights (FindOnPage.swift).
+    lazy var findOnPage = FindOnPageController { [weak self] in self?.webView }
+
     /// In-app DevTools (Console / Network / Elements / Storage), wired to `webView`.
     private(set) var inspector: WebInspector?
     private var cancellables = Set<AnyCancellable>()
@@ -458,6 +468,7 @@ final class BrowserViewModel: ObservableObject {
             return tab
         }
         BrowserTabStore.prune(keeping: Set(tabs.map(\.id)))
+        BrowserExtras.shared.pruneGroups(keeping: Set(tabs.map(\.id)))
         return (tabs, tabs[min(max(saved.activeIndex, 0), tabs.count - 1)].id)
     }
 
@@ -477,7 +488,9 @@ final class BrowserViewModel: ObservableObject {
         let wasActive: Bool = (activeTabID == id)
         let wasIncognito: Bool = tabs[idx].isIncognito
         let removedID = tabs[idx].id
+        if !wasIncognito { recordClosed(tabs[idx]) }
         tabs.remove(at: idx)
+        BrowserExtras.shared.assign(removedID, to: nil)
         BrowserTabStore.remove(id: removedID)
         persistSession()
 
@@ -504,6 +517,8 @@ final class BrowserViewModel: ObservableObject {
         let activeWasRemoved = removed.contains { $0.id == activeTabID }
 
         removed.forEach { BrowserTabStore.remove(id: $0.id) }
+        if !incognito { removed.reversed().forEach(recordClosed) }
+        removed.forEach { BrowserExtras.shared.assign($0.id, to: nil) }
         tabs.removeAll { $0.isIncognito == incognito }
 
         // Dropping all private tabs discards the private session's cookies/cache.
@@ -519,8 +534,61 @@ final class BrowserViewModel: ObservableObject {
 
     func closeAllIncognitoTabs() { closeAllTabs(incognito: true) }
 
+    // MARK: Recently closed (BrowserEnhancements.swift)
+
+    private func recordClosed(_ tab: BrowserTab) {
+        let live = tab.id == activeTabID ? (webView?.url?.absoluteString ?? currentURL?.absoluteString) : nil
+        let text = live ?? tab.url?.absoluteString ?? tab.addressText
+        let title = tab.id == activeTabID ? (webView?.title ?? "") : ""
+        BrowserExtras.shared.recordClosed(url: text, title: title.isEmpty ? tab.displayTitle : title)
+    }
+
+    /// Reopens the newest closed tab, or the one picked from "Recently Closed".
+    func reopenClosedTab(_ id: ClosedTab.ID? = nil) {
+        guard let closed = BrowserExtras.shared.takeClosed(id) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        newTab(startURL: closed.url)
+    }
+
+    // MARK: Swipe between tabs
+
+    /// Next (+1) or previous (-1) tab of the same kind (normal / private), wrapping around.
+    /// Returns false when there is no other tab.
+    @discardableResult
+    func switchToAdjacentTab(_ delta: Int) -> Bool {
+        guard let id = activeTabID, let current = tabs.first(where: { $0.id == id }) else { return false }
+        let peers = tabs.filter { $0.isIncognito == current.isIncognito }
+        guard peers.count > 1, let i = peers.firstIndex(where: { $0.id == id }) else { return false }
+        let next = peers[((i + delta) % peers.count + peers.count) % peers.count]
+        switchTo(next.id)
+        return true
+    }
+
+    // MARK: Reader View
+
+    /// Pulls the article out of the page; shows a toast when the page isn't one.
+    @MainActor
+    func openReader() {
+        guard let wv = webView, let url = wv.url, url.scheme?.hasPrefix("http") == true else { return }
+        Task { @MainActor in
+            let result = try? await wv.callAsyncJavaScript(ReaderModeScript.extract, arguments: [:],
+                                                           in: nil, contentWorld: .defaultClient)
+            guard let dict = result as? [String: Any], let html = dict["html"] as? String, !html.isEmpty else {
+                self.toast = BrowserToast(text: "Reader View isn't available for this page",
+                                          icon: "doc.plaintext", ok: false)
+                return
+            }
+            self.readerArticle = ReaderArticle(url: url,
+                                               title: dict["title"] as? String ?? (wv.title ?? ""),
+                                               byline: dict["byline"] as? String ?? "",
+                                               site: dict["site"] as? String ?? (url.host ?? ""),
+                                               contentHTML: html)
+        }
+    }
+
     func switchTo(_ id: BrowserTab.ID) {
         guard id != activeTabID || webView == nil else { return }
+        findOnPage.dismiss()   // highlights belong to the page we're leaving
         saveActiveTabState()
         captureActiveSnapshot()   // grab the page we're leaving
         autofillAvailable = false
@@ -592,6 +660,15 @@ final class BrowserViewModel: ObservableObject {
         }
         refreshFavicon(for: id, webView: webView)
         Task { @MainActor [weak self] in self?.refreshAutofill(webView) }
+        findOnPage.pageDidLoad()   // bar still open: search the new page too
+    }
+
+    // MARK: Find on Page
+
+    /// Opens the find bar in the dock (… menu / Settings › Current Page).
+    func showFindOnPage() {
+        chromeHidden = false
+        findOnPage.show()
     }
 
     // MARK: Password autofill (PasswordManager.swift)
@@ -701,7 +778,8 @@ final class BrowserViewModel: ObservableObject {
 
             Task {
                 // Private tabs fetch with an ephemeral session: nothing cached or stored.
-                let session = incognito ? URLSession(configuration: .ephemeral) : URLSession.shared
+                // One shared ephemeral session: a new URLSession per icon was never invalidated (leak).
+                let session = incognito ? Self.privateIconSession : URLSession.shared
                 var request = URLRequest(url: iconURL)
                 request.timeoutInterval = 10
                 guard let (data, response) = try? await session.data(for: request),
@@ -715,6 +793,9 @@ final class BrowserViewModel: ObservableObject {
             }
         }
     }
+
+    /// Icon fetches for private tabs: nothing cached or stored on disk.
+    private static let privateIconSession = URLSession(configuration: .ephemeral)
 
     private func setFavicon(_ image: UIImage, for id: BrowserTab.ID, host: String) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }),
@@ -739,7 +820,7 @@ final class BrowserViewModel: ObservableObject {
 
     /// Turns whatever was typed into a URL: real addresses load directly,
     /// anything else becomes a Google search.
-    private func resolveInput(_ text: String) -> URL? {
+    func resolveInput(_ text: String) -> URL? {
         // Already has a scheme (https://, http://, file://, ...)
         if text.contains("://") { return URL(string: text) }
 
@@ -753,9 +834,7 @@ final class BrowserViewModel: ObservableObject {
 
         if looksLikeHost, let url = URL(string: "https://" + text) { return url }
 
-        var components = URLComponents(string: "https://www.google.com/search")
-        components?.queryItems = [URLQueryItem(name: "q", value: text)]
-        return components?.url
+        return BrowserExtras.shared.searchEngine.searchURL(for: text)   // Settings › Search
     }
 
     func goBack() { webView?.goBack() }

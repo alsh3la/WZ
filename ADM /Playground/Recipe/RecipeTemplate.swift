@@ -171,9 +171,17 @@ enum Filters {
 // MARK: - Regex helper
 
 enum Rx {
+    /// Compiled patterns, reused across items and runs (a list rule used to recompile per item).
+    private static let cache = NSCache<NSString, NSRegularExpression>()
+
     static func compile(_ pattern: String, options: NSRegularExpression.Options = []) throws -> NSRegularExpression {
-        do { return try NSRegularExpression(pattern: pattern, options: options) }
-        catch { throw RecipeError.badRegex(pattern) }
+        let key = "\(options.rawValue)|\(pattern)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        do {
+            let re = try NSRegularExpression(pattern: pattern, options: options)
+            cache.setObject(re, forKey: key)
+            return re
+        } catch { throw RecipeError.badRegex(pattern) }
     }
 
     /// All matches; `group` defaults to 1 when the pattern has a capture group, else 0.

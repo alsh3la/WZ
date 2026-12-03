@@ -144,6 +144,8 @@ struct BrowserDownloadView: View {
             VStack(spacing: 0) {
                 WebView(viewModel: browserVM, bottomInset: bottomInset)
                     .id(browserVM.activeTabIsIncognito)   // new web view per mode (data store is fixed at creation)
+                    // Find on Page: one mark per match down the right edge (BrowserEnhancements.swift).
+                    .overlay(alignment: .trailing) { FindOnPageMatchStrip(controller: browserVM.findOnPage) }
                     // Ends at the tab bar's top edge; InsetWebView adds no extra bottom room.
                     .overlay {
                         if !settings.hideInspector {
@@ -235,6 +237,7 @@ struct BrowserDownloadView: View {
         }
         .onChange(of: browserVM.addressText) { _, text in
             guard addressFocused else { return }
+            suggestions.isPrivate = browserVM.activeTabIsIncognito
             suggestions.update(query: text == textBeforeEdit ? "" : text)
         }
         // Tab switcher: an in-place overlay (not a sheet) so it can animate like Safari's.
@@ -254,6 +257,22 @@ struct BrowserDownloadView: View {
         }
         .sheet(isPresented: $showSettings) {
             BrowserSettingsView(viewModel: browserVM, isPresented: $showSettings)
+        }
+        // Reader View and Site Info (BrowserEnhancements.swift).
+        .sheet(item: $browserVM.readerArticle) { article in
+            ReaderSheet(article: article) { url in browserVM.open(url) }
+        }
+        .fullScreenCover(isPresented: $browserVM.showWatchLibrary) {
+            // A source that isn't direct media (an embed page) opens in a new tab.
+            WatchLibraryView { url in
+                browserVM.showWatchLibrary = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { browserVM.newTab(startURL: url.absoluteString) }
+            }
+        }
+        .sheet(isPresented: $browserVM.showSiteInfo) {
+            SiteInfoSheet(viewModel: browserVM)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item: $browserVM.pendingScriptInstall) { pending in
             UserScriptInstallSheet(pending: pending) { browserVM.confirmScriptInstall(pending) }

@@ -80,6 +80,8 @@ final class BrowserSuggestionEngine: ObservableObject {
     private var remote: [BrowserSuggestion] = []
     private var remoteTask: Task<Void, Never>?
     private let session = URLSession(configuration: .ephemeral)
+    /// Typing in a private tab: no remote suggestions unless Settings › Search allows them.
+    var isPrivate = false
 
     // MARK: API
 
@@ -133,10 +135,9 @@ final class BrowserSuggestionEngine: ObservableObject {
             try? await Task.sleep(nanoseconds: 180_000_000)   // debounce
             guard !Task.isCancelled, let self else { return }
 
-            var comps = URLComponents(string: "https://suggestqueries.google.com/complete/search")!
-            comps.queryItems = [URLQueryItem(name: "client", value: "firefox"),
-                                URLQueryItem(name: "q", value: q)]
-            guard let url = comps.url,
+            let extras = BrowserExtras.shared
+            guard extras.suggestionsAllowed(inPrivate: self.isPrivate),
+                  let url = extras.searchEngine.suggestionsURL(for: q),
                   let (data, _) = try? await self.session.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
                   json.count > 1, let list = json[1] as? [String] else { return }
@@ -157,7 +158,8 @@ final class BrowserSuggestionEngine: ObservableObject {
         let looksLikeURL = !hasSpaces && (q.contains("://") || q.contains(".") || lower.hasPrefix("localhost"))
         return looksLikeURL
             ? BrowserSuggestion(kind: .url, title: q, detail: "Go to address", url: nil, fillText: q)
-            : BrowserSuggestion(kind: .search, title: q, detail: "Search Google", url: nil, fillText: q)
+            : BrowserSuggestion(kind: .search, title: q, detail: "Search \(BrowserExtras.shared.searchEngine.name)",
+                                url: nil, fillText: q)
     }
 
     // MARK: Local ranking (bookmarks + history)

@@ -267,7 +267,7 @@ enum UserScriptGM {
       function GM_xmlhttpRequest(d) {
         var rid = ++R.seq;
         R.xhr[rid] = d;
-        R.post({ t: 'xhr', rid: rid, method: String(d.method || 'GET'), url: String(new URL(d.url, location.href)),
+        R.post({ t: 'xhr', rid: rid, id: ID, method: String(d.method || 'GET'), url: String(new URL(d.url, location.href)),
                  headers: d.headers || {}, data: d.data == null ? null : String(d.data),
                  timeout: d.timeout || 0, binary: d.responseType === 'arraybuffer' || d.responseType === 'blob' });
         return { abort: function () { delete R.xhr[rid]; if (d.onabort) d.onabort({}); } };
@@ -535,6 +535,16 @@ final class UserScriptGMBridge: NSObject, WKScriptMessageHandler {
             reply(rid, ["error": "Invalid URL"], frame: frame)
             return
         }
+        // @connect, like Tampermonkey: a script that lists hosts may only reach those (plus the page's own site).
+        // Scripts without any @connect line keep working as before.
+        if let id = (body["id"] as? String).flatMap(UUID.init(uuidString:)),
+           let script = UserScriptManager.shared.script(id: id) {
+            let meta = GreasyForkScriptMetadata.parse(from: script.code, fallbackName: script.name)
+            if !Self.connectAllowed(url, connects: meta.connects, pageHost: frame.securityOrigin.host) {
+                reply(rid, ["error": "Blocked: \(url.host ?? s) is not in this script's @connect list", "finalUrl": s], frame: frame)
+                return
+            }
+        }
         var request = URLRequest(url: url)
         request.httpMethod = (body["method"] as? String ?? "GET").uppercased()
         if let headers = body["headers"] as? [String: Any] {
@@ -573,6 +583,24 @@ final class UserScriptGMBridge: NSObject, WKScriptMessageHandler {
             }
             self.reply(rid, result, frame: frame)
         }
+    }
+
+    /// True when `url` may be fetched under the script's `@connect` list.
+    static func connectAllowed(_ url: URL, connects: [String], pageHost: String) -> Bool {
+        guard !connects.isEmpty else { return true }
+        guard let host = url.host?.lowercased() else { return false }
+        let page = pageHost.lowercased()
+        if host == page { return true }
+        for raw in connects {
+            let entry = raw.hasPrefix("*.") ? String(raw.dropFirst(2)) : raw
+            switch entry {
+            case "*": return true
+            case "self": if host == page { return true }
+            case "localhost": if host == "localhost" || host == "127.0.0.1" { return true }
+            default: if host == entry || host.hasSuffix("." + entry) { return true }
+            }
+        }
+        return false
     }
 
     private func reply(_ rid: Int, _ result: [String: Any], frame: WKFrameInfo) {

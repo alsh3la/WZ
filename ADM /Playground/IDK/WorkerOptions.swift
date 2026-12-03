@@ -213,6 +213,12 @@ enum WorkerGenerator {
         if let cookies = recipe.seedCookies, !cookies.isEmpty {
             out.append("Cookies are not exported. If the site needs them: wrangler secret put COOKIE")
         }
+        let secretSteps = recipe.steps.filter { s in
+            (s.request.headers ?? [:]).keys.contains { secretHeaders.contains($0.lowercased()) }
+        }
+        if !secretSteps.isEmpty {
+            out.append("Login headers (Cookie / Authorization / CSRF) of steps \(secretSteps.map(\.id).joined(separator: ", ")) were removed from worker.js so your session isn't published.")
+        }
         if base.isEmpty {
             let relative = recipe.steps.filter { s in
                 let u = s.request.url.trimmingCharacters(in: .whitespaces)
@@ -298,11 +304,17 @@ enum WorkerGenerator {
     }
 
     /// Recipe as it ships: no cookies, no health samples, no picker fingerprints.
+    private static let secretHeaders: Set<String> = ["cookie", "authorization", "proxy-authorization", "x-csrf-token"]
+
     private static func stripped(_ recipe: Recipe) -> Recipe {
         var r = recipe
         r.seedCookies = nil
         r.healthSamples = nil
         for i in r.steps.indices {
+            // worker.js is public: never ship the recorded session's credentials inside it.
+            if let headers = r.steps[i].request.headers {
+                r.steps[i].request.headers = headers.filter { !secretHeaders.contains($0.key.lowercased()) }
+            }
             if var values = r.steps[i].values {
                 for j in values.indices { values[j].from.fingerprint = nil }
                 r.steps[i].values = values

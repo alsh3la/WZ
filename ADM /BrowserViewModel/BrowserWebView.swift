@@ -142,6 +142,13 @@ struct WebView: UIViewRepresentable {
         context.coordinator.installEdgeSwipes(on: webView)
         webView.addObserver(context.coordinator, forKeyPath: #keyPath(WKWebView.estimatedProgress), options: .new, context: nil)
 
+        // Pull down at the top of the page to reload.
+        let refresh = UIRefreshControl()
+        refresh.tintColor = UIColor(red: 0.36, green: 0.82, blue: 0.98, alpha: 1)
+        refresh.addTarget(context.coordinator, action: #selector(Coordinator.handlePullToRefresh(_:)), for: .valueChanged)
+        webView.scrollView.refreshControl = refresh
+        context.coordinator.refreshControl = refresh
+
         viewModel.webView = webView
 
         // GM API for userscripts (UserScriptGM.swift): handler lives only in the scripts' own content world.
@@ -194,8 +201,10 @@ struct WebView: UIViewRepresentable {
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
             .sink { [weak vm = viewModel, weak webView] _ in vm?.sniffTopColor(webView) }
 
-        let initialText: String = viewModel.currentURL?.absoluteString ?? viewModel.addressText
-        let normalized: String = initialText.contains("://") ? initialText : "https://\(initialText)"
+        let initialText: String = (viewModel.currentURL?.absoluteString ?? viewModel.addressText)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Same rules as the address bar: a search term ("cats") becomes a search, not https://cats.
+        let initialURL: URL? = initialText.isEmpty ? nil : viewModel.resolveInput(initialText)
         Task { @MainActor in
             await AdBlocker.apply(to: webView.configuration.userContentController,
                                   enabled: BrowserSettingsStore.shared.adBlockEnabled)
@@ -203,7 +212,7 @@ struct WebView: UIViewRepresentable {
             viewModel.attachInspector(to: webView)   // after AdBlocker.apply, which clears user scripts
             if let state = viewModel.restoreDataForActiveTab() {
                 webView.interactionState = state
-            } else if !initialText.isEmpty, let url = URL(string: normalized) {
+            } else if let url = initialURL {
                 BrowserViewModel.load(url, in: webView)   // file:// needs loadFileURL
             }
         }
@@ -301,6 +310,27 @@ struct WebView: UIViewRepresentable {
         var themeObserver: NSObjectProtocol?
         var gmBridge: UserScriptGMBridge?
         private var lastScrollY: CGFloat = 0
+        weak var refreshControl: UIRefreshControl?
+        /// The next navigation is our own error card (loadSimulatedRequest), not a real page.
+        private var errorPagePending = false
+        /// The page on screen is the error card: keep it out of history and thumbnails.
+        private(set) var showingErrorPage = false
+
+        @MainActor @objc func handlePullToRefresh(_ control: UIRefreshControl) {
+            guard let webView = control.superview?.superview as? WKWebView ?? viewModel.webView,
+                  let url = webView.url, url.absoluteString != "about:blank" else {
+                control.endRefreshing()
+                return
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            if showingErrorPage { webView.load(URLRequest(url: url)) } else { webView.reload() }
+            // Safety net: never spin forever if no delegate callback comes.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak control] in control?.endRefreshing() }
+        }
+
+        private func endRefreshing() {
+            DispatchQueue.main.async { [weak self] in self?.refreshControl?.endRefreshing() }
+        }
 
         func handleScroll(_ sv: UIScrollView) {
             let y = sv.contentOffset.y
@@ -443,11 +473,16 @@ struct WebView: UIViewRepresentable {
             viewModel.chromeHidden = false
             viewModel.autofillAvailable = false
             pageCommitted = false
+            showingErrorPage = errorPagePending
+            errorPagePending = false
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             pageCommitted = true
             syncLocation(webView)
+            // Text size saved for this site (Site Info sheet).
+            let zoom = BrowserExtras.shared.zoom(for: webView.url?.host)
+            if webView.pageZoom != zoom { webView.pageZoom = zoom }
         }
 
         /// Pushes the web view's live URL and back/forward state into the view model.
@@ -518,9 +553,13 @@ struct WebView: UIViewRepresentable {
             return controller.webView
         }
 
-        // MARK: Link long-press menu (Copy Link / New Tab / Private Tab)
+        // MARK: Link long-press menu (page preview + Open / New Tab / Copy / Share)
 
-        /// Touch-and-hold on a link: Safari-style menu. Anything that isn't a
+        /// The preview showing for the current long-press, so it can be stopped when the menu closes.
+        private var linkPreview: LinkPreviewController?
+
+        /// Touch-and-hold on a link: Safari-style live page preview with a menu.
+        /// Tapping the preview opens the link in this tab. Anything that isn't a
         /// web link (images, plain text, ...) keeps WebKit's default menu.
         func webView(
             _ webView: WKWebView,
@@ -533,14 +572,39 @@ struct WebView: UIViewRepresentable {
                 return
             }
             let vm = viewModel
-            let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-                // From a private tab, "New Tab" stays private (like Safari).
-                let inPrivate = vm.activeTabIsIncognito
+            // From a private tab, "New Tab" stays private and the preview uses private cookies (like Safari).
+            let inPrivate = vm.activeTabIsIncognito
+            let showPreview = BrowserSettingsStore.shared.linkPreviews
+            let privateStore: WKWebsiteDataStore? = inPrivate ? vm.incognitoDataStore : nil
+            let config = UIContextMenuConfiguration(
+                identifier: url as NSURL,
+                previewProvider: showPreview ? { [weak self] in
+                    let preview = LinkPreviewController(
+                        url: url,
+                        incognito: inPrivate,
+                        dataStore: privateStore)
+                    self?.linkPreview = preview
+                    return preview
+                } : nil
+            ) { [weak webView] _ in
+                let open = UIAction(
+                    title: "Open",
+                    image: UIImage(systemName: "safari")
+                ) { _ in
+                    vm.open(url)
+                }
                 let newTab = UIAction(
-                    title: "Open in New Tab",
+                    title: inPrivate ? "Open in New Private Tab" : "Open in New Tab",
                     image: UIImage(systemName: "plus.square.on.square")
                 ) { _ in
                     vm.newTab(startURL: url.absoluteString, incognito: inPrivate)
+                }
+                let backgroundTab = UIAction(
+                    title: "Open in Background",
+                    image: UIImage(systemName: "square.on.square.dashed")
+                ) { _ in
+                    vm.newTab(startURL: url.absoluteString, incognito: inPrivate, activate: false)
+                    vm.toast = BrowserToast(text: "Opened in a new tab", icon: "plus.square.on.square", ok: true)
                 }
                 let privateTab = UIAction(
                     title: "Open in Private Tab",
@@ -548,19 +612,67 @@ struct WebView: UIViewRepresentable {
                 ) { _ in
                     vm.newTab(startURL: url.absoluteString, incognito: true)
                 }
+                let openGroup = UIMenu(options: .displayInline, children:
+                    inPrivate ? [open, newTab, backgroundTab] : [open, newTab, backgroundTab, privateTab])
+
                 let copy = UIAction(
                     title: "Copy Link",
                     image: UIImage(systemName: "doc.on.doc")
                 ) { _ in
                     UIPasteboard.general.string = url.absoluteString
                 }
-                return UIMenu(children: [newTab, privateTab, copy])
+                let share = UIAction(
+                    title: "Share…",
+                    image: UIImage(systemName: "square.and.arrow.up")
+                ) { _ in
+                    // Wait for the menu to finish dismissing before presenting.
+                    DispatchQueue.main.async {
+                        guard let presenter = BrowserViewModel.topViewController() else { return }
+                        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                        if let pop = sheet.popoverPresentationController {
+                            pop.sourceView = webView ?? presenter.view
+                            pop.sourceRect = CGRect(x: (pop.sourceView?.bounds.midX ?? 0),
+                                                    y: (pop.sourceView?.bounds.midY ?? 0),
+                                                    width: 1, height: 1)
+                        }
+                        presenter.present(sheet, animated: true)
+                    }
+                }
+                let linkGroup = UIMenu(options: .displayInline, children: [copy, share])
+
+                return UIMenu(title: url.absoluteString, children: [openGroup, linkGroup])
             }
             completionHandler(config)
         }
 
+        /// Tapping the preview itself: open the link here, like Safari.
+        func webView(
+            _ webView: WKWebView,
+            contextMenuForElement elementInfo: WKContextMenuElementInfo,
+            willCommitWithAnimator animator: UIContextMenuInteractionCommitAnimating
+        ) {
+            guard let url = elementInfo.linkURL else { return }
+            animator.preferredCommitStyle = .pop
+            animator.addCompletion { [weak self] in
+                self?.viewModel.open(url)
+            }
+        }
+
+        /// Menu closed (any way): stop the preview's loading and media right away.
+        func webView(_ webView: WKWebView, contextMenuDidEndForElement elementInfo: WKContextMenuElementInfo) {
+            linkPreview?.tearDown()
+            linkPreview = nil
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             viewModel.isLoading = false
+            endRefreshing()
+            if showingErrorPage {
+                // Our "Can't open this page" card: show its address, but no history, snapshot or autofill.
+                viewModel.canGoBack = webView.canGoBack
+                viewModel.canGoForward = webView.canGoForward
+                return
+            }
             // The blank page behind the Home Screen (about:blank) must not become the current page.
             if let live = webView.url, live.scheme?.hasPrefix("http") == true {
                 viewModel.currentURL = live
@@ -642,6 +754,81 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             viewModel.isLoading = false
+            endRefreshing()
+        }
+
+        /// The page never started (offline, DNS, TLS, refused, or a download took over).
+        /// Without this the progress bar and the stop (✕) button stayed on forever.
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            viewModel.isLoading = false
+            viewModel.loadingProgress = 0
+            endRefreshing()
+            let ns = error as NSError
+            // Cancelled by us or the person, or handed to a download / the local player: not an error.
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+            if ns.domain == "WebKitErrorDomain" && (ns.code == 102 || ns.code == 204) { return }
+            // Friendly in-page card with Try Again, under the address that failed (like Safari).
+            if let failed = (ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url,
+               failed.scheme?.hasPrefix("http") == true {
+                errorPagePending = true
+                webView.loadSimulatedRequest(URLRequest(url: failed),
+                                             responseHTML: BrowserErrorPage.html(for: failed, error: ns))
+                return
+            }
+            viewModel.toast = BrowserToast(text: "Couldn't open page: \(ns.localizedDescription)",
+                                           icon: "wifi.exclamationmark", ok: false)
+        }
+
+        /// WebKit's page process was killed (memory pressure, crash): the view goes blank. Reload it.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            viewModel.isLoading = false
+            if webView.url != nil { webView.reload() }
+        }
+
+        // MARK: JavaScript dialogs (alert / confirm / prompt)
+
+        /// Without these, alert() did nothing and confirm() always answered "Cancel",
+        /// which breaks "Are you sure?" buttons, some logins and checkouts.
+        @MainActor
+        private func presentDialog(_ alert: UIAlertController, fallback: () -> Void) {
+            // A page dialog must never stay unanswered: WebKit waits for the handler.
+            guard let presenter = BrowserViewModel.topViewController(), presenter.view.window != nil else {
+                fallback()
+                return
+            }
+            presenter.present(alert, animated: true)
+        }
+
+        private func dialogTitle(_ frame: WKFrameInfo) -> String {
+            let host = frame.securityOrigin.host
+            return host.isEmpty ? "This page says" : host
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+            let alert = UIAlertController(title: dialogTitle(frame), message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+            presentDialog(alert, fallback: completionHandler)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+            let alert = UIAlertController(title: dialogTitle(frame), message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+            presentDialog(alert) { completionHandler(false) }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                     defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (String?) -> Void) {
+            let alert = UIAlertController(title: dialogTitle(frame), message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+                completionHandler(alert?.textFields?.first?.text ?? "")
+            })
+            presentDialog(alert) { completionHandler(nil) }
         }
 
         /// The interception point: decide whether this response is a

@@ -30,6 +30,8 @@ final class FindOnPageController: ObservableObject {
     @Published private(set) var total = 0
     /// More matches exist than are highlighted (see `FindOnPageScript.limit`).
     @Published private(set) var isCapped = false
+    /// Where each match sits down the page, 0 (top) ... 1 (bottom), for the match strip (first 300).
+    @Published private(set) var positions: [Double] = []
     /// Bumped to ask the bar to focus its text field.
     @Published private(set) var focusRequest = 0
 
@@ -107,6 +109,7 @@ final class FindOnPageController: ObservableObject {
         current = 0
         total = 0
         isCapped = false
+        positions = []
     }
 
     private func run(_ action: String, query: String = "") {
@@ -128,6 +131,7 @@ final class FindOnPageController: ObservableObject {
             self.total = (dict["total"] as? NSNumber)?.intValue ?? 0
             self.current = (dict["current"] as? NSNumber)?.intValue ?? 0
             self.isCapped = (dict["capped"] as? NSNumber)?.boolValue ?? false
+            if let list = dict["positions"] as? [NSNumber] { self.positions = list.map(\.doubleValue) }
         }
     }
 }
@@ -184,7 +188,11 @@ enum FindOnPageScript {
         marks = []; index = -1; capped = false;
       };
 
-      const state = () => ({ total: marks.length, current: index + 1, capped: capped });
+      const positions = () => {
+        const h = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0, 1);
+        return marks.slice(0, 300).map((m) => (m.getBoundingClientRect().top + window.scrollY) / h);
+      };
+      const state = () => ({ total: marks.length, current: index + 1, capped: capped, positions: positions() });
 
       const select = (i, scroll) => {
         if (!marks.length) { index = -1; return; }
@@ -278,6 +286,9 @@ struct FindOnPageBar: View {
     /// Accent of the dock icons (normal or private gradient).
     let tint: AnyShapeStyle
     @FocusState private var fieldFocused: Bool
+    /// Dynamic Type, capped like the dock's.
+    @ScaledMetric(relativeTo: .body) private var typeScale: CGFloat = 1
+    private var ts: CGFloat { min(max(typeScale, 0.85), 1.35) }
 
     private let fill = Color(red: 0.11, green: 0.11, blue: 0.12)
     private let edge = LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
@@ -292,7 +303,7 @@ struct FindOnPageBar: View {
             stepButton("chevron.down", label: "Next match") { controller.next() }
 
             Button("Done") { controller.dismiss() }
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .font(.system(size: 14 * ts, weight: .semibold, design: .rounded))
                 .foregroundStyle(tint)
                 .padding(.leading, 4)
         }
@@ -303,11 +314,11 @@ struct FindOnPageBar: View {
     private var field: some View {
         HStack(spacing: 8) {
             Image(systemName: "text.magnifyingglass")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 13 * ts, weight: .bold))
                 .foregroundStyle(tint)
 
             TextField("Find on Page", text: $controller.query)
-                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .font(.system(size: 15 * ts, weight: .medium, design: .rounded))
                 .foregroundColor(.white)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -320,7 +331,7 @@ struct FindOnPageBar: View {
 
             if !controller.query.isEmpty {
                 Text(countText)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                    .font(.system(size: 12 * ts, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundColor(hasMatches ? Color.white.opacity(0.75) : Color.orange.opacity(0.9))
                     .lineLimit(1)
                     .fixedSize()
@@ -329,7 +340,7 @@ struct FindOnPageBar: View {
 
                 Button { controller.query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
+                        .font(.system(size: 15 * ts))
                         .foregroundColor(Color.white.opacity(0.35))
                 }
                 .buttonStyle(.plain)
@@ -357,7 +368,7 @@ struct FindOnPageBar: View {
     private func stepButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 16 * ts, weight: .bold))
                 .foregroundStyle(hasMatches ? tint : AnyShapeStyle(Color.white.opacity(0.22)))
                 .frame(width: 34, height: 40)
                 .contentShape(Rectangle())

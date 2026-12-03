@@ -70,6 +70,8 @@ final class BrowserSettingsStore: ObservableObject {
     @Published var playgroundEnabled: Bool { didSet { defaults.set(playgroundEnabled, forKey: "bs.playground") } }
     @Published var webKitFirstDownloads: Bool { didSet { defaults.set(webKitFirstDownloads, forKey: "bs.webkitFirst") } }
     @Published var backgroundPlayback: Bool { didSet { defaults.set(backgroundPlayback, forKey: "bs.bgPlay") } }
+    /// Touch-and-hold on a link shows a live preview of the page above the menu.
+    @Published var linkPreviews: Bool { didSet { defaults.set(linkPreviews, forKey: "bs.linkPreviews") } }
     @Published var history: [BrowserHistoryEntry] { didSet { save(history, key: "bs.history") } }
     @Published var bookmarks: [BookmarkNode] { didSet { save(bookmarks, key: "bs.bookmarkTree") } }
     /// Sites whose pop-ups (sign-in windows, payment pages, ...) are allowed. Hosts, lowercase, no "www.".
@@ -88,6 +90,7 @@ final class BrowserSettingsStore: ObservableObject {
         playgroundEnabled = d.object(forKey: "bs.playground") as? Bool ?? true
         webKitFirstDownloads = d.object(forKey: "bs.webkitFirst") as? Bool ?? false
         backgroundPlayback = d.object(forKey: "bs.bgPlay") as? Bool ?? true
+        linkPreviews = d.object(forKey: "bs.linkPreviews") as? Bool ?? true
         extensionEnabled = d.object(forKey: "bs.extension") as? Bool ?? false
         history = Self.load(key: "bs.history")
         trustedSites = Self.load(key: "bs.trustedSites")
@@ -1173,6 +1176,14 @@ struct BrowserSettingsView: View {
 
             BSDivider()
 
+            BSActionRow(title: "Find on Page", isDisabled: url == nil) {
+                isPresented = false
+                // After the sheet is gone, so the find field can take the keyboard.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { viewModel.showFindOnPage() }
+            }
+
+            BSDivider()
+
             BSActionRow(title: "New Tab") {
                 viewModel.newTab()
                 isPresented = false
@@ -1226,6 +1237,12 @@ struct BrowserSettingsView: View {
             BSToggleRow(title: "Request Desktop Site", isOn: $store.desktopMode)
             BSDivider()
             BSToggleRow(title: "JavaScript", isOn: $store.javaScriptEnabled)
+            BSDivider()
+            BSToggleRow(
+                title: "Link Previews",
+                detail: "Touch and hold a link to preview the page",
+                isOn: $store.linkPreviews
+            )
             BSDivider()
             BSToggleRow(
                 title: "Background Playback",

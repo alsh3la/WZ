@@ -245,6 +245,17 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
     private let enqueueLock = NSLock()
     private var recentEnqueues: [String: Date] = [:]
 
+    /// Re-fetch attempts for parts the server ended early (main actor only).
+    private var shortPartRetries: [String: Int] = [:]
+
+    /// Free space for user files, as iOS reports it for important downloads.
+    static func freeSpace() -> Int64? {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let free = values.volumeAvailableCapacityForImportantUsage, free > 0 else { return nil }
+        return free
+    }
+
     init(partCount: Int = 4) {
         self.partCount = partCount
         super.init()
@@ -342,6 +353,15 @@ final class MultipartDownloadEngine: NSObject, ObservableObject {
                 download.suggestedFilename = better.lastPathComponent
                 download.destinationURL = better
             }
+        }
+
+        // Not enough room on the device: fail now, before writing a huge sparse file.
+        if let total = probeResult.totalBytes, total > 0, let free = Self.freeSpace(), total > free {
+            let need = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            let have = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+            blobStore.delete(download.destinationURL)
+            await MainActor.run { download.state = .failed("Not enough storage: needs \(need), \(have) free") }
+            return
         }
 
         guard probeResult.supportsRanges, let total = probeResult.totalBytes, total > 0 else {
@@ -753,10 +773,22 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let context = partContext(for: dataTask.taskIdentifier) else { return }
-        context.fileHandle.write(data)
+        let download = context.download
+        // The old write(_:) raises an Objective-C exception on a full disk, which crashes the app.
+        // The throwing version lets the download fail cleanly instead.
+        do {
+            try context.fileHandle.write(contentsOf: data)
+        } catch {
+            Task { @MainActor in
+                if case .failed = download.state { return }
+                download.state = .failed("Couldn't write the file. The device may be out of storage.")
+                self.resumeHelper?.setNeedsSave()
+            }
+            for c in contexts(of: download) { c.task.cancel() }   // reported as cancelled: state stays .failed
+            return
+        }
 
         let bytesReceived: Int64 = Int64(data.count)
-        let download = context.download
         let partIndex = context.partIndex
 
         Task { @MainActor in
@@ -805,6 +837,25 @@ extension MultipartDownloadEngine: URLSessionDataDelegate {
             }
 
             if let idx = download.parts.firstIndex(where: { $0.index == partIndex }) {
+                let part = download.parts[idx]
+                // The server closed a ranged part early without an error: fetch the rest instead of
+                // calling a truncated file finished. Up to 3 tries per part.
+                if download.isMultipart, part.bytesReceived < part.rangeSize {
+                    let key = "\(download.id)#\(partIndex)"
+                    let tries = self.shortPartRetries[key, default: 0]
+                    if tries < 3 {
+                        self.shortPartRetries[key] = tries + 1
+                        download.note = "Part \(partIndex + 1) ended early, continuing…"
+                        self.resumePart(download: download, part: part)
+                    } else {
+                        self.shortPartRetries[key] = nil
+                        for c in self.contexts(of: download) { c.task.cancel() }
+                        download.state = .failed("The server kept cutting the download short. Tap Retry.")
+                        self.resumeHelper?.setNeedsSave()
+                    }
+                    return
+                }
+                self.shortPartRetries["\(download.id)#\(partIndex)"] = nil
                 download.parts[idx].isComplete = true
                 download.parts[idx].bytesReceived = download.parts[idx].rangeSize
             }

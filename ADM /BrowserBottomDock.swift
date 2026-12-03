@@ -40,6 +40,8 @@ struct BrowserBottomDock<MenuItems: View>: View {
     @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject private var settings = BrowserSettingsStore.shared
     @ObservedObject private var accentTheme = AccentThemeManager.shared
+    /// Find on Page: its bar replaces the address line while open.
+    @ObservedObject private var find: FindOnPageController
     var focused: FocusState<Bool>.Binding
     /// Shows the small dot on the "…" button while downloads are running.
     let hasDownloads: Bool
@@ -56,6 +58,12 @@ struct BrowserBottomDock<MenuItems: View>: View {
     /// Drives the staggered entrance of the toolbar buttons.
     @State private var revealed = false
     @Namespace private var morph
+    /// Follows a sideways swipe on the address field (swipe to change tab).
+    @State private var swipeOffset: CGFloat = 0
+    @ObservedObject private var extras = BrowserExtras.shared
+    /// Dynamic Type: dock text grows with the system text size, capped so the strip keeps its shape.
+    @ScaledMetric(relativeTo: .body) private var typeScale: CGFloat = 1
+    private var ts: CGFloat { min(max(typeScale, 0.85), 1.35) }
 
     private let spring = Animation.spring(response: 0.4, dampingFraction: 0.84)
     /// Scroll minimize: a touch softer, like Safari.
@@ -73,6 +81,7 @@ struct BrowserBottomDock<MenuItems: View>: View {
         @ViewBuilder menuItems: () -> MenuItems
     ) {
         self.viewModel = viewModel
+        self._find = ObservedObject(wrappedValue: viewModel.findOnPage)
         self.focused = focused
         self.hasDownloads = hasDownloads
         self.onSubmit = onSubmit
@@ -86,8 +95,9 @@ struct BrowserBottomDock<MenuItems: View>: View {
     private var isFocused: Bool { focused.wrappedValue }
     private var isPrivate: Bool { viewModel.activeTabIsIncognito }
     /// Minimized while the page is scrolled down (never while typing).
-    private var isCompact: Bool { viewModel.chromeHidden && !isFocused }
-    private var showsToolbar: Bool { toolbarShown && !isFocused && !isCompact }
+    /// Never while Find on Page is open (jumping to a match scrolls the page).
+    private var isCompact: Bool { viewModel.chromeHidden && !isFocused && !find.isActive }
+    private var showsToolbar: Bool { toolbarShown && !isFocused && !isCompact && !find.isActive }
 
     // MARK: Theme (matches the ∞ button)
 
@@ -116,7 +126,10 @@ struct BrowserBottomDock<MenuItems: View>: View {
             }
 
             ZStack {
-                if isCompact {
+                if find.isActive {
+                    FindOnPageBar(controller: find, tint: themed)
+                        .transition(.opacity)
+                } else if isCompact {
                     compactPill
                         .transition(.opacity)
                 } else {
@@ -134,11 +147,12 @@ struct BrowserBottomDock<MenuItems: View>: View {
         .clipped()
         .animation(spring, value: showsToolbar)
         .animation(collapseSpring, value: isCompact)
+        .animation(spring, value: find.isActive)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isFocused)
         // Swipe the strip up / down to show / hide the toolbar (up also restores a minimized bar).
         .simultaneousGesture(
             DragGesture(minimumDistance: 14).onEnded { v in
-                guard !isFocused, abs(v.translation.width) < 60 else { return }
+                guard !isFocused, !find.isActive, abs(v.translation.width) < 60 else { return }
                 if v.translation.height < -20 {
                     if isCompact { expandFromCompact() } else { setToolbar(true) }
                 } else if v.translation.height > 20 {
@@ -185,7 +199,7 @@ struct BrowserBottomDock<MenuItems: View>: View {
                 compactIcon
                     .matchedGeometryEffect(id: "icon", in: morph)
                 Text(idleParts.host.isEmpty ? "Search" : idleParts.host)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(.system(size: 13 * ts, weight: .semibold, design: .rounded))
                     .foregroundColor(Design.textPrimary)
                     .lineLimit(1)
                     .matchedGeometryEffect(id: "host", in: morph)
@@ -216,7 +230,7 @@ struct BrowserBottomDock<MenuItems: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
         } else {
             Image(systemName: isPrivate ? "eyeglasses" : (isInsecure ? "exclamationmark.triangle.fill" : "magnifyingglass"))
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 11 * ts, weight: .bold))
                 .foregroundStyle(isInsecure ? AnyShapeStyle(Color.orange) : AnyShapeStyle(themed))
         }
     }
@@ -234,12 +248,13 @@ struct BrowserBottomDock<MenuItems: View>: View {
 
             if isFocused {
                 Button("Cancel") { focused.wrappedValue = false }
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .font(.system(size: 14 * ts, weight: .semibold, design: .rounded))
                     .foregroundStyle(themed)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
                 HStack(spacing: 2) {
-                    iconButton(viewModel.isLoading ? "xmark" : "arrow.clockwise", action: onReload)
+                    iconButton(viewModel.isLoading ? "xmark" : "arrow.clockwise",
+                               label: viewModel.isLoading ? "Stop loading" : "Reload page", action: onReload)
                     moreMenu
                 }
                 .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -281,11 +296,20 @@ struct BrowserBottomDock<MenuItems: View>: View {
             leadingIcon
                 .frame(width: 18)
                 .matchedGeometryEffect(id: "icon", in: morph)
+                .contentShape(Rectangle().inset(by: -10))
+                // Lock / warning / site icon opens Site Info (certificate, cookies, text size).
+                .highPriorityGesture(TapGesture().onEnded {
+                    guard !isFocused, viewModel.currentURL != nil else { focused.wrappedValue = true; return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    viewModel.showSiteInfo = true
+                })
+                .accessibilityAddTraits(viewModel.currentURL != nil && !isFocused ? .isButton : [])
+                .accessibilityHint(viewModel.currentURL != nil && !isFocused ? "Shows site info" : "")
 
             ZStack(alignment: .leading) {
                 TextField("Search or enter address", text: $viewModel.addressText)
                     .focused(focused)
-                    .font(.system(size: 15, design: .rounded))
+                    .font(.system(size: 15 * ts, design: .rounded))
                     .foregroundColor(Design.textPrimary)
                     .tint(fab)
                     .autocorrectionDisabled()
@@ -300,13 +324,13 @@ struct BrowserBottomDock<MenuItems: View>: View {
                     let parts = idleParts
                     HStack(spacing: 0) {
                         Text(parts.host)
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .font(.system(size: 14 * ts, weight: .semibold, design: .rounded))
                             .foregroundColor(Design.textPrimary)
                             .layoutPriority(1)
                             .matchedGeometryEffect(id: "host", in: morph)
                         if !parts.rest.isEmpty {
                             Text(parts.rest)
-                                .font(.system(size: 12, design: .rounded))
+                                .font(.system(size: 12 * ts, design: .rounded))
                                 .foregroundColor(Design.textTertiary)
                                 .truncationMode(.tail)
                         }
@@ -322,14 +346,14 @@ struct BrowserBottomDock<MenuItems: View>: View {
             if isFocused && !viewModel.addressText.isEmpty {
                 Button { viewModel.addressText = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
+                        .font(.system(size: 15 * ts))
                         .foregroundColor(Design.textTertiary)
                 }
                 .buttonStyle(.plain)
                 .transition(.scale.combined(with: .opacity))
             } else if !isFocused && isPrivate {
                 Text("PRIVATE")
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .font(.system(size: 8 * ts, weight: .bold, design: .monospaced))
                     .tracking(0.8)
                     .foregroundColor(Design.sky)
                     .padding(.horizontal, 6)
@@ -347,7 +371,33 @@ struct BrowserBottomDock<MenuItems: View>: View {
         .overlay(Capsule().stroke(fieldBorder, lineWidth: isFocused ? 1.5 : 1))
         .shadow(color: fab.opacity(isFocused ? 0.35 : 0), radius: 10, y: 2)
         .contentShape(Capsule())
+        .offset(x: swipeOffset)
         .onTapGesture { if !isFocused { focused.wrappedValue = true } }
+        // Swipe the address field sideways to go to the next / previous tab (like Safari).
+        .gesture(addressSwipe, including: isFocused ? .subviews : .all)
+        .accessibilityAction(named: "Next tab") { viewModel.switchToAdjacentTab(1) }
+        .accessibilityAction(named: "Previous tab") { viewModel.switchToAdjacentTab(-1) }
+    }
+
+    private var addressSwipe: some Gesture {
+        DragGesture(minimumDistance: 18)
+            .onChanged { v in
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+                swipeOffset = v.translation.width * 0.35
+            }
+            .onEnded { v in
+                let horizontal = abs(v.translation.width) > abs(v.translation.height) * 1.5
+                let far = abs(v.translation.width) > 70 || abs(v.predictedEndTranslation.width) > 160
+                if horizontal && far {
+                    // Swipe left = next tab, right = previous, the way the content moves.
+                    if viewModel.switchToAdjacentTab(v.translation.width < 0 ? 1 : -1) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    } else {
+                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    }
+                }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { swipeOffset = 0 }
+            }
     }
 
     private var fieldBorder: AnyShapeStyle {
@@ -360,6 +410,12 @@ struct BrowserBottomDock<MenuItems: View>: View {
     private var leadingIcon: some View {
         if isFocused {
             themedIcon("magnifyingglass", size: 12, weight: .semibold, glow: false)
+        } else if isInsecure {
+            // Before the favicon: a site icon used to hide the "not secure" warning on http:// pages.
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11 * ts, weight: .semibold))
+                .foregroundColor(.orange)
+                .accessibilityLabel("Not secure")
         } else if let favicon = viewModel.activeFavicon {
             Image(uiImage: favicon)
                 .resizable()
@@ -368,15 +424,11 @@ struct BrowserBottomDock<MenuItems: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         } else if isPrivate {
             Image(systemName: "eyeglasses")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12 * ts, weight: .semibold))
                 .foregroundColor(Design.sky)
-        } else if isInsecure {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.orange)
         } else {
             Image(systemName: "lock.fill")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11 * ts, weight: .semibold))
                 .foregroundColor(Design.textTertiary)
         }
     }
@@ -389,12 +441,12 @@ struct BrowserBottomDock<MenuItems: View>: View {
     private func themedIcon(_ symbol: String, size: CGFloat, weight: Font.Weight = .semibold,
                             enabled: Bool = true, glow: Bool = true) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: size, weight: weight))
+            .font(.system(size: size * ts, weight: weight))
             .foregroundStyle(enabled ? themed : AnyShapeStyle(DockLook.disabled))
             .shadow(color: (isPrivate ? Design.sky : fab).opacity(enabled && glow ? 0.55 : 0), radius: 5)
     }
 
-    private func iconButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             themedIcon(symbol, size: 18)
                 .frame(width: 38, height: 40)
@@ -402,21 +454,38 @@ struct BrowserBottomDock<MenuItems: View>: View {
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(BottomDockPressStyle())
+        .accessibilityLabel(label)
     }
 
     private var moreMenu: some View {
         Menu {
+            Button { viewModel.showFindOnPage() } label: {
+                Label("Find on Page", systemImage: "text.magnifyingglass")
+            }
+            .disabled(viewModel.currentURL == nil)
+            Button { viewModel.openReader() } label: {
+                Label("Reader View", systemImage: "doc.plaintext")
+            }
+            .disabled(viewModel.currentURL == nil)
+            Button { viewModel.showSiteInfo = true } label: {
+                Label("Site Info & Text Size", systemImage: "info.circle")
+            }
+            .disabled(viewModel.currentURL == nil)
+            Button { viewModel.showWatchLibrary = true } label: {
+                Label("Watch Library", systemImage: "play.tv")
+            }
             menuItems
         } label: {
             themedIcon("ellipsis", size: 19, weight: .bold)
                 .frame(width: 38, height: 40)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
-                    if hasDownloads {
-                        Circle().fill(iconGradient).frame(width: 7, height: 7).offset(x: -4, y: 6)
-                    }
+                    // Progress ring while files download; the plain dot when only finished ones are new.
+                    DownloadProgressRing(engine: viewModel.engine, tint: AnyShapeStyle(iconGradient), fallbackDot: hasDownloads)
+                        .offset(x: -3, y: 5)
                 }
         }
+        .accessibilityLabel("More")
     }
 
     // MARK: Toolbar row (behind the arrow)
@@ -425,14 +494,15 @@ struct BrowserBottomDock<MenuItems: View>: View {
         let url = viewModel.currentURL
         let saved = settings.isBookmarked(url)
         return HStack(spacing: 0) {
-            toolbarButton("chevron.left", index: 0, enabled: viewModel.canGoBack) { viewModel.goBack() }
+            toolbarButton("chevron.left", index: 0, enabled: viewModel.canGoBack, label: "Back") { viewModel.goBack() }
                 .contextMenu { historyMenu(forward: false) }
-            toolbarButton("chevron.right", index: 1, enabled: viewModel.canGoForward) { viewModel.goForward() }
+            toolbarButton("chevron.right", index: 1, enabled: viewModel.canGoForward, label: "Forward") { viewModel.goForward() }
                 .contextMenu { historyMenu(forward: true) }
 
             Group {
                 if let url {
                     ShareLink(item: url) { toolbarIcon("square.and.arrow.up") }
+                        .accessibilityLabel("Share")
                 } else {
                     toolbarIcon("square.and.arrow.up", enabled: false)
                 }
@@ -440,7 +510,7 @@ struct BrowserBottomDock<MenuItems: View>: View {
             .frame(maxWidth: .infinity)
             .reveal(index: 2, shown: revealed)
 
-            toolbarButton(saved ? "bookmark.fill" : "bookmark", index: 3) { onShowBookmarks() }
+            toolbarButton(saved ? "bookmark.fill" : "bookmark", index: 3, label: "Bookmarks") { onShowBookmarks() }
                 .contextMenu {
                     if let url {
                         Button {
@@ -454,7 +524,7 @@ struct BrowserBottomDock<MenuItems: View>: View {
             tabsButton
                 .reveal(index: 4, shown: revealed)
 
-            toolbarButton("slider.horizontal.3", index: 5) { onShowSettings() }
+            toolbarButton("slider.horizontal.3", index: 5, label: "Browser settings") { onShowSettings() }
         }
     }
 
@@ -468,7 +538,7 @@ struct BrowserBottomDock<MenuItems: View>: View {
                     .stroke(themed, lineWidth: 1.8)
                     .frame(width: 22, height: 18)
                 Text("\(viewModel.tabs.count)")
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .font(.system(size: 11 * ts, weight: .bold, design: .rounded))
                     .foregroundStyle(themed)
             }
             .shadow(color: (isPrivate ? Design.sky : fab).opacity(0.55), radius: 5)
@@ -477,9 +547,24 @@ struct BrowserBottomDock<MenuItems: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(BottomDockPressStyle())
+        .accessibilityLabel("Tabs, \(viewModel.tabs.count) open")
         .contextMenu {
             Button { viewModel.newTab() } label: {
                 Label("New Tab", systemImage: "plus.square.on.square")
+            }
+            if !extras.recentlyClosed.isEmpty {
+                Button { viewModel.reopenClosedTab() } label: {
+                    Label("Reopen Closed Tab", systemImage: "arrow.uturn.backward")
+                }
+                Menu {
+                    ForEach(extras.recentlyClosed) { closed in
+                        Button(closed.title) { viewModel.reopenClosedTab(closed.id) }
+                    }
+                    Divider()
+                    Button("Clear List", role: .destructive) { extras.clearClosed() }
+                } label: {
+                    Label("Recently Closed", systemImage: "clock.arrow.circlepath")
+                }
             }
             Button { viewModel.newTab(incognito: true) } label: {
                 Label("New Private Tab", systemImage: "eyeglasses")
@@ -522,10 +607,11 @@ struct BrowserBottomDock<MenuItems: View>: View {
             .contentShape(Rectangle())
     }
 
-    private func toolbarButton(_ symbol: String, index: Int, enabled: Bool = true,
+    private func toolbarButton(_ symbol: String, index: Int, enabled: Bool = true, label: String,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) { toolbarIcon(symbol, enabled: enabled) }
             .buttonStyle(BottomDockPressStyle())
+            .accessibilityLabel(label)
             .disabled(!enabled)
             .frame(maxWidth: .infinity)
             .reveal(index: index, shown: revealed)

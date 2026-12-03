@@ -119,6 +119,9 @@ final class LiveTransport: RecipeTransport, @unchecked Sendable {
         jar = CookieJar(seed: seedCookies)
     }
 
+    /// One session per transport: release it with the transport (it was never invalidated).
+    deinit { session.finishTasksAndInvalidate() }
+
     func send(_ request: ResolvedRequest) async throws -> ResolvedResponse {
         var req = request
         var hops = 0
@@ -152,8 +155,10 @@ final class LiveTransport: RecipeTransport, @unchecked Sendable {
                     req.body = nil
                     req.headers = req.headers.filter { !["content-type", "content-length"].contains($0.key.lowercased()) }
                 }
-                if next.host != req.url.host {
-                    req.headers = req.headers.filter { $0.key.lowercased() != "cookie" }   // let the jar decide
+                if next.host?.lowercased() != req.url.host?.lowercased() {
+                    // Another host: never forward credentials meant for the first one (cookies come from the jar).
+                    let secret: Set<String> = ["cookie", "authorization", "proxy-authorization"]
+                    req.headers = req.headers.filter { !secret.contains($0.key.lowercased()) }
                 }
                 req.url = next
                 continue

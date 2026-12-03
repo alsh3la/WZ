@@ -55,6 +55,37 @@ final class PlaygroundStore: @unchecked Sendable {
         values.isExcludedFromBackup = true
         try? root.setResourceValues(values)
         self.root = root
+        pruneBodies()
+    }
+
+    /// Deletes body files no session, draft or recipe refers to any more (deleting a session
+    /// used to leave its bodies on disk forever). Runs once at launch, on the io queue.
+    private func pruneBodies() {
+        let root = self.root
+        io.async {
+            let fm = FileManager.default
+            guard let pattern = try? NSRegularExpression(pattern: "[0-9a-f]{64}\\.txt") else { return }
+            var referenced = Set<String>()
+            for dir in ["sessions", "drafts", "recipes"] {
+                let folder = root.appendingPathComponent(dir, isDirectory: true)
+                for file in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                    guard let text = try? String(contentsOf: file, encoding: .utf8) else { return }   // unreadable: keep everything
+                    let ns = text as NSString
+                    for m in pattern.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                        referenced.insert(ns.substring(with: m.range))
+                    }
+                }
+            }
+            let bodies = root.appendingPathComponent("bodies", isDirectory: true)
+            let oneHourAgo = Date().addingTimeInterval(-3600)
+            for file in (try? fm.contentsOfDirectory(at: bodies, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            where !referenced.contains(file.lastPathComponent) {
+                // Young files may belong to a session that hasn't been saved yet.
+                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if let modified, modified > oneHourAgo { continue }
+                try? fm.removeItem(at: file)
+            }
+        }
     }
 
     // MARK: Bodies
@@ -79,10 +110,14 @@ final class PlaygroundStore: @unchecked Sendable {
 
     // MARK: Sessions
 
+    /// Encoding happens on the io queue: a 5,000-exchange session re-encoded on the main thread
+    /// every 1.5 s while recording made the page stutter.
     func save(_ session: RecordingSession) {
-        guard let data = try? encoder.encode(session) else { return }
         let url = sessionsDir.appendingPathComponent("\(session.id.uuidString).json")
-        io.async { try? data.write(to: url, options: .atomic) }
+        io.async { [encoder] in
+            guard let data = try? encoder.encode(session) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     func loadSessions() -> [RecordingSession] {
@@ -98,9 +133,11 @@ final class PlaygroundStore: @unchecked Sendable {
     // MARK: Drafts
 
     func save(_ draft: RecipeDraft) {
-        guard let data = try? encoder.encode(draft) else { return }
         let url = draftsDir.appendingPathComponent("\(draft.id.uuidString).json")
-        io.async { try? data.write(to: url, options: .atomic) }
+        io.async { [encoder] in
+            guard let data = try? encoder.encode(draft) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     func loadDrafts() -> [RecipeDraft] {
@@ -116,9 +153,11 @@ final class PlaygroundStore: @unchecked Sendable {
     // MARK: Recipes
 
     func save(_ recipe: Recipe) {
-        guard let data = try? encoder.encode(recipe) else { return }
         let url = recipesDir.appendingPathComponent("\(recipe.id.uuidString).json")
-        io.async { try? data.write(to: url, options: .atomic) }
+        io.async { [encoder] in
+            guard let data = try? encoder.encode(recipe) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     func loadRecipes() -> [Recipe] {

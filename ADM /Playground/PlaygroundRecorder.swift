@@ -150,6 +150,12 @@ final class PlaygroundRecorder: ObservableObject {
 
     private func handle(_ event: WebInspector.NetworkEvent) {
         guard isRecording else { return }
+        // The inspector follows the browser into a private tab (same inspector, new web view).
+        // Recording there would write private cookies and tokens to disk: stop instead.
+        if isPrivateTab {
+            stopRecording()
+            return
+        }
         switch event {
         case .added(let entry):   ingest(entry)
         case .updated(let entry): finalize(entry)

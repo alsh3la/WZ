@@ -1159,7 +1159,7 @@ final class StremioStreamsViewController: UIViewController, UITableViewDataSourc
 }
 // MARK: - Helpers
 
-private extension StreamItem {
+extension StreamItem {
     /// A media file a player can open directly (not an embed page).
     var isDirectMedia: Bool {
         let l = url.lowercased()

@@ -47,7 +47,7 @@ struct SavedTitle: Codable, Identifiable, Hashable {
 }
 
 /// One catalog item together with the recipe it came from.
-struct LibraryEntry: Identifiable, Hashable {
+struct WatchLibraryEntry: Identifiable, Hashable {
     var id: String { "\(recipeID.uuidString)|\(item.id)" }
     var recipeID: UUID
     var item: PGCatalogItem
@@ -111,9 +111,9 @@ final class WatchLibraryStore: ObservableObject {
 
     // MARK: My List
 
-    func isSaved(_ entry: LibraryEntry) -> Bool { myList.contains { $0.id == entry.id } }
+    func isSaved(_ entry: WatchLibraryEntry) -> Bool { myList.contains { $0.id == entry.id } }
 
-    func toggleSaved(_ entry: LibraryEntry) {
+    func toggleSaved(_ entry: WatchLibraryEntry) {
         if let i = myList.firstIndex(where: { $0.id == entry.id }) {
             myList.remove(at: i)
         } else {
@@ -270,8 +270,8 @@ struct LibraryPoster: View {
     }
 }
 
-private struct PosterCard: View {
-    let entry: LibraryEntry
+private struct WatchLibraryPosterCard: View {
+    let entry: WatchLibraryEntry
     var progress: Double? = nil
     var width: CGFloat = 112
 
@@ -324,7 +324,7 @@ struct WatchLibraryView: View {
                     if store.recipes.isEmpty {
                         emptyState
                     } else if !submitted.isEmpty {
-                        SearchResultsView(query: submitted)
+                        WatchLibrarySearchResultsView(query: submitted)
                     } else {
                         if !store.continueWatching.isEmpty { continueRow }
                         if !store.myList.isEmpty { myListRow }
@@ -350,7 +350,7 @@ struct WatchLibraryView: View {
                         .accessibilityLabel("Sources")
                 }
             }
-            .navigationDestination(for: LibraryEntry.self) { entry in
+            .navigationDestination(for: WatchLibraryEntry.self) { entry in
                 LibraryDetailView(entry: entry, onOpenInBrowser: onOpenInBrowser)
             }
             .navigationDestination(for: Recipe.self) { recipe in
@@ -382,10 +382,10 @@ struct WatchLibraryView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(store.continueWatching) { p in
-                        let entry = LibraryEntry(recipeID: p.recipeID, item: p.item)
+                        let entry = WatchLibraryEntry(recipeID: p.recipeID, item: p.item)
                         NavigationLink(value: entry) {
                             VStack(alignment: .leading, spacing: 2) {
-                                PosterCard(entry: entry, progress: p.fraction)
+                                WatchLibraryPosterCard(entry: entry, progress: p.fraction)
                                 Text(p.label).font(.caption2).foregroundColor(WL.secondary).lineLimit(1).frame(width: 112, alignment: .leading)
                             }
                         }
@@ -408,8 +408,8 @@ struct WatchLibraryView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(store.myList) { saved in
-                        let entry = LibraryEntry(recipeID: saved.recipeID, item: saved.item)
-                        NavigationLink(value: entry) { PosterCard(entry: entry) }
+                        let entry = WatchLibraryEntry(recipeID: saved.recipeID, item: saved.item)
+                        NavigationLink(value: entry) { WatchLibraryPosterCard(entry: entry) }
                             .buttonStyle(.plain)
                     }
                 }
@@ -472,8 +472,8 @@ private struct RecipeRow: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(items, id: \.id) { item in
-                            NavigationLink(value: LibraryEntry(recipeID: recipe.id, item: item)) {
-                                PosterCard(entry: LibraryEntry(recipeID: recipe.id, item: item))
+                            NavigationLink(value: WatchLibraryEntry(recipeID: recipe.id, item: item)) {
+                                WatchLibraryPosterCard(entry: WatchLibraryEntry(recipeID: recipe.id, item: item))
                             }
                             .buttonStyle(.plain)
                         }
@@ -517,8 +517,8 @@ private struct RecipeGridView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 18) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    NavigationLink(value: LibraryEntry(recipeID: recipe.id, item: item)) {
-                        PosterCard(entry: LibraryEntry(recipeID: recipe.id, item: item), width: 104)
+                    NavigationLink(value: WatchLibraryEntry(recipeID: recipe.id, item: item)) {
+                        WatchLibraryPosterCard(entry: WatchLibraryEntry(recipeID: recipe.id, item: item), width: 104)
                     }
                     .buttonStyle(.plain)
                     .onAppear { if index >= items.count - 6 { Task { await loadMore() } } }
@@ -552,7 +552,7 @@ private struct RecipeGridView: View {
 }
 
 /// One query on every visible recipe with a search step, in parallel; results grouped by source.
-private struct SearchResultsView: View {
+private struct WatchLibrarySearchResultsView: View {
     let query: String
     @ObservedObject private var store = WatchLibraryStore.shared
     @State private var results: [UUID: [PGCatalogItem]] = [:]
@@ -574,8 +574,8 @@ private struct SearchResultsView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 12) {
                                 ForEach(list, id: \.id) { item in
-                                    NavigationLink(value: LibraryEntry(recipeID: recipe.id, item: item)) {
-                                        PosterCard(entry: LibraryEntry(recipeID: recipe.id, item: item))
+                                    NavigationLink(value: WatchLibraryEntry(recipeID: recipe.id, item: item)) {
+                                        WatchLibraryPosterCard(entry: WatchLibraryEntry(recipeID: recipe.id, item: item))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -649,7 +649,7 @@ private struct SourcesSheet: View {
 // MARK: - Detail
 
 struct LibraryDetailView: View {
-    let entry: LibraryEntry
+    let entry: WatchLibraryEntry
     let onOpenInBrowser: (URL) -> Void
     @ObservedObject private var store = WatchLibraryStore.shared
     @State private var meta: MetaItem?
@@ -849,7 +849,7 @@ struct LibraryDetailView: View {
 // MARK: - Streams
 
 private struct StreamPickerSheet: View {
-    let entry: LibraryEntry
+    let entry: WatchLibraryEntry
     let videoID: String
     let label: String
     let onOpenInBrowser: (URL) -> Void

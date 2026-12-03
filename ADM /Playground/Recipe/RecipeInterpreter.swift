@@ -95,7 +95,25 @@ final class RecipeInterpreter: @unchecked Sendable {
         }
         for s in recipe.steps where s.role == role { try add(s.id) }
         guard !needed.isEmpty else { throw RecipeError.noStep(role) }
-        return recipe.steps.filter { needed.contains($0.id) }      // declared order is execution order
+        return ordered(recipe.steps.filter { needed.contains($0.id) })
+    }
+
+    /// Declared order, except that a step always runs after the steps it depends on
+    /// (a step declared before its dependency used to run first and see no values).
+    private func ordered(_ steps: [RecipeStep]) -> [RecipeStep] {
+        var byID: [String: RecipeStep] = [:]
+        for s in steps where byID[s.id] == nil { byID[s.id] = s }
+        var done = Set<String>(), visiting = Set<String>()
+        var out: [RecipeStep] = []
+        func visit(_ s: RecipeStep) {
+            guard !done.contains(s.id), visiting.insert(s.id).inserted else { return }   // a cycle keeps declared order
+            let deps = (s.dependsOn ?? []) + [s.foreach?.sourceStepID].compactMap { $0 }
+            for d in deps { if let dep = byID[d] { visit(dep) } }
+            visiting.remove(s.id)
+            if done.insert(s.id).inserted { out.append(s) }
+        }
+        steps.forEach(visit)
+        return out
     }
 
     /// Runs `stepID` and everything it needs; returns that step's items and the variables at that point
@@ -112,7 +130,7 @@ final class RecipeInterpreter: @unchecked Sendable {
         }
         try add(stepID)
         var state = RunState(vars: (recipe.variables ?? [:]).merging(inputs) { _, new in new })
-        for step in recipe.steps where needed.contains(step.id) { try await execute(step, state: &state) }
+        for step in ordered(recipe.steps.filter { needed.contains($0.id) }) { try await execute(step, state: &state) }
         return (state.items[stepID] ?? [], state.vars)
     }
 

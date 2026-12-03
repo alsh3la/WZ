@@ -77,6 +77,14 @@ struct BrowserTabsView: View {
     @State private var appeared = false
     /// Confirmation before closing every tab in the current group.
     @State private var showClearConfirm = false
+    /// Tab groups + search (BrowserEnhancements.swift). nil = all tabs.
+    @ObservedObject private var extras = BrowserExtras.shared
+    @State private var selectedGroup: TabGroup.ID?
+    @State private var query = ""
+    @State private var showNewGroup = false
+    @State private var newGroupName = ""
+    /// Tab to move into the group being created from its card's menu.
+    @State private var tabForNewGroup: BrowserTab.ID?
 
     // Two big columns so the thumbnails read like Safari's tab cards.
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
@@ -91,7 +99,22 @@ struct BrowserTabsView: View {
     }
 
     private var visibleTabs: [BrowserTab] {
-        viewModel.tabs.filter { $0.isIncognito == showPrivate }
+        var list = viewModel.tabs.filter { $0.isIncognito == showPrivate }
+        if !showPrivate, let gid = selectedGroup {
+            list = list.filter { extras.groupOfTab[$0.id] == gid }
+        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            list = list.filter { tab in
+                tab.displayTitle.lowercased().contains(q)
+                    || (tab.url?.absoluteString.lowercased().contains(q) ?? false)
+                    || tab.addressText.lowercased().contains(q)
+            }
+        }
+        return list
+    }
+    private var isFiltering: Bool {
+        !query.trimmingCharacters(in: .whitespaces).isEmpty || (!showPrivate && selectedGroup != nil)
     }
     private var normalCount: Int { viewModel.tabs.filter { !$0.isIncognito }.count }
     private var privateCount: Int { viewModel.tabs.filter { $0.isIncognito }.count }
@@ -102,8 +125,13 @@ struct BrowserTabsView: View {
                 (showPrivate ? Color(red: 0.04, green: 0.07, blue: 0.14) : Color.black)
                     .ignoresSafeArea()
 
+                VStack(spacing: 0) {
+                if !showPrivate && (normalCount > 1 || !extras.tabGroups.isEmpty) {
+                    groupBar
+                }
                 if visibleTabs.isEmpty {
                     emptyState
+                        .frame(maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 14) {
@@ -113,10 +141,21 @@ struct BrowserTabsView: View {
                                     isActive: tab.id == viewModel.activeTabID,
                                     isOpening: openingID == tab.id,
                                     othersOpening: openingID != nil && openingID != tab.id,
+                                    group: tab.isIncognito ? nil : extras.group(of: tab.id),
+                                    groups: tab.isIncognito ? [] : extras.tabGroups,
                                     onSelect: { open(tab) },
                                     onClose: {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         withAnimation(spring) { viewModel.closeTab(tab.id) }
+                                    },
+                                    onMove: { gid in
+                                        UISelectionFeedbackGenerator().selectionChanged()
+                                        withAnimation(spring) { extras.assign(tab.id, to: gid) }
+                                    },
+                                    onNewGroup: {
+                                        tabForNewGroup = tab.id
+                                        newGroupName = ""
+                                        showNewGroup = true
                                     }
                                 )
                                 .transition(.asymmetric(
@@ -142,7 +181,9 @@ struct BrowserTabsView: View {
                         .animation(spring, value: visibleTabs.map(\.id))
                     }
                 }
+                }
             }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search Tabs")
             .overlay(alignment: .bottom) {
                 if !visibleTabs.isEmpty { clearAllBar }
             }
@@ -164,7 +205,11 @@ struct BrowserTabsView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        withAnimation(spring) { viewModel.newTab(incognito: showPrivate) }
+                        withAnimation(spring) {
+                            let id = viewModel.newTab(incognito: showPrivate)
+                            // A group is showing: the new tab joins it.
+                            if !showPrivate, let gid = selectedGroup { extras.assign(id, to: gid) }
+                        }
                         // Let the new card pop into the grid before the grid closes.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { isPresented = false }
                     } label: {
@@ -181,6 +226,19 @@ struct BrowserTabsView: View {
         // Extend to the screen's bottom edge so `totalBottomInset` is exact whether or not
         // the host's safe-area inset propagates into this overlay.
         .ignoresSafeArea(.container, edges: .bottom)
+        .alert("New Tab Group", isPresented: $showNewGroup) {
+            TextField("Name", text: $newGroupName)
+            Button("Create") {
+                if let group = extras.addGroup(named: newGroupName) {
+                    if let tab = tabForNewGroup { extras.assign(tab, to: group.id) }
+                    withAnimation(spring) { selectedGroup = group.id }
+                }
+                tabForNewGroup = nil
+            }
+            Button("Cancel", role: .cancel) { tabForNewGroup = nil }
+        } message: {
+            Text("Group tabs by topic, like Work or Shopping.")
+        }
         .confirmationDialog(
             showPrivate ? "Close all \(privateCount) private tabs?" : "Close all \(normalCount) tabs?",
             isPresented: $showClearConfirm,
@@ -237,12 +295,75 @@ struct BrowserTabsView: View {
         }
     }
 
+    /// "All" + one chip per group + "New Group". Long-press a group to delete it.
+    private var groupBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                groupChip(title: "All", color: nil, count: normalCount, selected: selectedGroup == nil) {
+                    selectedGroup = nil
+                }
+                ForEach(extras.tabGroups) { group in
+                    let count = viewModel.tabs.filter { !$0.isIncognito && extras.groupOfTab[$0.id] == group.id }.count
+                    groupChip(title: group.name, color: group.color, count: count, selected: selectedGroup == group.id) {
+                        selectedGroup = group.id
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            withAnimation(spring) {
+                                if selectedGroup == group.id { selectedGroup = nil }
+                                extras.deleteGroup(group.id)
+                            }
+                        } label: {
+                            Label("Delete Group (keeps tabs)", systemImage: "trash")
+                        }
+                    }
+                }
+                Button {
+                    tabForNewGroup = nil
+                    newGroupName = ""
+                    showNewGroup = true
+                } label: {
+                    Label("New Group", systemImage: "plus")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white.opacity(0.7))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .overlay(Capsule().stroke(Color.white.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func groupChip(title: String, color: Color?, count: Int, selected: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(spring) { action() }
+        } label: {
+            HStack(spacing: 6) {
+                if let color { Circle().fill(color).frame(width: 8, height: 8) }
+                Text(title).font(.system(size: 13, weight: .semibold, design: .rounded))
+                Text("\(count)").font(.system(size: 11, weight: .bold, design: .rounded)).opacity(0.6)
+            }
+            .foregroundColor(selected ? .black : .white)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Capsule().fill(selected ? AnyShapeStyle(color ?? Color.white) : AnyShapeStyle(Color.white.opacity(0.08))))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(count) tabs")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: showPrivate ? "eyeglasses" : "square.on.square")
                 .font(.system(size: 30, weight: .light))
                 .foregroundColor(showPrivate ? Self.sky : .white.opacity(0.4))
-            Text(showPrivate ? "No private tabs" : "No tabs open")
+            Text(isFiltering ? "No matching tabs" : (showPrivate ? "No private tabs" : "No tabs open"))
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundColor(.white.opacity(0.5))
             if showPrivate {
@@ -261,8 +382,12 @@ private struct BrowserTabCard: View {
     let isActive: Bool
     var isOpening: Bool = false
     var othersOpening: Bool = false
+    var group: TabGroup? = nil
+    var groups: [TabGroup] = []
     let onSelect: () -> Void
     let onClose: () -> Void
+    var onMove: (TabGroup.ID?) -> Void = { _ in }
+    var onNewGroup: () -> Void = {}
 
     private static let cyan = Color(red: 0.36, green: 0.82, blue: 0.98)
     private static let sky = Color(red: 0.27, green: 0.55, blue: 1.0)
@@ -292,6 +417,10 @@ private struct BrowserTabCard: View {
             }
 
             HStack(spacing: 5) {
+                if let group {
+                    Capsule().fill(group.color).frame(width: 4, height: 12)
+                        .accessibilityLabel("Group \(group.name)")
+                }
                 faviconView
                 Text(tab.displayTitle)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
@@ -322,10 +451,30 @@ private struct BrowserTabCard: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .contextMenu {
+            if !tab.isIncognito {
+                Menu {
+                    ForEach(groups) { g in
+                        Button { onMove(g.id) } label: {
+                            if g.id == group?.id { Label(g.name, systemImage: "checkmark") } else { Text(g.name) }
+                        }
+                    }
+                    if group != nil {
+                        Button { onMove(nil) } label: { Label("Remove from Group", systemImage: "minus.circle") }
+                    }
+                    Divider()
+                    Button(action: onNewGroup) { Label("New Group…", systemImage: "plus") }
+                } label: {
+                    Label("Move to Group", systemImage: "folder")
+                }
+            }
             Button(role: .destructive, action: onClose) {
                 Label("Close Tab", systemImage: "xmark")
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(tab.displayTitle)\(isActive ? ", current tab" : "")")
+        .accessibilityAction(named: "Close tab", onClose)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isActive)
     }
 

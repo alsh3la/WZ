@@ -137,6 +137,9 @@
 		53A0C8AA308CA318005E3AAE /* ExtractionSuggestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */; };
 		53A0C8AE308D1192005E3AAE /* StremioPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */; };
 		53A0C8B0308D291D005E3AAE /* StremioRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A0C8AF308D291C005E3AAE /* StremioRules.swift */; };
+		53A9438330BCE4DF00E60CBC /* LinkPreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A9438230BCE4DF00E60CBC /* LinkPreviewController.swift */; };
+		53A9438530BCE62F00E60CBC /* FindOnPageController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A9438430BCE62F00E60CBC /* FindOnPageController.swift */; };
+		53A9438930BD74A400E60CBC /* SearchEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53A9438830BD74A400E60CBC /* SearchEngine.swift */; };
 		53AA9D8C308D8C1500FDDCBE /* BrowserPick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53AA9D8B308D8C1500FDDCBE /* BrowserPick.swift */; };
 		53C4571830A59EF9000F615F /* BrowserHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C4571730A59EF9000F615F /* BrowserHomeView.swift */; };
 		53C4571A30A5A427000F615F /* HomeFavorite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C4571930A5A427000F615F /* HomeFavorite.swift */; };
@@ -445,6 +448,9 @@
 		53A0C8A9308CA318005E3AAE /* ExtractionSuggestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtractionSuggestion.swift; sourceTree = "<group>"; };
 		53A0C8AD308D1192005E3AAE /* StremioPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremioPreviewViewController.swift; sourceTree = "<group>"; };
 		53A0C8AF308D291C005E3AAE /* StremioRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremioRules.swift; sourceTree = "<group>"; };
+		53A9438230BCE4DF00E60CBC /* LinkPreviewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkPreviewController.swift; sourceTree = "<group>"; };
+		53A9438430BCE62F00E60CBC /* FindOnPageController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindOnPageController.swift; sourceTree = "<group>"; };
+		53A9438830BD74A400E60CBC /* SearchEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchEngine.swift; sourceTree = "<group>"; };
 		53AA9D8B308D8C1500FDDCBE /* BrowserPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPick.swift; sourceTree = "<group>"; };
 		53C4571730A59EF9000F615F /* BrowserHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserHomeView.swift; sourceTree = "<group>"; };
 		53C4571930A5A427000F615F /* HomeFavorite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeFavorite.swift; sourceTree = "<group>"; };
@@ -1194,6 +1200,9 @@
 		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
 			isa = PBXGroup;
 			children = (
+				53A9438830BD74A400E60CBC /* SearchEngine.swift */,
+				53A9438430BCE62F00E60CBC /* FindOnPageController.swift */,
+				53A9438230BCE4DF00E60CBC /* LinkPreviewController.swift */,
 				539CE27630BB6DA500C9C109 /* BrowserPageExport.swift */,
 				5320CD1430AD01FD00D693AA /* TopColorSniffer.swift */,
 				5320CD1230ACF86F00D693AA /* BrowserBottomDock.swift */,
@@ -1504,6 +1513,7 @@
 				F5EDA0EDD6D6F243E76D0E40 /* AppHeaderTheme.swift in Sources */,
 				E8EC7828D5D7FE66CC2EC817 /* AppSettingsStore+Export.swift in Sources */,
 				5377B8F8308308F400F2DE8B /* BookmarkNode.swift in Sources */,
+				53A9438930BD74A400E60CBC /* SearchEngine.swift in Sources */,
 				534CAB8E30961BE00027DA51 /* AppGroupResolver.swift in Sources */,
 				5377B8EE3082DA8E00F2DE8B /* DriveMusicLibrary.swift in Sources */,
 				5377B8F43082E5D600F2DE8B /* MusicOnline.swift in Sources */,
@@ -1553,6 +1563,7 @@
 				B05111F8B8C9891945C7A31A /* CobaltTurnstileSheet.swift in Sources */,
 				F3AD641D91E2CF4AD025035D /* CobaltView.swift in Sources */,
 				53A0C67F308C85F1005E3AAE /* JSONPathBuilder.swift in Sources */,
+				53A9438330BCE4DF00E60CBC /* LinkPreviewController.swift in Sources */,
 				53A0C680308C85F1005E3AAE /* RecipeAddonModels.swift in Sources */,
 				53C4571830A59EF9000F615F /* BrowserHomeView.swift in Sources */,
 				53A0C681308C85F1005E3AAE /* PlaygroundRecorder.swift in Sources */,
@@ -1627,6 +1638,7 @@
 				53F81C2A30B34C530033AACF /* GitHubUploadItem.swift in Sources */,
 				17C185EFE41D47CDB96C45C3 /* GameHubSection.swift in Sources */,
 				53FB577D309EE94A00830974 /* PlayerTheme.swift in Sources */,
+				53A9438530BCE62F00E60CBC /* FindOnPageController.swift in Sources */,
 				53A0C8AE308D1192005E3AAE /* StremioPreviewViewController.swift in Sources */,
 				53F92957308964B70079E1A5 /* LyricsEmbedder.swift in Sources */,
 				F2CD1551599904444E608CCD /* GoogleKeychain.swift in Sources */,

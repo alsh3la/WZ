@@ -27,6 +27,8 @@ struct GreasyForkScriptMetadata: Sendable {
     var grants: [String] = []
     /// `@require` URLs: fetched at install / update and run before the script.
     var requires: [String] = []
+    /// `@connect` hosts GM_xmlhttpRequest may reach ("*" = any, "self" = the page's own site).
+    var connects: [String] = []
     var updateURL: String?
     var downloadURL: String?
     var homepageURL: String?
@@ -70,6 +72,7 @@ struct GreasyForkScriptMetadata: Sendable {
             case "run-at":                                 meta.runAt = value
             case "grant":                                  meta.grants.append(value)
             case "require":                                meta.requires.append(value)
+            case "connect":                                meta.connects.append(value.lowercased())
             case "updateURL":                              meta.updateURL = value
             case "downloadURL", "installURL":              meta.downloadURL = value
             case "homepage", "homepageURL", "website", "source": meta.homepageURL = value
