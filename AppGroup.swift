@@ -14,7 +14,7 @@
 //  Wz.entitlements and ShareExtension.entitlements. When sideloaded
 //  (SideStore/AltStore), the signed group gets a team suffix, so the ID is
 //  resolved from the embedded provisioning profile and falls back to the literal.
-//
+// RS
 
 import Foundation
 
