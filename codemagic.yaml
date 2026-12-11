@@ -1,0 +1,43 @@
+# codemagic.yaml  (repo root of alsh3la/WZ)
+# Unsigned IPA on Codemagic Mac mini M2 (500 free min/month, personal account).
+# Start manually from codemagic.io, or push a tag like v1.2.3.
+
+workflows:
+  ios-unsigned:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      cocoapods: default
+      vars:
+        WORKSPACE: Wz.xcworkspace
+        SCHEME: Wz
+        CONFIGURATION: Debug          # Release for optimized builds
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/Pods
+        - $HOME/Library/Caches/CocoaPods
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'v*'
+    scripts:
+      - name: pod install
+        script: pod install
+      - name: Build (no signing)
+        script: |
+          xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
+            -quiet build
+      - name: Package .ipa
+        script: |
+          APP=$(find "build/Build/Products/${CONFIGURATION}-iphoneos" -maxdepth 1 -name "*.app" | head -1)
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry "${SCHEME}-unsigned.ipa" Payload
+    artifacts:
+      - "*.ipa"
