@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5889EA177DE3F63F24A4E3E7 /* AppGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */; };
+		8748D83D6420738B1572495D /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
 		036EF53FAFE7ABC39B08A238 /* SubDLFileBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CDBB8CA123227C7CFEA2AC /* SubDLFileBridge.swift */; };
 		0680FED082F41D97B5972109 /* LibraryAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F4B5F38ACA7AA96064DFAF4 /* LibraryAction.swift */; };
 		076D2E03DCAAA99A8B03537F /* WeaponCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEA818D728A313B7F9AC1DE0 /* WeaponCategory.swift */; };
@@ -1500,6 +1502,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8748D83D6420738B1572495D /* AppGroup.swift in Sources */,
+				5889EA177DE3F63F24A4E3E7 /* AppGroupResolver.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
