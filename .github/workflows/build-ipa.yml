@@ -6,6 +6,12 @@ name: Build unsigned IPA
 
 on:
   workflow_dispatch:        # Actions tab -> Run workflow
+    inputs:
+      configuration:
+        description: 'Debug = fast build for testing, Release = optimized'
+        type: choice
+        options: [Debug, Release]
+        default: Debug
   pull_request:             # builds every PR (remove if you want to save minutes)
   push:
     tags: ['v*']            # or push a tag like v1.2.3
@@ -14,7 +20,8 @@ env:
   SCHEME: Wz                         # shared scheme -> builds Grim.app
   PROJECT: Grim.xcodeproj
   WORKSPACE: Wz.xcworkspace          # CocoaPods workspace (Pods/ is generated in CI)
-  CONFIGURATION: Release
+  # manual run -> chosen input; tags -> Release; PRs -> Debug (fastest)
+  CONFIGURATION: ${{ inputs.configuration || (startsWith(github.ref, 'refs/tags/') && 'Release') || 'Debug' }}
 
 jobs:
   build:
@@ -62,6 +69,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            -showBuildTimingSummary \
             -quiet build
 
       - name: Package .ipa
