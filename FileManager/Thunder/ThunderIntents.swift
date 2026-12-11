@@ -143,5 +143,9 @@ nonisolated struct ThunderShortcuts: AppShortcutsProvider {
         AppShortcut(intent: FindDuplicatesIntent(),
                     phrases: ["Find duplicates in \(.applicationName)"],
                     shortTitle: "Find Duplicates", systemImageName: "square.on.square")
+        // Drop (DropTransfer.swift): clipboard → paired PC / Mac
+        AppShortcut(intent: SendClipboardToPCIntent(),
+                    phrases: ["Send clipboard to PC with \(.applicationName)", "Send my clipboard with \(.applicationName)"],
+                    shortTitle: "Send Clipboard to PC", systemImageName: "doc.on.clipboard")
     }
 }
