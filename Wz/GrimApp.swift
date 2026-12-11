@@ -61,6 +61,9 @@ struct Wz: App {
                     await ThunderModel.shared.recoverAtLaunch()
                     ThunderAutomation.shared.start()
                     await DriveSyncEngine.shared.autoSyncIfDue()
+                    // Drop: listen while Grim is open, so clipboard text and files from the PC/Mac arrive.
+                    LibraryDropView.configureDrop()
+                    DropSession.shared.appBecameActive()
                 }
                 .onOpenURL { url in
                     // A .thunder rules file opened from Files / the share sheet (opened in place).
@@ -81,6 +84,7 @@ struct Wz: App {
                 Task { await APIKeyStatusCenter.shared.syncNow(.foreground) }
                 // Bookmarks saved from the share sheet while Grim was closed.
                 Task { @MainActor in BookmarkStore.shared.importPending() }
+                DropSession.shared.appBecameActive()
             }
             if newPhase == .background {
                 // BGTaskScheduler only holds one pending request per
@@ -91,6 +95,7 @@ struct Wz: App {
                 BackgroundRefreshScheduler.shared.scheduleNextRefresh()
                 RSSBackgroundRefresh.schedule()
                 Task { ThunderAutomation.scheduleBackgroundTask(await ThunderStore.shared.rules()) }
+                DropSession.shared.appEnteredBackground()
             }
         }
     }

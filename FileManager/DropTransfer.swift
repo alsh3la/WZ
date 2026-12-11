@@ -16,6 +16,7 @@
 //    other device's identity key (not its name), so later connections are silent and can't be spoofed.
 //  - Heartbeat: ping every 5 s, connection dropped after 20 s of silence.
 //  - Receiver checks free space before accepting and verifies SHA-256 after receiving.
+//  - Clipboard: a `clip` record carries text; the receiver puts it on its clipboard and replies `done`.
 //
 //  Info.plist (both apps):
 //    NSLocalNetworkUsageDescription = "Send files between your devices."
@@ -30,6 +31,9 @@ import CryptoKit
 import Security
 #if os(iOS)
 import UIKit
+import AppIntents
+#else
+import AppKit
 #endif
 
 // MARK: - Models
@@ -64,6 +68,7 @@ struct DropInvite: Identifiable {
 
 enum DropError: LocalizedError {
     case closed, badFrame, declined(String), notConnected, outdated(String), tampered, rejected(String), cancelled
+    case timedOut, noPairedDevice, emptyClipboard
 
     var errorDescription: String? {
         switch self {
@@ -75,6 +80,9 @@ enum DropError: LocalizedError {
         case .tampered: "Couldn't verify data from the other device, so the connection was closed."
         case .rejected(let reason): reason
         case .cancelled: "Cancelled."
+        case .timedOut: "The other device didn't answer in time."
+        case .noPairedDevice: "No paired device found. Open Drop on your PC or Mac (same Wi-Fi) and pair once from Grim › Mac Drop."
+        case .emptyClipboard: "The clipboard has no text."
         }
     }
 }
@@ -87,12 +95,14 @@ enum DropWire {
     static let chunk = 256 * 1024
     static let maxHeader = 64 * 1024
     static let maxRecord = chunk + 64 * 1024
+    static let maxClipBytes = 200_000
 
     enum Kind: UInt8 {
         case hello = 1, accept = 2, decline = 3
         case offer = 4, data = 5, end = 6
         case ready = 7, reject = 8, done = 9, failed = 10
         case ping = 11
+        case clip = 12              // {id, text, ts}  → done
     }
 
     struct Header: Codable, Sendable {
@@ -104,6 +114,8 @@ enum DropWire {
         var id: String?
         var sha: String?        // SHA-256, lowercase hex
         var reason: String?
+        var text: String?       // clipboard text
+        var ts: Int64?          // when it was copied, ms since 1970
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -133,6 +145,32 @@ enum DropWire {
     /// Byte-wise UTF-8 order, identical on every platform. The lower name dials.
     static func precedes(_ a: String, _ b: String) -> Bool {
         Array(a.utf8).lexicographicallyPrecedes(Array(b.utf8))
+    }
+}
+
+/// Text that arrived from another device's clipboard.
+struct DropClip: Equatable, Sendable {
+    let text: String
+    let from: String
+    let date: Date
+}
+
+enum DropClipboard {
+    @MainActor static func write(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+
+    /// Cuts text to what fits in one record.
+    static func fit(_ text: String) -> String {
+        guard text.utf8.count > DropWire.maxClipBytes else { return text }
+        var cut = text
+        while cut.utf8.count > DropWire.maxClipBytes { cut = String(cut.prefix(cut.count * 9 / 10)) }
+        return cut
     }
 }
 
@@ -530,11 +568,24 @@ final class DropSession: ObservableObject {
     @Published private(set) var isRunning = false
     @Published var pendingInvite: DropInvite?
     @Published var lastError: String?
+    /// Last text received from another device's clipboard.
+    @Published private(set) var lastClip: DropClip?
+    /// Keep Drop on while the app is open, so clipboard text from other devices arrives.
+    @Published var clipboardSync: Bool = UserDefaults.standard.object(forKey: "drop.clipboardSync") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(clipboardSync, forKey: "drop.clipboardSync")
+            if clipboardSync { start() }
+        }
+    }
 
     /// Where received files are saved. Set before `start()`.
     nonisolated(unsafe) var receiveDirectory: URL = FileManager.default.temporaryDirectory
     /// Called on the main actor after a file was saved.
     var onFileReceived: (@MainActor (URL) -> Void)?
+    /// Called on the main actor after clipboard text was received (and put on the clipboard).
+    var onClipReceived: (@MainActor (DropClip) -> Void)?
+    /// false while a Shortcut runs in the background: unpaired devices are declined instead of asking.
+    private var interactive = true
 
     nonisolated let deviceName: String
     private nonisolated let identity: P256.KeyAgreement.PrivateKey
@@ -628,6 +679,16 @@ final class DropSession: ObservableObject {
         connected = []
         connecting = []
         isRunning = false
+    }
+
+    /// App came to the foreground: start listening if clipboard sync is on.
+    func appBecameActive() {
+        if clipboardSync { start() }
+    }
+
+    /// App went to the background: iOS suspends it anyway, so stop unless a file is still moving.
+    func appEnteredBackground() {
+        if !transfers.contains(where: { $0.state == .active }) { stop() }
     }
 
     func invite(_ peer: DropPeer) {
@@ -725,6 +786,8 @@ final class DropSession: ObservableObject {
         let answer: DropAnswer
         if isTrusted(handshake.fingerprint) {
             answer = .allowOnce
+        } else if !interactive {
+            answer = .decline                            // no one to ask (Shortcut in the background)
         } else {
             answer = await ask(DropPeer(displayName: handshake.peerName), code: handshake.code)
         }
@@ -775,6 +838,70 @@ final class DropSession: ObservableObject {
         links[name] = nil
         sendQueues[name] = nil
         connected.removeAll { $0.displayName == name }
+    }
+
+    // MARK: Clipboard
+
+    /// Sends text to every connected device; returns the names that confirmed it.
+    @discardableResult
+    func sendClipboard(_ text: String) async -> [String] {
+        let value = DropClipboard.fit(text)
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        var delivered: [String] = []
+        for (name, link) in links {
+            let id = UUID().uuidString
+            let reply = link.expectReply(id)
+            let timer = Task {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                reply.fulfill(.failure(DropError.timedOut))
+            }
+            do {
+                try await link.send(.clip, .init(id: id, text: value, ts: stamp))
+                let (kind, _) = try await reply.wait()
+                if kind == .done { delivered.append(name) }
+            } catch {}
+            timer.cancel()
+        }
+        return delivered
+    }
+
+    /// For Shortcuts / Back Tap while Grim is closed: connects to paired devices only, sends, then stops.
+    func sendClipboardInBackground(_ text: String, timeout seconds: Double = 15) async throws -> [String] {
+        let wasRunning = isRunning
+        interactive = false
+        start()
+        defer {
+            interactive = true
+            if !wasRunning && !transfers.contains(where: { $0.state == .active }) { stop() }
+        }
+
+        var tried: Set<String> = []
+        let deadline = Date().addingTimeInterval(seconds)
+        while connected.isEmpty && Date() < deadline {
+            for peer in nearby where !tried.contains(peer.displayName) {
+                tried.insert(peer.displayName)
+                invite(peer)
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        guard !connected.isEmpty else { throw DropError.noPairedDevice }
+        let names = await sendClipboard(text)
+        guard !names.isEmpty else { throw DropError.timedOut }
+        return names
+    }
+
+    /// Puts received text on the clipboard, unless it is a copy we already applied (sent again on reconnect).
+    private func receiveClip(_ text: String, from peer: String, ts: Int64?) {
+        let key = "drop.lastClipTs"
+        var applied = UserDefaults.standard.dictionary(forKey: key) as? [String: Int64] ?? [:]
+        if let ts, let seen = applied[peer], ts <= seen { return }
+        if let ts { applied[peer] = ts; UserDefaults.standard.set(applied, forKey: key) }
+
+        let clip = DropClip(text: text, from: peer,
+                            date: ts.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date())
+        lastClip = clip
+        DropClipboard.write(text)
+        onClipReceived?(clip)
     }
 
     // MARK: Sending
@@ -899,6 +1026,12 @@ final class DropSession: ObservableObject {
                     incoming = nil
                     try await endReceiving(file, sha: header.sha, over: link)
 
+                case .control(.clip, let header):
+                    guard let text = header.text else { throw DropError.badFrame }
+                    let ts = header.ts
+                    await MainActor.run { self.receiveClip(text, from: peer, ts: ts) }
+                    if let id = header.id { try await link.send(.done, .init(id: id)) }
+
                 case .control(let kind, let header) where [.ready, .reject, .done, .failed].contains(kind):
                     if let id = header.id { link.deliver(id, kind, header) }
 
@@ -1012,3 +1145,31 @@ final class DropSession: ObservableObject {
         return dest
     }
 }
+
+// MARK: - Shortcut: send the clipboard without opening Grim
+
+#if os(iOS)
+/// Shortcuts › "Send Clipboard to PC". Runs in the background, so it works from Back Tap,
+/// the Action button or the share sheet. Only paired devices are used.
+nonisolated struct SendClipboardToPCIntent: AppIntent {
+    static var title: LocalizedStringResource { "Send Clipboard to PC" }
+    static var description: IntentDescription {
+        IntentDescription("Sends text to your paired PC or Mac running Drop on the same Wi-Fi. Leave Text empty to send the clipboard.")
+    }
+    static var openAppWhenRun: Bool { false }
+
+    @Parameter(title: "Text") var text: String?
+
+    static var parameterSummary: some ParameterSummary { Summary("Send \(\.$text) to PC") }
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        var value = text ?? ""
+        if value.isEmpty { value = await MainActor.run { UIPasteboard.general.string } ?? "" }
+        guard !value.isEmpty else { throw DropError.emptyClipboard }
+        let names = try await DropSession.shared.sendClipboardInBackground(value)
+        return .result(dialog: "Sent to \(names.joined(separator: ", ")).")
+    }
+}
+#endif

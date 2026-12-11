@@ -23,6 +23,18 @@ struct LibraryDropView: View {
     @State private var showImporter = false
     @State private var showLocalPicker = false
     @State private var errorText: String?
+    @State private var clipStatus: String?
+
+    /// Where Drop saves files and what happens after one arrives. Called at launch and when this view opens.
+    static func configureDrop() {
+        let drop = DropSession.shared
+        drop.receiveDirectory = inbox
+        drop.onFileReceived = { url in
+            NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
+            // Thunder "On Import" rules
+            ThunderEventBus.shared.post(.imported([url], into: url.deletingLastPathComponent()))
+        }
+    }
 
     /// Documents/Mac Drop (created on demand).
     static var inbox: URL {
@@ -47,6 +59,9 @@ struct LibraryDropView: View {
 
                     LibrarySectionLabel("Send").padding(.top, 10)
                     dropZone
+
+                    LibrarySectionLabel("Clipboard").padding(.top, 10)
+                    clipboardCard
 
                     if !drop.transfers.isEmpty {
                         HStack {
@@ -113,17 +128,12 @@ struct LibraryDropView: View {
         .preferredColorScheme(.dark)
         .tint(LibraryTheme.accent)
         .onAppear {
-            drop.receiveDirectory = Self.inbox
-            drop.onFileReceived = { url in
-                NotificationCenter.default.post(name: Notification.Name("FileDownloaded"), object: nil)
-                // Thunder "On Import" rules
-                ThunderEventBus.shared.post(.imported([url], into: url.deletingLastPathComponent()))
-            }
+            Self.configureDrop()
             drop.start()
         }
         .onDisappear {
-            // Keep listening while a transfer is still running.
-            if !drop.transfers.contains(where: { $0.state == .active }) { drop.stop() }
+            // Keep listening while a transfer is running, or while clipboard sync is on.
+            if !drop.clipboardSync && !drop.transfers.contains(where: { $0.state == .active }) { drop.stop() }
         }
     }
 
@@ -168,6 +178,58 @@ struct LibraryDropView: View {
         }
         .padding(16)
         .contentShape(Rectangle())
+    }
+
+    // MARK: Clipboard
+
+    private var clipboardCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Toggle(isOn: $drop.clipboardSync) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Clipboard sync").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                    Text("Keeps Drop on while Grim is open, so text copied on your PC lands on this iPhone's clipboard.")
+                        .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                }
+            }
+            .tint(LibraryTheme.accent)
+
+            HStack(spacing: 12) {
+                PasteButton(payloadType: String.self) { strings in
+                    guard let text = strings.first, !text.isEmpty else { return }
+                    Task { @MainActor in
+                        let names = await drop.sendClipboard(text)
+                        clipStatus = names.isEmpty ? "Not delivered." : "Sent to \(names.joined(separator: ", "))."
+                    }
+                }
+                .buttonBorderShape(.capsule)
+                .tint(LibraryTheme.accent)
+                .disabled(drop.connected.isEmpty)
+
+                if let clipStatus {
+                    Text(clipStatus).font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft).lineLimit(1)
+                }
+            }
+
+            if let clip = drop.lastClip {
+                Divider().overlay(Color.white.opacity(0.08))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("From \(clip.from) · ").font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                            + Text(clip.date, style: .relative).font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                        Spacer()
+                        Button("Copy") { UIPasteboard.general.string = clip.text }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LibraryTheme.accent)
+                    }
+                    Text(clip.text).font(.system(size: 15)).foregroundColor(.white).lineLimit(3)
+                }
+            }
+
+            Text("Send from anywhere: in Shortcuts add “Send Clipboard to PC”, then set it in Settings › Accessibility › Touch › Back Tap.")
+                .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+        }
+        .padding(16)
+        .libraryCard()
     }
 
     // MARK: Drop zone
