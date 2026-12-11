@@ -77,8 +77,7 @@
     </dict>
     <key>NSBonjourServices</key>
     <array>
-        <string>_rsdrop._tcp</string>
-        <string>_rsdrop._udp</string>
+        <string>_grimdrop._tcp</string>
     </array>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Grim reads your calendar so you can import upcoming events as countdowns.</string>

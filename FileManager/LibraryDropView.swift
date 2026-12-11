@@ -13,7 +13,6 @@
 //
 
 import SwiftUI
-import MultipeerConnectivity
 import UniformTypeIdentifiers
 
 struct LibraryDropView: View {
@@ -32,7 +31,7 @@ struct LibraryDropView: View {
         return d
     }
 
-    private var peers: [MCPeerID] {
+    private var peers: [DropPeer] {
         drop.nearby + drop.connected.filter { !drop.nearby.contains($0) }
     }
 
@@ -60,7 +59,7 @@ struct LibraryDropView: View {
                         transfersCard
                     }
 
-                    Text("Received files are saved in Library › Mac Drop. Open “Drop” on your Mac, on the same Wi-Fi.")
+                    Text("Received files are saved in Library › Mac Drop. Open “Drop” on your Mac or PC, on the same Wi-Fi.")
                         .font(.system(size: 12))
                         .foregroundColor(LibraryTheme.secondary)
                         .padding(.horizontal, 4).padding(.top, 6)
@@ -96,7 +95,7 @@ struct LibraryDropView: View {
                                                 set: { if !$0 { errorText = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(errorText ?? "") }
-            .alert("Allow “\(drop.pendingInvite?.peer.displayName ?? "device")”?",
+            .alert("Pair with “\(drop.pendingInvite?.peer.displayName ?? "device")”?",
                    isPresented: Binding(get: { drop.pendingInvite != nil }, set: { _ in })) {
                 Button("Always Allow") {
                     if let i = drop.pendingInvite { drop.respond(i, accept: true, remember: true) }
@@ -107,7 +106,9 @@ struct LibraryDropView: View {
                 Button("Decline", role: .cancel) {
                     if let i = drop.pendingInvite { drop.respond(i, accept: false, remember: false) }
                 }
-            } message: { Text("This device wants to exchange files with you over your local network.") }
+            } message: {
+                Text("Check that “\(drop.pendingInvite?.peer.displayName ?? "the other device")” shows the same code:\n\n\(drop.pendingInvite?.code ?? "")\n\nIf the codes don't match, decline.")
+            }
         }
         .preferredColorScheme(.dark)
         .tint(LibraryTheme.accent)
@@ -133,7 +134,7 @@ struct LibraryDropView: View {
             if peers.isEmpty {
                 HStack(spacing: 12) {
                     ProgressView()
-                    Text("Looking for your Mac…")
+                    Text("Looking for your devices…")
                         .font(.system(size: 15)).foregroundColor(LibraryTheme.secondary)
                     Spacer()
                 }
@@ -150,7 +151,7 @@ struct LibraryDropView: View {
         .animation(.smooth(duration: 0.25), value: peers.count)
     }
 
-    private func deviceRow(_ peer: MCPeerID) -> some View {
+    private func deviceRow(_ peer: DropPeer) -> some View {
         let isConnected = drop.connected.contains(peer)
         let isConnecting = drop.connecting.contains(peer)
         return HStack(spacing: 14) {
@@ -179,7 +180,7 @@ struct LibraryDropView: View {
                     .font(.system(size: 34, weight: .light))
                     .foregroundColor(LibraryTheme.accentSoft)
                     .symbolEffect(.bounce, value: targeted)
-                Text(ready ? "Drop files here" : "Connect to your Mac first")
+                Text(ready ? "Drop files here" : "Connect to a device first")
                     .font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
                 Text(ready ? "Drag from Files or another app, or pick below"
                            : "Files can be sent once a device shows “Connected”")
@@ -260,7 +261,7 @@ struct LibraryDropView: View {
     private func send(_ urls: [URL], scoped: Bool) {
         let peers = drop.connected
         guard !peers.isEmpty else {
-            errorText = "No device is connected. Open Drop on your Mac and wait for “Connected”."
+            errorText = "No device is connected. Open Drop on your Mac or PC and wait for “Connected”."
             return
         }
         for url in urls {
