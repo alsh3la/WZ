@@ -253,7 +253,7 @@ struct MediaDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
-            let bits = [item.type.capitalized, detail?.releaseInfo] + (detail?.genres.prefix(2).map { Optional($0) } ?? [])
+            let bits: [String?] = [item.type.capitalized, detail?.releaseInfo] + (detail?.genres.prefix(2).map { Optional($0) } ?? [])
             Text(bits.compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(BS.secondary)
