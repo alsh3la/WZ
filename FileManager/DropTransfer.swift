@@ -4,30 +4,40 @@
 //
 //  Created by rs on 19/10/2026.
 //
-
-
+//  Same file in both apps (Grim iOS: DropTransfer.swift, Grim Finder: DropSession.swift),
+//  and wire-compatible with the Windows "Drop" app (protocol v2). Keep the service type,
+//  the wire format, the key schedule and the dial rule identical everywhere.
 //
-//  DropSession.swift
-//  Shared by the iOS app AND the macOS companion (add to both targets).
+//  Local network only (same Wi-Fi, or Apple peer-to-peer Wi-Fi between iPhone and Mac):
+//  nothing goes through the internet or any server.
 //
-//  Peer-to-peer file transfer over local Wi-Fi / Bluetooth using MultipeerConnectivity.
-//  Both sides advertise and browse; the side with the lower device name sends the invite,
-//  the other side asks the user once ("Always Allow" is remembered). Traffic is encrypted.
+//  - Encrypted: P-256 key agreement + AES-256-GCM on every record.
+//  - Pairing: first connection shows a 6-digit code on both devices; "Always Allow" pins the
+//    other device's identity key (not its name), so later connections are silent and can't be spoofed.
+//  - Heartbeat: ping every 5 s, connection dropped after 20 s of silence.
+//  - Receiver checks free space before accepting and verifies SHA-256 after receiving.
 //
 //  Info.plist (both apps):
 //    NSLocalNetworkUsageDescription = "Send files between your devices."
-//    NSBonjourServices = [ "_rsdrop._tcp", "_rsdrop._udp" ]
+//    NSBonjourServices = [ "_grimdrop._tcp" ]
 //  macOS sandbox: Incoming + Outgoing Network Connections, User Selected File (read/write),
 //  Downloads Folder (read/write).
 //
 
 import Foundation
-import MultipeerConnectivity
+import Network
+import CryptoKit
+import Security
 #if os(iOS)
 import UIKit
 #endif
 
 // MARK: - Models
+
+struct DropPeer: Hashable, Identifiable, Sendable {
+    let displayName: String
+    var id: String { displayName }
+}
 
 struct DropTransfer: Identifiable {
     enum Direction { case sending, receiving }
@@ -41,23 +51,481 @@ struct DropTransfer: Identifiable {
     var state: State = .active
 }
 
-/// A pending "device X wants to connect" request.
-struct DropInvite: Identifiable, @unchecked Sendable {
+enum DropAnswer: Sendable { case decline, allowOnce, alwaysAllow }
+
+/// A pending pairing request. Show `code` and ask the user to check the other device shows the same.
+struct DropInvite: Identifiable {
     let id = UUID()
-    let peer: MCPeerID
-    let handler: (Bool, MCSession?) -> Void
+    let peer: DropPeer
+    /// "123 456", identical on both devices unless someone is intercepting the connection.
+    let code: String
+    fileprivate let reply: @MainActor (DropAnswer) -> Void
+}
+
+enum DropError: LocalizedError {
+    case closed, badFrame, declined(String), notConnected, outdated(String), tampered, rejected(String), cancelled
+
+    var errorDescription: String? {
+        switch self {
+        case .closed: "Connection closed."
+        case .badFrame: "Unexpected data from the other device."
+        case .declined(let name): "\(name) declined."
+        case .notConnected: "Not connected."
+        case .outdated(let name): "\(name) runs an older Drop. Update it on both devices."
+        case .tampered: "Couldn't verify data from the other device, so the connection was closed."
+        case .rejected(let reason): reason
+        case .cancelled: "Cancelled."
+        }
+    }
+}
+
+// MARK: - Wire protocol
+
+enum DropWire {
+    static let serviceType = "_grimdrop._tcp"
+    static let version = 2
+    static let chunk = 256 * 1024
+    static let maxHeader = 64 * 1024
+    static let maxRecord = chunk + 64 * 1024
+
+    enum Kind: UInt8 {
+        case hello = 1, accept = 2, decline = 3
+        case offer = 4, data = 5, end = 6
+        case ready = 7, reject = 8, done = 9, failed = 10
+        case ping = 11
+    }
+
+    struct Header: Codable, Sendable {
+        var name: String?
+        var size: Int64?
+        var v: Int?
+        var e: String?          // ephemeral public key, X9.63, base64
+        var s: String?          // identity public key, X9.63, base64
+        var id: String?
+        var sha: String?        // SHA-256, lowercase hex
+        var reason: String?
+    }
+
+    /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
+    static func frame(_ kind: Kind, _ header: Header = Header()) -> Data {
+        let json = (try? JSONEncoder().encode(header)) ?? Data("{}".utf8)
+        var data = Data([kind.rawValue])
+        data.append(bigEndian(UInt32(json.count)))
+        data.append(json)
+        return data
+    }
+
+    /// Record plaintext: [kind u8][JSON]  or  [5][raw bytes].
+    static func message(_ kind: Kind, _ header: Header = Header()) -> Data {
+        var data = Data([kind.rawValue])
+        data.append((try? JSONEncoder().encode(header)) ?? Data("{}".utf8))
+        return data
+    }
+
+    static func bigEndian(_ n: UInt32) -> Data {
+        Data([UInt8(n >> 24 & 0xFF), UInt8(n >> 16 & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n & 0xFF)])
+    }
+
+    static func uint32(_ bytes: some Collection<UInt8>) -> UInt32 {
+        bytes.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+    }
+
+    /// Byte-wise UTF-8 order, identical on every platform. The lower name dials.
+    static func precedes(_ a: String, _ b: String) -> Bool {
+        Array(a.utf8).lexicographicallyPrecedes(Array(b.utf8))
+    }
+}
+
+enum DropMessage {
+    case control(DropWire.Kind, DropWire.Header)
+    case data(Data)
+}
+
+// MARK: - Crypto
+//
+//  Each device has a long-lived P-256 identity key (Keychain). Per connection both sides send an
+//  ephemeral key, then:
+//    ee = SHA256(ECDH(e_i, e_r))   es = SHA256(ECDH(s_i, e_r))   se = SHA256(ECDH(e_i, s_r))
+//    salt = SHA256("grimdrop2" ‖ E_i ‖ S_i ‖ E_r ‖ S_r)          (i = dialing side, r = answering side)
+//    okm  = HKDF-SHA256(ee ‖ es ‖ se, salt, "grimdrop2 keys", 68)
+//    key i→r = okm[0..<32], key r→i = okm[32..<64], code = UInt32(okm[64..<68]) % 1 000 000
+//  Records are AES-256-GCM, nonce = 4 zero bytes ‖ counter u64 (one counter per direction).
+//  Only the holder of a trusted identity key can derive the keys, so trust is bound to the key, not the name.
+
+enum DropCrypto {
+    static func dh(_ privateKey: P256.KeyAgreement.PrivateKey, _ publicKey: P256.KeyAgreement.PublicKey) throws -> Data {
+        let secret = try privateKey.sharedSecretFromKeyAgreement(with: publicKey)
+        return secret.withUnsafeBytes { Data(SHA256.hash(data: Data($0))) }
+    }
+
+    static func derive(outgoing: Bool,
+                       myE: P256.KeyAgreement.PrivateKey, myS: P256.KeyAgreement.PrivateKey,
+                       peerE: P256.KeyAgreement.PublicKey, peerS: P256.KeyAgreement.PublicKey)
+    throws -> (send: SymmetricKey, receive: SymmetricKey, code: String) {
+        let ee = try dh(myE, peerE)
+        let es = try outgoing ? dh(myS, peerE) : dh(myE, peerS)
+        let se = try outgoing ? dh(myE, peerS) : dh(myS, peerE)
+
+        let mine = [myE.publicKey.x963Representation, myS.publicKey.x963Representation]
+        let theirs = [peerE.x963Representation, peerS.x963Representation]
+        var transcript = Data("grimdrop2".utf8)
+        for part in outgoing ? mine + theirs : theirs + mine { transcript.append(part) }
+        let salt = Data(SHA256.hash(data: transcript))
+
+        let okm = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: ee + es + se),
+                                         salt: salt, info: Data("grimdrop2 keys".utf8), outputByteCount: 68)
+        let bytes = okm.withUnsafeBytes { Data($0) }
+        let i2r = SymmetricKey(data: bytes[0..<32])
+        let r2i = SymmetricKey(data: bytes[32..<64])
+        let number = DropWire.uint32(bytes[64..<68]) % 1_000_000
+        let digits = String(format: "%06u", number)
+        let code = "\(digits.prefix(3)) \(digits.suffix(3))"
+        return outgoing ? (i2r, r2i, code) : (r2i, i2r, code)
+    }
+
+    static func hex(_ bytes: some Sequence<UInt8>) -> String {
+        bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func fingerprint(_ publicKey: Data) -> String {
+        hex(SHA256.hash(data: publicKey).prefix(16))
+    }
+
+    /// This device's identity key, created once and kept in the Keychain.
+    static func loadIdentity() -> P256.KeyAgreement.PrivateKey {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "grimdrop.identity",
+            kSecAttrAccount as String: "p256",
+        ]
+        var query = base
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data,
+           let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: data) {
+            return key
+        }
+        let key = P256.KeyAgreement.PrivateKey()
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecValueData as String] = key.rawRepresentation
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+        return key
+    }
+}
+
+final class DropCipher: @unchecked Sendable {      // guarded by DropLink.lock
+    private let sendKey: SymmetricKey
+    private let receiveKey: SymmetricKey
+    private var sendCounter: UInt64 = 0
+    private var receiveCounter: UInt64 = 0
+
+    init(send: SymmetricKey, receive: SymmetricKey) {
+        sendKey = send
+        receiveKey = receive
+    }
+
+    private static func nonce(_ counter: UInt64) throws -> AES.GCM.Nonce {
+        var bytes = [UInt8](repeating: 0, count: 12)
+        for i in 0..<8 { bytes[4 + i] = UInt8(truncatingIfNeeded: counter >> UInt64(56 - 8 * i)) }
+        return try AES.GCM.Nonce(data: bytes)
+    }
+
+    /// [length u32][ciphertext][tag 16]
+    func seal(_ plaintext: Data) throws -> Data {
+        let box = try AES.GCM.seal(plaintext, using: sendKey, nonce: Self.nonce(sendCounter))
+        sendCounter += 1
+        var record = DropWire.bigEndian(UInt32(box.ciphertext.count + 16))
+        record.append(box.ciphertext)
+        record.append(box.tag)
+        return record
+    }
+
+    func open(_ body: Data) throws -> Data {
+        guard body.count >= 17 else { throw DropError.badFrame }
+        let box = try AES.GCM.SealedBox(nonce: Self.nonce(receiveCounter),
+                                        ciphertext: body.prefix(body.count - 16),
+                                        tag: body.suffix(16))
+        let plaintext = try AES.GCM.open(box, using: receiveKey)
+        receiveCounter += 1
+        return plaintext
+    }
+}
+
+struct DropHandshake: Sendable {
+    let peerName: String
+    let fingerprint: String
+    let code: String
+}
+
+// MARK: - Connection
+
+final class DropLink: @unchecked Sendable {
+    let connection: NWConnection
+    let isOutgoing: Bool
+    private let queue = DispatchQueue(label: "drop.link")
+    private let lock = NSLock()
+    private var cipher: DropCipher?
+    private var slots: [String: ReplySlot] = [:]
+    private var lastReceived = Date()
+    private var closed = false
+
+    init(_ connection: NWConnection, outgoing: Bool) {
+        self.connection = connection
+        self.isOutgoing = outgoing
+    }
+
+    var isClosed: Bool { lock.withLock { closed } }
+
+    func open() async throws {
+        let gate = Gate()
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: gate.once { cont.resume() }
+                case .failed(let error), .waiting(let error): gate.once { cont.resume(throwing: error) }
+                case .cancelled: gate.once { cont.resume(throwing: DropError.closed) }
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+        }
+    }
+
+    func cancel() {
+        let pending: [ReplySlot] = lock.withLock {
+            closed = true
+            defer { slots = [:] }
+            return Array(slots.values)
+        }
+        pending.forEach { $0.fulfill(.failure(DropError.closed)) }
+        connection.cancel()
+    }
+
+    // Raw bytes
+
+    private func sendRaw(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { cont.resume(throwing: error) } else { cont.resume() }
+            })
+        }
+    }
+
+    func receive(upTo max: Int) async throws -> Data {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: max) { data, _, isComplete, error in
+                if let data, !data.isEmpty { cont.resume(returning: data) }
+                else if let error { cont.resume(throwing: error) }
+                else if isComplete { cont.resume(throwing: DropError.closed) }
+                else { cont.resume(returning: Data()) }
+            }
+        }
+    }
+
+    func receive(exactly count: Int) async throws -> Data {
+        var buffer = Data()
+        while buffer.count < count {
+            buffer.append(try await receive(upTo: count - buffer.count))
+        }
+        return buffer
+    }
+
+    // Handshake (plaintext hello, then everything is encrypted)
+
+    private func readHello() async throws -> DropWire.Header {
+        let head = [UInt8](try await receive(exactly: 5))
+        guard head[0] == DropWire.Kind.hello.rawValue else { throw DropError.badFrame }
+        let length = Int(DropWire.uint32(head[1...]))
+        guard length > 0, length <= DropWire.maxHeader else { throw DropError.badFrame }
+        return try JSONDecoder().decode(DropWire.Header.self, from: try await receive(exactly: length))
+    }
+
+    func handshake(identity: P256.KeyAgreement.PrivateKey, name: String) async throws -> DropHandshake {
+        let ephemeral = P256.KeyAgreement.PrivateKey()
+        let hello = DropWire.frame(.hello, .init(name: name, v: DropWire.version,
+                                                 e: ephemeral.publicKey.x963Representation.base64EncodedString(),
+                                                 s: identity.publicKey.x963Representation.base64EncodedString()))
+        let theirs: DropWire.Header
+        if isOutgoing {
+            try await sendRaw(hello)
+            theirs = try await readHello()
+        } else {
+            theirs = try await readHello()
+            try await sendRaw(hello)
+        }
+
+        guard let peerName = theirs.name, !peerName.isEmpty else { throw DropError.badFrame }
+        guard (theirs.v ?? 1) >= 2,
+              let e = theirs.e.flatMap({ Data(base64Encoded: $0) }),
+              let s = theirs.s.flatMap({ Data(base64Encoded: $0) })
+        else { throw DropError.outdated(peerName) }
+
+        let keys = try DropCrypto.derive(outgoing: isOutgoing, myE: ephemeral, myS: identity,
+                                         peerE: try P256.KeyAgreement.PublicKey(x963Representation: e),
+                                         peerS: try P256.KeyAgreement.PublicKey(x963Representation: s))
+        lock.withLock {
+            cipher = DropCipher(send: keys.send, receive: keys.receive)
+            lastReceived = Date()
+        }
+        return DropHandshake(peerName: peerName, fingerprint: DropCrypto.fingerprint(s), code: keys.code)
+    }
+
+    // Encrypted records
+
+    private func sendRecord(_ plaintext: Data) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            // Seal and enqueue under one lock so nonces go out in counter order.
+            let failure: Error? = lock.withLock {
+                guard let cipher, !closed else { return DropError.closed }
+                do {
+                    let record = try cipher.seal(plaintext)
+                    connection.send(content: record, completion: .contentProcessed { error in
+                        if let error { cont.resume(throwing: error) } else { cont.resume() }
+                    })
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+            if let failure { cont.resume(throwing: failure) }
+        }
+    }
+
+    func send(_ kind: DropWire.Kind, _ header: DropWire.Header = .init()) async throws {
+        try await sendRecord(DropWire.message(kind, header))
+    }
+
+    func sendData(_ bytes: Data) async throws {
+        var plaintext = Data([DropWire.Kind.data.rawValue])
+        plaintext.append(bytes)
+        try await sendRecord(plaintext)
+    }
+
+    func readMessage() async throws -> DropMessage {
+        let length = Int(DropWire.uint32(try await receive(exactly: 4)))
+        guard length >= 17, length <= DropWire.maxRecord else { throw DropError.badFrame }
+        let body = try await receive(exactly: length)
+        let plaintext: Data = try lock.withLock {
+            guard let cipher else { throw DropError.closed }
+            do {
+                let plain = try cipher.open(body)
+                lastReceived = Date()
+                return plain
+            } catch {
+                throw DropError.tampered
+            }
+        }
+        guard let first = plaintext.first, let kind = DropWire.Kind(rawValue: first) else { throw DropError.badFrame }
+        let rest = Data(plaintext.dropFirst())
+        if kind == .data { return .data(rest) }
+        let header = rest.isEmpty ? DropWire.Header() : try JSONDecoder().decode(DropWire.Header.self, from: rest)
+        return .control(kind, header)
+    }
+
+    // Replies to offers (ready/reject) and ends (done/failed)
+
+    /// Register before sending the message the reply answers.
+    func expectReply(_ id: String) -> ReplySlot {
+        let slot = ReplySlot()
+        let isClosed: Bool = lock.withLock {
+            if !closed { slots[id] = slot }
+            return closed
+        }
+        if isClosed { slot.fulfill(.failure(DropError.closed)) }
+        return slot
+    }
+
+    func deliver(_ id: String, _ kind: DropWire.Kind, _ header: DropWire.Header) {
+        let slot = lock.withLock { slots.removeValue(forKey: id) }
+        slot?.fulfill(.success((kind, header)))
+    }
+
+    /// Pings every 5 s; drops the connection after 20 s without hearing anything.
+    func heartbeat() async {
+        while !isClosed {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            let idle = lock.withLock { Date().timeIntervalSince(lastReceived) }
+            if idle > 20 { cancel(); return }
+            try? await send(.ping)
+        }
+    }
+}
+
+final class ReplySlot: @unchecked Sendable {
+    typealias Reply = (DropWire.Kind, DropWire.Header)
+    private let lock = NSLock()
+    private var result: Result<Reply, Error>?
+    private var waiter: CheckedContinuation<Reply, Error>?
+
+    func fulfill(_ value: Result<Reply, Error>) {
+        let waiter: CheckedContinuation<Reply, Error>? = lock.withLock {
+            if let w = self.waiter { self.waiter = nil; return w }
+            if result == nil { result = value }
+            return nil
+        }
+        waiter?.resume(with: value)
+    }
+
+    func wait() async throws -> Reply {
+        try await withCheckedThrowingContinuation { cont in
+            let ready: Result<Reply, Error>? = lock.withLock {
+                if let r = result { result = nil; return r }
+                waiter = cont
+                return nil
+            }
+            if let ready { cont.resume(with: ready) }
+        }
+    }
+}
+
+private final class Gate: @unchecked Sendable {
+    private var fired = false
+    private let lock = NSLock()
+
+    func once(_ body: () -> Void) {
+        let first: Bool = lock.withLock {
+            defer { fired = true }
+            return !fired
+        }
+        if first { body() }
+    }
+}
+
+private final class IncomingFile {
+    let id: String
+    let name: String
+    let size: Int64
+    let transfer: UUID
+    let tmp: URL
+    let handle: FileHandle
+    var received: Int64 = 0
+    var hasher = SHA256()
+    var lastReport = Date.distantPast
+
+    init(id: String, name: String, size: Int64, transfer: UUID, tmp: URL, handle: FileHandle) {
+        self.id = id; self.name = name; self.size = size
+        self.transfer = transfer; self.tmp = tmp; self.handle = handle
+    }
+
+    func discard() {
+        try? handle.close()
+        try? FileManager.default.removeItem(at: tmp)
+    }
 }
 
 // MARK: - Session
 
 @MainActor
-final class DropSession: NSObject, ObservableObject {
+final class DropSession: ObservableObject {
     static let shared = DropSession()
-    static let serviceType = "rsdrop"          // 1–15 chars: a–z, 0–9, hyphen
+    static let serviceType = DropWire.serviceType
 
-    @Published private(set) var nearby: [MCPeerID] = []
-    @Published private(set) var connected: [MCPeerID] = []
-    @Published private(set) var connecting: Set<MCPeerID> = []
+    @Published private(set) var nearby: [DropPeer] = []
+    @Published private(set) var connected: [DropPeer] = []
+    @Published private(set) var connecting: Set<DropPeer> = []
     @Published private(set) var transfers: [DropTransfer] = []
     @Published private(set) var isRunning = false
     @Published var pendingInvite: DropInvite?
@@ -68,27 +536,23 @@ final class DropSession: NSObject, ObservableObject {
     /// Called on the main actor after a file was saved.
     var onFileReceived: (@MainActor (URL) -> Void)?
 
-    private let myPeer: MCPeerID
-    private let session: MCSession
-    private let advertiser: MCNearbyServiceAdvertiser
-    private let browser: MCNearbyServiceBrowser
-    private var observers: [UUID: NSKeyValueObservation] = [:]
-    private var receiving: [String: UUID] = [:]
-    private let trustKey = "drop.trustedPeers"
+    nonisolated let deviceName: String
+    private nonisolated let identity: P256.KeyAgreement.PrivateKey
 
-    private override init() {
-        let name = String(Self.deviceName().prefix(40))
-        myPeer = MCPeerID(displayName: name)
-        session = MCSession(peer: myPeer, securityIdentity: nil, encryptionPreference: .required)
-        advertiser = MCNearbyServiceAdvertiser(peer: myPeer, discoveryInfo: nil, serviceType: Self.serviceType)
-        browser = MCNearbyServiceBrowser(peer: myPeer, serviceType: Self.serviceType)
-        super.init()
-        session.delegate = self
-        advertiser.delegate = self
-        browser.delegate = self
+    private var listener: NWListener?
+    private var browser: NWBrowser?
+    private var endpoints: [String: NWEndpoint] = [:]
+    private var links: [String: DropLink] = [:]
+    private var sendQueues: [String: Task<Void, Never>] = [:]
+    private var autoInvited: Set<String> = []
+    private let trustKey = "drop.pairedKeys"           // [fingerprint: device name]
+
+    private init() {
+        deviceName = String(Self.currentDeviceName().prefix(40))
+        identity = DropCrypto.loadIdentity()
     }
 
-    private static func deviceName() -> String {
+    private static func currentDeviceName() -> String {
         #if os(iOS)
         return UIDevice.current.name
         #else
@@ -96,57 +560,228 @@ final class DropSession: NSObject, ObservableObject {
         #endif
     }
 
-    var deviceName: String { myPeer.displayName }
+    /// TCP that may also use Apple's peer-to-peer Wi-Fi (iPhone ⇄ Mac without a shared network).
+    private nonisolated static func parameters() -> NWParameters {
+        let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+        parameters.includePeerToPeer = true
+        return parameters
+    }
 
     // MARK: Lifecycle
 
     func start() {
         guard !isRunning else { return }
-        advertiser.startAdvertisingPeer()
-        browser.startBrowsingForPeers()
         isRunning = true
+        lastError = nil
+
+        do {
+            let listener = try NWListener(using: Self.parameters())
+            listener.service = NWListener.Service(name: deviceName, type: DropWire.serviceType)
+            listener.newConnectionHandler = { [weak self] connection in
+                MainActor.assumeIsolated { self?.accept(connection) }
+            }
+            listener.stateUpdateHandler = { [weak self] state in
+                if case .failed(let error) = state {
+                    let message = error.localizedDescription
+                    MainActor.assumeIsolated { self?.lastError = message }
+                }
+            }
+            listener.start(queue: .main)
+            self.listener = listener
+        } catch {
+            lastError = error.localizedDescription
+        }
+
+        let browser = NWBrowser(for: .bonjour(type: DropWire.serviceType, domain: nil), using: Self.parameters())
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            MainActor.assumeIsolated { self?.updateNearby(results) }
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed(let error):
+                let message = error.localizedDescription
+                MainActor.assumeIsolated { self?.lastError = message }
+            case .waiting:
+                MainActor.assumeIsolated { self?.lastError = "Allow Local Network access for this app in Settings." }
+            default:
+                break
+            }
+        }
+        browser.start(queue: .main)
+        self.browser = browser
     }
 
     func stop() {
         guard isRunning else { return }
-        advertiser.stopAdvertisingPeer()
-        browser.stopBrowsingForPeers()
-        session.disconnect()
+        listener?.cancel(); listener = nil
+        browser?.cancel(); browser = nil
+        for link in links.values { link.cancel() }
+        links = [:]
+        sendQueues = [:]
+        endpoints = [:]
+        autoInvited = []
+        if let invite = pendingInvite {
+            pendingInvite = nil
+            invite.reply(.decline)
+        }
         nearby = []
         connected = []
         connecting = []
         isRunning = false
     }
 
-    func invite(_ peer: MCPeerID) {
-        guard !connected.contains(peer), !connecting.contains(peer) else { return }
+    func invite(_ peer: DropPeer) {
+        guard links[peer.displayName] == nil, !connecting.contains(peer),
+              let endpoint = endpoints[peer.displayName] else { return }
         connecting.insert(peer)
-        browser.invitePeer(peer, to: session, withContext: nil, timeout: 20)
+        let link = DropLink(NWConnection(to: endpoint, using: Self.parameters()), outgoing: true)
+        let timeout = Self.timeout(link)
+        Task {
+            do {
+                try await link.open()
+                let handshake = try await link.handshake(identity: identity, name: deviceName)
+                try await confirm(link, handshake)
+                attach(link, to: peer.displayName)
+            } catch {
+                link.cancel()
+                report(error)
+            }
+            timeout.cancel()
+            connecting.remove(peer)
+        }
     }
 
     func respond(_ invite: DropInvite, accept: Bool, remember: Bool) {
-        if accept && remember { trust(invite.peer) }
-        invite.handler(accept, accept ? session : nil)
-        pendingInvite = nil
+        if pendingInvite?.id == invite.id { pendingInvite = nil }
+        invite.reply(accept ? (remember ? .alwaysAllow : .allowOnce) : .decline)
     }
 
     func clearFinished() { transfers.removeAll { $0.state != .active } }
 
-    private func isTrusted(_ peer: MCPeerID) -> Bool {
-        (UserDefaults.standard.stringArray(forKey: trustKey) ?? []).contains(peer.displayName)
+    /// Every device will ask for the pairing code again.
+    func forgetPairedDevices() { UserDefaults.standard.removeObject(forKey: trustKey) }
+
+    private func isTrusted(_ fingerprint: String) -> Bool {
+        UserDefaults.standard.dictionary(forKey: trustKey)?[fingerprint] != nil
     }
 
-    private func trust(_ peer: MCPeerID) {
-        var list = UserDefaults.standard.stringArray(forKey: trustKey) ?? []
-        if !list.contains(peer.displayName) { list.append(peer.displayName) }
-        UserDefaults.standard.set(list, forKey: trustKey)
+    private func trust(_ fingerprint: String, name: String) {
+        var paired = UserDefaults.standard.dictionary(forKey: trustKey) ?? [:]
+        paired[fingerprint] = name
+        UserDefaults.standard.set(paired, forKey: trustKey)
+    }
+
+    private func report(_ error: Error) {
+        guard let error = error as? DropError else { return }
+        switch error {
+        case .declined, .outdated, .tampered: lastError = error.localizedDescription
+        default: break
+        }
+    }
+
+    private static func timeout(_ link: DropLink) -> Task<Void, Never> {
+        Task { do { try await Task.sleep(for: .seconds(90)); link.cancel() } catch {} }
+    }
+
+    // MARK: Discovery
+
+    private func updateNearby(_ results: Set<NWBrowser.Result>) {
+        var found: [String: NWEndpoint] = [:]
+        for result in results {
+            if case let .service(name, _, _, _) = result.endpoint, name != deviceName {
+                found[name] = result.endpoint
+            }
+        }
+        endpoints = found
+        nearby = found.keys.sorted().map(DropPeer.init(displayName:))
+        autoInvited.formIntersection(found.keys)
+        for peer in nearby where DropWire.precedes(deviceName, peer.displayName) && !autoInvited.contains(peer.displayName) {
+            autoInvited.insert(peer.displayName)
+            invite(peer)
+        }
+    }
+
+    // MARK: Connections
+
+    private func accept(_ connection: NWConnection) {
+        let link = DropLink(connection, outgoing: false)
+        let timeout = Self.timeout(link)
+        Task {
+            do {
+                try await link.open()
+                let handshake = try await link.handshake(identity: identity, name: deviceName)
+                try await confirm(link, handshake)
+                attach(link, to: handshake.peerName)
+            } catch {
+                link.cancel()
+                report(error)
+            }
+            timeout.cancel()
+        }
+    }
+
+    /// Paired devices connect silently. Otherwise both users compare the code and allow.
+    private func confirm(_ link: DropLink, _ handshake: DropHandshake) async throws {
+        let answer: DropAnswer
+        if isTrusted(handshake.fingerprint) {
+            answer = .allowOnce
+        } else {
+            answer = await ask(DropPeer(displayName: handshake.peerName), code: handshake.code)
+        }
+        try await link.send(answer == .decline ? .decline : .accept)
+        guard answer != .decline else { throw DropError.cancelled }
+        guard case .control(.accept, _) = try await link.readMessage() else {
+            throw DropError.declined(handshake.peerName)
+        }
+        if answer == .alwaysAllow { trust(handshake.fingerprint, name: handshake.peerName) }
+    }
+
+    private func ask(_ peer: DropPeer, code: String) async -> DropAnswer {
+        if let older = pendingInvite {                 // one prompt at a time
+            pendingInvite = nil
+            older.reply(.decline)
+        }
+        return await withCheckedContinuation { cont in
+            var answered = false
+            pendingInvite = DropInvite(peer: peer, code: code) { answer in
+                guard !answered else { return }
+                answered = true
+                cont.resume(returning: answer)
+            }
+        }
+    }
+
+    private func attach(_ link: DropLink, to name: String) {
+        if let old = links[name], old !== link {
+            // Both sides dialed at once: keep the connection opened by the lower name.
+            let iShouldDial = DropWire.precedes(deviceName, name)
+            if link.isOutgoing != iShouldDial && old.isOutgoing == iShouldDial {
+                link.cancel()
+                return
+            }
+            old.cancel()
+        }
+        links[name] = link
+        let peer = DropPeer(displayName: name)
+        connecting.remove(peer)
+        if !connected.contains(peer) { connected.append(peer) }
+        Task.detached { [weak self] in await self?.readLoop(link, from: name) }
+        Task.detached { await link.heartbeat() }
+    }
+
+    private func detach(_ link: DropLink, from name: String) {
+        link.cancel()
+        guard links[name] === link else { return }
+        links[name] = nil
+        sendQueues[name] = nil
+        connected.removeAll { $0.displayName == name }
     }
 
     // MARK: Sending
 
     /// Sends one file to every peer in `peers`. `cleanup` runs once all of them finished
     /// (use it to release security-scoped access or delete a temp zip).
-    func send(_ url: URL, to peers: [MCPeerID], cleanup: (@MainActor () -> Void)? = nil) {
+    func send(_ url: URL, to peers: [DropPeer], cleanup: (@MainActor () -> Void)? = nil) {
         guard !peers.isEmpty else { cleanup?(); return }
         var remaining = peers.count
         for peer in peers {
@@ -157,83 +792,209 @@ final class DropSession: NSObject, ObservableObject {
         }
     }
 
-    private func sendOne(_ url: URL, to peer: MCPeerID, done: @escaping @MainActor () -> Void) {
+    private func sendOne(_ url: URL, to peer: DropPeer, done: @escaping @MainActor () -> Void) {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
         var t = DropTransfer(id: UUID(), name: url.lastPathComponent, peer: peer.displayName, direction: .sending)
 
-        guard exists, !isDir.boolValue else {
-            t.state = .failed(exists ? "Folders can't be sent — zip it first." : "File not found.")
+        guard exists, !isDir.boolValue, let link = links[peer.displayName] else {
+            t.state = .failed(!exists ? "File not found."
+                              : isDir.boolValue ? "Folders can't be sent — zip it first."
+                              : DropError.notConnected.localizedDescription)
             transfers.insert(t, at: 0)
             done()
             return
         }
 
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
         transfers.insert(t, at: 0)
         let id = t.id
-        let progress = session.sendResource(at: url, withName: url.lastPathComponent, toPeer: peer) { [weak self] error in
-            Task { @MainActor in
-                self?.finish(id, error: error)
-                done()
+        let name = peer.displayName
+
+        enqueue(name) { [weak self] in
+            guard let self else { done(); return }
+            do {
+                try await Task.detached {
+                    try await DropSession.stream(url, size: size, over: link) { fraction in
+                        await MainActor.run { self.update(id, fraction: fraction) }
+                    }
+                }.value
+                finish(id, failure: nil)
+            } catch DropError.rejected(let reason) {
+                finish(id, failure: reason)              // the connection is still fine
+            } catch {
+                finish(id, failure: error.localizedDescription)
+                detach(link, from: name)
+            }
+            done()
+        }
+    }
+
+    /// Files to the same device go one after another.
+    private func enqueue(_ peer: String, _ job: @escaping @MainActor () async -> Void) {
+        let previous = sendQueues[peer]
+        sendQueues[peer] = Task { await previous?.value; await job() }
+    }
+
+    /// offer → ready/reject → data… → end(sha256) → done/failed
+    nonisolated private static func stream(_ url: URL, size: Int64, over link: DropLink,
+                                           progress: @escaping @Sendable (Double) async -> Void) async throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let id = UUID().uuidString
+
+        let offerReply = link.expectReply(id)
+        try await link.send(.offer, .init(name: url.lastPathComponent, size: size, id: id))
+        let (answer, answerHeader) = try await offerReply.wait()
+        guard answer == .ready else { throw DropError.rejected(answerHeader.reason ?? "The other device refused the file.") }
+
+        var hasher = SHA256()
+        var sent: Int64 = 0
+        var lastReport = Date.distantPast
+        while sent < size {
+            guard let chunk = try handle.read(upToCount: Int(min(Int64(DropWire.chunk), size - sent))), !chunk.isEmpty
+            else { throw CocoaError(.fileReadUnknown) }
+            hasher.update(data: chunk)
+            try await link.sendData(chunk)
+            sent += Int64(chunk.count)
+            if Date().timeIntervalSince(lastReport) > 0.1 {
+                lastReport = Date()
+                await progress(Double(sent) / Double(size))
             }
         }
-        if let progress { watch(progress, id: id) }
+
+        let endReply = link.expectReply(id)
+        try await link.send(.end, .init(id: id, sha: DropCrypto.hex(hasher.finalize())))
+        let (result, resultHeader) = try await endReply.wait()
+        guard result == .done else { throw DropError.rejected(resultHeader.reason ?? "The other device couldn't save the file.") }
+    }
+
+    // MARK: Receiving
+
+    nonisolated private func readLoop(_ link: DropLink, from peer: String) async {
+        var incoming: IncomingFile?
+        do {
+            while true {
+                switch try await link.readMessage() {
+                case .control(.offer, let header):
+                    guard incoming == nil, let id = header.id, let name = header.name, !name.isEmpty,
+                          let size = header.size, size >= 0 else { throw DropError.badFrame }
+                    incoming = try await beginReceiving(id: id, name: name, size: size, from: peer, over: link)
+
+                case .data(let bytes):
+                    guard let file = incoming else { throw DropError.badFrame }
+                    file.received += Int64(bytes.count)
+                    guard file.received <= file.size else { throw DropError.badFrame }
+                    try file.handle.write(contentsOf: bytes)
+                    file.hasher.update(data: bytes)
+                    if Date().timeIntervalSince(file.lastReport) > 0.1 {
+                        file.lastReport = Date()
+                        let fraction = Double(file.received) / Double(max(file.size, 1))
+                        let id = file.transfer
+                        await MainActor.run { self.update(id, fraction: fraction) }
+                    }
+
+                case .control(.end, let header):
+                    guard let file = incoming, header.id == file.id else { throw DropError.badFrame }
+                    incoming = nil
+                    try await endReceiving(file, sha: header.sha, over: link)
+
+                case .control(let kind, let header) where [.ready, .reject, .done, .failed].contains(kind):
+                    if let id = header.id { link.deliver(id, kind, header) }
+
+                case .control:
+                    continue                             // ping and anything unknown
+                }
+            }
+        } catch {
+            if let file = incoming {
+                file.discard()
+                let id = file.transfer
+                let message = error.localizedDescription
+                await MainActor.run { self.finish(id, failure: message) }
+            }
+            await MainActor.run { self.detach(link, from: peer) }
+        }
+    }
+
+    nonisolated private func beginReceiving(id: String, name: String, size: Int64, from peer: String,
+                                            over link: DropLink) async throws -> IncomingFile? {
+        guard Self.hasRoom(for: size, in: receiveDirectory) else {
+            try await link.send(.reject, .init(id: id, reason: "Not enough free space on \(deviceName)."))
+            await MainActor.run {
+                var t = DropTransfer(id: UUID(), name: name, peer: peer, direction: .receiving)
+                t.state = .failed("Not enough free space.")
+                self.transfers.insert(t, at: 0)
+            }
+            return nil
+        }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: tmp.path, contents: nil) else {
+            try await link.send(.reject, .init(id: id, reason: "\(deviceName) couldn't create the file."))
+            return nil
+        }
+        let handle = try FileHandle(forWritingTo: tmp)
+        let transfer = await MainActor.run {
+            let t = DropTransfer(id: UUID(), name: name, peer: peer, direction: .receiving)
+            self.transfers.insert(t, at: 0)
+            return t.id
+        }
+        try await link.send(.ready, .init(id: id))
+        return IncomingFile(id: id, name: name, size: size, transfer: transfer, tmp: tmp, handle: handle)
+    }
+
+    nonisolated private func endReceiving(_ file: IncomingFile, sha: String?, over link: DropLink) async throws {
+        try? file.handle.close()
+        let digest = DropCrypto.hex(file.hasher.finalize())
+        let id = file.transfer
+
+        var failure: String?
+        var saved: URL?
+        if file.received != file.size || sha?.lowercased() != digest {
+            failure = "The file was damaged in transit."
+        } else {
+            do { saved = try Self.store(file.tmp, named: file.name, in: receiveDirectory) }
+            catch { failure = error.localizedDescription }
+        }
+
+        if let failure {
+            try? FileManager.default.removeItem(at: file.tmp)
+            await MainActor.run { self.finish(id, failure: failure) }
+            try await link.send(.failed, .init(id: file.id, reason: "\(deviceName): \(failure)"))
+        } else if let saved {
+            await MainActor.run {
+                self.finish(id, failure: nil)
+                self.onFileReceived?(saved)
+            }
+            try await link.send(.done, .init(id: file.id))
+        }
+    }
+
+    nonisolated static func hasRoom(for size: Int64, in dir: URL) -> Bool {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage else { return true }
+        return free > size + 50_000_000
     }
 
     // MARK: Progress bookkeeping
-
-    private func watch(_ progress: Progress, id: UUID) {
-        observers[id] = progress.observe(\.fractionCompleted, options: [.initial, .new]) { [weak self] p, _ in
-            let f = p.fractionCompleted
-            Task { @MainActor in self?.update(id, fraction: f) }
-        }
-    }
 
     private func update(_ id: UUID, fraction: Double) {
         guard let i = transfers.firstIndex(where: { $0.id == id }) else { return }
         transfers[i].fraction = fraction
     }
 
-    private func finish(_ id: UUID, error: Error?) {
-        observers[id] = nil
+    private func finish(_ id: UUID, failure: String?) {
         guard let i = transfers.firstIndex(where: { $0.id == id }) else { return }
-        if let error {
-            transfers[i].state = .failed(error.localizedDescription)
+        if let failure {
+            transfers[i].state = .failed(failure)
         } else {
             transfers[i].fraction = 1
             transfers[i].state = .done
         }
     }
 
-    // MARK: Receiving
-
-    private func beginReceiving(_ name: String, from peer: MCPeerID, progress: Progress) {
-        let t = DropTransfer(id: UUID(), name: name, peer: peer.displayName, direction: .receiving)
-        transfers.insert(t, at: 0)
-        receiving["\(peer.displayName)|\(name)"] = t.id
-        watch(progress, id: t.id)
-    }
-
-    private func endReceiving(_ name: String, from peer: MCPeerID, result: Result<URL, Error>) {
-        let key = "\(peer.displayName)|\(name)"
-        let id: UUID
-        if let existing = receiving.removeValue(forKey: key) {
-            id = existing
-        } else {                                   // tiny file: finished before we saw the start
-            let t = DropTransfer(id: UUID(), name: name, peer: peer.displayName, direction: .receiving)
-            transfers.insert(t, at: 0)
-            id = t.id
-        }
-        switch result {
-        case .success(let url):
-            finish(id, error: nil)
-            onFileReceived?(url)
-        case .failure(let error):
-            finish(id, error: error)
-        }
-    }
-
-    /// Moves the temp file MultipeerConnectivity hands us into `dir`, never overwriting.
+    /// Moves a received temp file into `dir`, never overwriting.
     nonisolated static func store(_ tmp: URL, named raw: String, in dir: URL) throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -249,85 +1010,5 @@ final class DropSession: NSObject, ObservableObject {
         }
         try fm.moveItem(at: tmp, to: dest)
         return dest
-    }
-}
-
-// MARK: - MCSessionDelegate
-
-extension DropSession: MCSessionDelegate {
-    nonisolated func session(_ session: MCSession, peer peerID: MCPeerID, didChange state: MCSessionState) {
-        Task { @MainActor in
-            switch state {
-            case .connected:
-                connecting.remove(peerID)
-                if !connected.contains(peerID) { connected.append(peerID) }
-            case .connecting:
-                connecting.insert(peerID)
-            case .notConnected:
-                connecting.remove(peerID)
-                connected.removeAll { $0 == peerID }
-            @unknown default:
-                break
-            }
-        }
-    }
-
-    nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {}
-
-    nonisolated func session(_ session: MCSession, didReceive stream: InputStream, withName streamName: String, fromPeer peerID: MCPeerID) {}
-
-    nonisolated func session(_ session: MCSession, didStartReceivingResourceWithName resourceName: String,
-                             fromPeer peerID: MCPeerID, with progress: Progress) {
-        Task { @MainActor in beginReceiving(resourceName, from: peerID, progress: progress) }
-    }
-
-    nonisolated func session(_ session: MCSession, didFinishReceivingResourceWithName resourceName: String,
-                             fromPeer peerID: MCPeerID, at localURL: URL?, withError error: Error?) {
-        // The temp file disappears when this method returns, so move it right here.
-        let result: Result<URL, Error>
-        if let error {
-            result = .failure(error)
-        } else if let localURL {
-            let dir = receiveDirectory
-            result = Result { try Self.store(localURL, named: resourceName, in: dir) }
-        } else {
-            result = .failure(CocoaError(.fileReadUnknown))
-        }
-        Task { @MainActor in endReceiving(resourceName, from: peerID, result: result) }
-    }
-}
-
-// MARK: - Advertiser / Browser
-
-extension DropSession: MCNearbyServiceAdvertiserDelegate {
-    nonisolated func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peerID: MCPeerID,
-                                withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
-        let invite = DropInvite(peer: peerID, handler: invitationHandler)
-        Task { @MainActor in
-            if isTrusted(peerID) { invite.handler(true, session) } else { pendingInvite = invite }
-        }
-    }
-
-    nonisolated func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: Error) {
-        let message = error.localizedDescription
-        Task { @MainActor in lastError = message }
-    }
-}
-
-extension DropSession: MCNearbyServiceBrowserDelegate {
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
-        Task { @MainActor in
-            if !nearby.contains(peerID) { nearby.append(peerID) }
-            if myPeer.displayName < peerID.displayName { invite(peerID) }   // only one side auto-invites
-        }
-    }
-
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
-        Task { @MainActor in nearby.removeAll { $0 == peerID } }
-    }
-
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, didNotStartBrowsingForPeers error: Error) {
-        let message = error.localizedDescription
-        Task { @MainActor in lastError = message }
     }
 }
