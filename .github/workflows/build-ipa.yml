@@ -1,0 +1,82 @@
+# .github/workflows/build-ipa.yml  (repo: alsh3la/WZ)
+# Builds an UNSIGNED .ipa on a GitHub macOS runner.
+# Sign + install it on Windows (Sideloadly / AltStore) with a free Apple ID (7 days).
+
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:        # Actions tab -> Run workflow
+  pull_request:             # builds every PR (remove if you want to save minutes)
+  push:
+    tags: ['v*']            # or push a tag like v1.2.3
+
+env:
+  SCHEME: Wz                         # shared scheme -> builds Grim.app
+  PROJECT: Grim.xcodeproj
+  WORKSPACE: Wz.xcworkspace          # CocoaPods workspace (Pods/ is generated in CI)
+  CONFIGURATION: Release
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('Podfile.lock') }}
+
+      - name: pod install
+        run: |
+          command -v pod >/dev/null || sudo gem install cocoapods -N
+          pod install
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ hashFiles('**/Package.resolved') }}
+
+      - name: Build (no signing)
+        run: |
+          set -euo pipefail
+          if [ -n "$WORKSPACE" ]; then SRC=(-workspace "$WORKSPACE"); else SRC=(-project "$PROJECT"); fi
+          xcodebuild "${SRC[@]}" \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -quiet build
+
+      - name: Package .ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "build/Build/Products/${CONFIGURATION}-iphoneos" -maxdepth 1 -name "*.app" | head -1)
+          [ -n "$APP" ] || { echo "No .app found"; exit 1; }
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist" 2>/dev/null || echo "0")
+          zip -qry "${SCHEME}-${VER}-unsigned.ipa" Payload
+          ls -lh *.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SCHEME }}-unsigned-ipa
+          path: "*.ipa"
+          retention-days: 14

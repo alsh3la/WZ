@@ -17,7 +17,7 @@ import SwiftUI
 
 // MARK: - Shared data (must match CountdownStore in the app)
 
-private let appGroup   = "group.RS.Grim"        // same App Group as CountdownStore.appGroup
+private let appGroup   = AppGroup.id            // same App Group as CountdownStore.appGroup (resolved at runtime)
 private let storageKey = "CountdownEvents"
 /// Hex of the app's current Accent Theme, written by CountdownStore.save, so "theme" events match the app.
 private let themeKey   = "CountdownThemeAccentHex"

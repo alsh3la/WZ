@@ -1,6 +1,11 @@
 # Xcode
 build/
 DerivedData/
+xcuserdata/
+*.xcuserstate
 
 # CocoaPods (1GB+)
 Pods/
+
+# macOS
+.DS_Store

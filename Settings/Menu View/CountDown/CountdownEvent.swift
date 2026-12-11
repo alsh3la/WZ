@@ -164,7 +164,7 @@ func cdAccentColor(_ hex: String) -> Color {
 enum CountdownStore {
     static let storageKey = "CountdownEvents"
     /// Must match the App Group enabled on BOTH the app and the widget target (and `appGroup` in CountdownWidget.swift).
-    static let appGroup = "group.RS.Grim"
+    static let appGroup = AppGroup.id   // resolved at runtime (sideload re-signing renames the group)
     private static var shared: UserDefaults { UserDefaults(suiteName: appGroup) ?? .standard }
 
     /// Hex of the current Accent Theme, so the widget can draw "theme" events in the same colour.

@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5889EA177DE3F63F24A4E3E7 /* AppGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */; };
+		8748D83D6420738B1572495D /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
 		036EF53FAFE7ABC39B08A238 /* SubDLFileBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CDBB8CA123227C7CFEA2AC /* SubDLFileBridge.swift */; };
 		0680FED082F41D97B5972109 /* LibraryAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F4B5F38ACA7AA96064DFAF4 /* LibraryAction.swift */; };
 		076D2E03DCAAA99A8B03537F /* WeaponCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEA818D728A313B7F9AC1DE0 /* WeaponCategory.swift */; };
@@ -625,9 +627,9 @@
 			path = RSExtension;
 			sourceTree = "<group>";
 		};
-		534CAB9C3096BE760027DA51 /* Beta AI  */ = {
+		534CAB9C3096BE760027DA51 /* Beta AI */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = "Beta AI ";
+			path = "Beta AI";
 			sourceTree = "<group>";
 		};
 		534CABCE309C87C50027DA51 /* GameBrain */ = {
@@ -640,9 +642,9 @@
 			path = UserScript;
 			sourceTree = "<group>";
 		};
-		537DBD41307E62510024134B /* TV Show View  */ = {
+		537DBD41307E62510024134B /* TV Show View */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = "TV Show View ";
+			path = "TV Show View";
 			sourceTree = "<group>";
 		};
 		538FBF9A30820AF9005AFCAB /* TitleBar */ = {
@@ -804,11 +806,11 @@
 				5310F0AD30807C220038990C /* Wz.entitlements */,
 				5310F0A930807B370038990C /* SharedInbox.swift */,
 				5310F0A4308076AE0038990C /* IncomingURLRouter.swift */,
-				537DBD41307E62510024134B /* TV Show View  */,
+				537DBD41307E62510024134B /* TV Show View */,
 				3E5C151FB101B038EA5991B6 /* AppHeaderTheme.swift */,
 				8477DC7A9A261B47437F20B4 /* MainTab.swift */,
 				F408CB1915FACDD848823027 /* Media.xcassets */,
-				D183B07DC5ECD6FAA438CE63 /* ADM  */,
+				D183B07DC5ECD6FAA438CE63 /* ADM */,
 				E7B50E638E7374DAD096A936 /* FileManager */,
 				A79A1C62C6A79362EE51511F /* Index */,
 				D37050C26AF2AA09B6964B47 /* LyricsManager */,
@@ -816,7 +818,7 @@
 				21251F82AFEBDBE960B921EC /* ReverseImage */,
 				57B74F32AA5C118FB1858E37 /* Settings */,
 				17BB6EEC5F4BA2C391FB7952 /* VLC */,
-				576F96075762028A6ECED65B /* Wz  */,
+				576F96075762028A6ECED65B /* Wz */,
 				5310F093308075A00038990C /* ShareExtension */,
 				53C4572630A71348000F615F /* GrimWidget */,
 				B15315E345304F855AD1D7D7 /* Products */,
@@ -1078,7 +1080,7 @@
 			path = R2Engine;
 			sourceTree = "<group>";
 		};
-		576F96075762028A6ECED65B /* Wz  */ = {
+		576F96075762028A6ECED65B /* Wz */ = {
 			isa = PBXGroup;
 			children = (
 				534CABCE309C87C50027DA51 /* GameBrain */,
@@ -1096,7 +1098,7 @@
 				4CCB02BF8DCE8F5457D77DA4 /* GrimApp.swift */,
 				42D483620422BA494D686655 /* Perks */,
 			);
-			path = "Wz ";
+			path = Wz;
 			sourceTree = "<group>";
 		};
 		57B74F32AA5C118FB1858E37 /* Settings */ = {
@@ -1197,7 +1199,7 @@
 			path = CLOUD;
 			sourceTree = "<group>";
 		};
-		D183B07DC5ECD6FAA438CE63 /* ADM  */ = {
+		D183B07DC5ECD6FAA438CE63 /* ADM */ = {
 			isa = PBXGroup;
 			children = (
 				53A9438830BD74A400E60CBC /* SearchEngine.swift */,
@@ -1227,13 +1229,13 @@
 				E3A1990C83AF0320FDF6939B /* Coblat */,
 				53A0C67E308C85F1005E3AAE /* Playground */,
 			);
-			path = "ADM ";
+			path = ADM;
 			sourceTree = "<group>";
 		};
 		D37050C26AF2AA09B6964B47 /* LyricsManager */ = {
 			isa = PBXGroup;
 			children = (
-				534CAB9C3096BE760027DA51 /* Beta AI  */,
+				534CAB9C3096BE760027DA51 /* Beta AI */,
 				53F9295A30897EA50079E1A5 /* LyricsReader.swift */,
 				53F9295830897A0F0079E1A5 /* TranscribedLine.swift */,
 				53F92956308964B70079E1A5 /* LyricsEmbedder.swift */,
@@ -1349,10 +1351,10 @@
 				5310F0B23080CF050038990C /* Password Manager */,
 				532B948E308001D700EB43D5 /* Inspector */,
 				532B949F308004E000EB43D5 /* RSExtension */,
-				534CAB9C3096BE760027DA51 /* Beta AI  */,
+				534CAB9C3096BE760027DA51 /* Beta AI */,
 				534CABCE309C87C50027DA51 /* GameBrain */,
 				5377B8FD30831F9100F2DE8B /* UserScript */,
-				537DBD41307E62510024134B /* TV Show View  */,
+				537DBD41307E62510024134B /* TV Show View */,
 				538FBF9A30820AF9005AFCAB /* TitleBar */,
 				539CE26D30BA1FC000C9C109 /* BrowserViewModel */,
 				53A0C898308C8D13005E3AAE /* IDK */,
@@ -1500,6 +1502,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8748D83D6420738B1572495D /* AppGroup.swift in Sources */,
+				5889EA177DE3F63F24A4E3E7 /* AppGroupResolver.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
