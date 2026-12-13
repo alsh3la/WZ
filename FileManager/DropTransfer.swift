@@ -205,6 +205,8 @@ enum DropError: LocalizedError {
 enum DropWire {
     static let serviceType = "_grimdrop._tcp"
     static let version = 2
+    /// What this device understands, sent in hello. A PC lists what it serves (power, stats, shot, boost, list, fetch…).
+    static let capabilities = ["clip", "info", "alert"]
     static let chunk = 256 * 1024
     static let maxHeader = 64 * 1024
     static let maxRecord = chunk + 64 * 1024
@@ -224,6 +226,22 @@ enum DropWire {
         case boost = 18             // {id, name: boost|reopen} → done{id, text: result}
         case list = 19              // {id, name: folder path, "" = allowed places} → done{id, path, entries, text?}
         case fetch = 20             // {id, name: path} → done{id, name}, then the file (folders zipped)
+
+        /// The name used in hello `caps` for request kinds (nil for the transfer plumbing).
+        var capability: String? {
+            switch self {
+            case .clip: "clip"
+            case .power: "power"
+            case .info: "info"
+            case .stats: "stats"
+            case .shot: "shot"
+            case .alert: "alert"
+            case .boost: "boost"
+            case .list: "list"
+            case .fetch: "fetch"
+            default: nil
+            }
+        }
     }
 
     struct Header: Codable, Sendable {
@@ -242,6 +260,7 @@ enum DropWire {
         var stats: DropPCStats? // stats reply
         var path: String?       // list reply: the folder shown
         var entries: [DropFSEntry]? // list reply
+        var caps: [String]?         // hello: message kinds the device understands
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -432,6 +451,10 @@ final class DropLink: @unchecked Sendable {
     private let queue = DispatchQueue(label: "drop.link")
     private let lock = NSLock()
     private var cipher: DropCipher?
+    private var peerCaps: [String]?
+
+    /// True when the other device understands `cap`, or didn't say (an older version: still worth trying).
+    func supports(_ cap: String) -> Bool { lock.withLock { peerCaps?.contains(cap) ?? true } }
     private var slots: [String: ReplySlot] = [:]
     private var lastReceived = Date()
     private var closed = false
@@ -511,7 +534,8 @@ final class DropLink: @unchecked Sendable {
         let ephemeral = P256.KeyAgreement.PrivateKey()
         let hello = DropWire.frame(.hello, .init(name: name, v: DropWire.version,
                                                  e: ephemeral.publicKey.x963Representation.base64EncodedString(),
-                                                 s: identity.publicKey.x963Representation.base64EncodedString()))
+                                                 s: identity.publicKey.x963Representation.base64EncodedString(),
+                                                 caps: DropWire.capabilities))
         let theirs: DropWire.Header
         if isOutgoing {
             try await sendRaw(hello)
@@ -533,6 +557,7 @@ final class DropLink: @unchecked Sendable {
         lock.withLock {
             cipher = DropCipher(send: keys.send, receive: keys.receive)
             lastReceived = Date()
+            peerCaps = theirs.caps
         }
         return DropHandshake(peerName: peerName, fingerprint: DropCrypto.fingerprint(s), code: keys.code)
     }
@@ -983,9 +1008,23 @@ final class DropSession: ObservableObject {
 
     func isConnected(_ name: String) -> Bool { links[name] != nil }
 
+    /// Whether a connected device understands a request kind ("power", "stats", "list"…). False when not connected.
+    func supports(_ cap: String, on name: String) -> Bool { links[name]?.supports(cap) ?? false }
+
+    /// A connected device that serves PC controls (or an older one that didn't say). Macs and iPhones list only clip/info/alert.
+    func isPC(_ name: String) -> Bool {
+        guard let link = links[name] else { return false }
+        return ["power", "stats", "list"].contains(where: link.supports)
+    }
+
+    private func outdated(_ name: String) -> DropError {
+        .rejected("\(name) runs an older Grim. Update Grim on it to use this.")
+    }
+
     /// Sends a power command (shutdown, restart, sleep, lock, cancel) to a connected PC.
     func sendPower(_ action: DropPowerAction, to name: String) async throws {
         guard let link = links[name] else { throw DropError.notConnectedTo(name) }
+        if !link.supports("power") { throw outdated(name) }
         let id = UUID().uuidString
         let reply = link.expectReply(id)
         let timer = Task {
@@ -1082,6 +1121,7 @@ final class DropSession: ObservableObject {
     private func request(_ kind: DropWire.Kind, _ header: DropWire.Header = .init(), to name: String,
                          timeout seconds: Double = 8) async throws -> DropWire.Header {
         guard let link = links[name] else { throw DropError.notConnectedTo(name) }
+        if let cap = kind.capability, !link.supports(cap) { throw outdated(name) }
         var header = header
         let id = UUID().uuidString
         header.id = id

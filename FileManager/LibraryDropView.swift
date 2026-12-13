@@ -206,7 +206,7 @@ struct LibraryDropView: View {
     // MARK: PC power
 
     private var pcNames: [String] {
-        Array(Set(drop.wakeInfo.keys).union(drop.connected.map(\.displayName))).sorted()
+        Array(Set(drop.wakeInfo.keys).union(drop.connected.map(\.displayName).filter(drop.isPC))).sorted()
     }
 
     private var pcCard: some View {
@@ -258,7 +258,7 @@ struct LibraryDropView: View {
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(LibraryTheme.accent)
                 }
             }
-            if online {
+            if online && drop.supports("power", on: name) {
                 HStack(spacing: 8) {
                     ForEach([DropPowerAction.sleep, .lock, .restart, .shutdown], id: \.self) { action in
                         Button {
@@ -275,7 +275,10 @@ struct LibraryDropView: View {
                         .tint(action == .shutdown ? LibraryTheme.danger : LibraryTheme.accent)
                     }
                 }
-                PCStatsView(name: name)
+            }
+            if online {
+                if drop.supports("stats", on: name) { PCStatsView(name: name) }
+                if drop.supports("list", on: name) {
                 Button { browsing = PCRef(id: name) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "folder")
@@ -285,6 +288,8 @@ struct LibraryDropView: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
                 .buttonStyle(.bordered).tint(LibraryTheme.accent)
+                }
+                if drop.supports("shot", on: name) {
                 Button { takeScreenshot(name) } label: {
                     HStack(spacing: 6) {
                         if shotBusy == name { ProgressView().controlSize(.small) }
@@ -296,6 +301,8 @@ struct LibraryDropView: View {
                 }
                 .buttonStyle(.bordered).tint(LibraryTheme.accent)
                 .disabled(shotBusy != nil)
+                }
+                if drop.supports("boost", on: name) {
                 HStack(spacing: 8) {
                     Button { runBoost("boost", on: name) } label: {
                         HStack(spacing: 6) {
@@ -319,6 +326,11 @@ struct LibraryDropView: View {
                     .buttonStyle(.bordered).tint(LibraryTheme.accent)
                 }
                 .disabled(boostBusy != nil)
+                }
+                if !["power", "stats", "list", "shot", "boost"].allSatisfy({ drop.supports($0, on: name) }) {
+                    Text("Update Grim on \(name) for more controls here.")
+                        .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                }
             }
         }
         .contextMenu {
