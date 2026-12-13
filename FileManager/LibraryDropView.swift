@@ -26,6 +26,7 @@ struct LibraryDropView: View {
     @State private var clipStatus: String?
     @State private var powerStatus: String?
     @State private var pendingPower: PendingPower?
+    @State private var shotBusy: String?
 
     private struct PendingPower: Identifiable {
         let action: DropPowerAction
@@ -116,6 +117,9 @@ struct LibraryDropView: View {
             }
             .sheet(isPresented: $showLocalPicker) {
                 DriveLocalPicker { urls in send(urls, scoped: false) }
+            }
+            .sheet(item: $drop.lastScreenshot) { shot in
+                PCScreenshotView(shot: shot)
             }
             .alert("Drop", isPresented: Binding(get: { errorText != nil },
                                                 set: { if !$0 { errorText = nil } })) {
@@ -210,11 +214,12 @@ struct LibraryDropView: View {
             if let powerStatus {
                 Text(powerStatus).font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft)
             }
-            Text("On the PC, turn on “Power control” in Drop. Wake needs Wake-on-LAN on in the BIOS and network adapter. Also in Shortcuts: “Wake PC” and “PC Power”.")
+            Text("On the PC, turn on “Power control” and “Screenshots” in Drop. Wake needs Wake-on-LAN on in the BIOS and network adapter. Also in Shortcuts: “Wake PC” and “PC Power”.")
                 .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
         }
         .padding(16)
         .libraryCard()
+        .onAppear { if !pcNames.isEmpty { DropNotifier.requestPermission() } }
         .confirmationDialog(pendingPower.map { "\($0.action.title) \($0.pc)?" } ?? "",
                             isPresented: Binding(get: { pendingPower != nil }, set: { if !$0 { pendingPower = nil } }),
                             titleVisibility: .visible,
@@ -262,6 +267,18 @@ struct LibraryDropView: View {
                         .tint(action == .shutdown ? LibraryTheme.danger : LibraryTheme.accent)
                     }
                 }
+                PCStatsView(name: name)
+                Button { takeScreenshot(name) } label: {
+                    HStack(spacing: 6) {
+                        if shotBusy == name { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "camera.viewfinder") }
+                        Text(shotBusy == name ? "Taking screenshot…" : "Screenshot")
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered).tint(LibraryTheme.accent)
+                .disabled(shotBusy != nil)
             }
         }
         .contextMenu {
@@ -278,6 +295,15 @@ struct LibraryDropView: View {
             } catch {
                 powerStatus = error.localizedDescription
             }
+        }
+    }
+
+    private func takeScreenshot(_ name: String) {
+        shotBusy = name
+        Task { @MainActor in
+            defer { shotBusy = nil }
+            do { try await drop.requestScreenshot(from: name) }
+            catch { powerStatus = error.localizedDescription }
         }
     }
 
@@ -463,5 +489,133 @@ struct LibraryDropView: View {
                 drop.send(url, to: peers, cleanup: release)
             }
         }
+    }
+}
+
+// MARK: - PC monitoring
+
+/// CPU / RAM / GPU of a connected PC, refreshed every 3 s while visible.
+private struct PCStatsView: View {
+    let name: String
+    @ObservedObject private var drop = DropSession.shared
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let s = drop.pcStats[name] {
+                if let cpu = s.cpu { meter("CPU", "\(Int(cpu.rounded()))%", cpu / 100) }
+                if let used = s.ram, let total = s.ramTotal, total > 0 {
+                    meter("RAM", "\(gb(used)) / \(gb(total)) GB", Double(used) / Double(total))
+                }
+                if let gpu = s.gpu {
+                    meter(s.gpuName.map(short) ?? "GPU", gpuDetail(s, gpu), gpu / 100, tint: tempColor(s.gpuTemp))
+                }
+                if let used = s.vram, let total = s.vramTotal, total > 0 {
+                    meter("VRAM", "\(gb(used)) / \(gb(total)) GB", Double(used) / Double(total))
+                }
+                if let up = s.uptime {
+                    Text("Up \(uptime(up))").font(.system(size: 11)).foregroundColor(LibraryTheme.secondary)
+                }
+            } else if let error {
+                Text(error).font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading status…").font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.04)))
+        .task(id: name) {
+            while !Task.isCancelled {
+                do {
+                    try await drop.refreshStats(from: name)
+                    error = nil
+                } catch {
+                    self.error = error.localizedDescription
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private func meter(_ title: String, _ value: String, _ fraction: Double, tint: Color = LibraryTheme.accent) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                Spacer()
+                Text(value).font(.system(size: 12, design: .rounded).monospacedDigit()).foregroundColor(LibraryTheme.secondary)
+            }
+            ProgressView(value: min(max(fraction, 0), 1)).tint(tint)
+        }
+    }
+
+    private func gpuDetail(_ s: DropPCStats, _ gpu: Double) -> String {
+        var parts = ["\(Int(gpu.rounded()))%"]
+        if let t = s.gpuTemp { parts.append("\(Int(t.rounded()))°C") }
+        if let w = s.gpuPower { parts.append("\(Int(w.rounded())) W") }
+        if let f = s.fan { parts.append("fan \(Int(f.rounded()))%") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func tempColor(_ temp: Double?) -> Color {
+        guard let temp else { return LibraryTheme.accent }
+        return temp >= 85 ? LibraryTheme.danger : temp >= 75 ? .orange : LibraryTheme.accent
+    }
+
+    /// "NVIDIA GeForce RTX 3060" → "RTX 3060"
+    private func short(_ name: String) -> String {
+        name.replacingOccurrences(of: "NVIDIA ", with: "").replacingOccurrences(of: "GeForce ", with: "")
+    }
+
+    private func gb(_ bytes: Int64) -> String {
+        String(format: "%.1f", Double(bytes) / 1_073_741_824)
+    }
+
+    private func uptime(_ seconds: Int64) -> String {
+        let h = seconds / 3600, m = seconds % 3600 / 60
+        return h >= 24 ? "\(h / 24)d \(h % 24)h" : h > 0 ? "\(h)h \(m)m" : "\(m)m"
+    }
+}
+
+/// Full-screen screenshot with pinch to zoom and Share (Save Image, AirDrop…).
+private struct PCScreenshotView: View {
+    let shot: DropScreenshot
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let image = UIImage(contentsOfFile: shot.url.path) {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: UIScreen.main.bounds.width * scale)
+                    }
+                    .gesture(MagnificationGesture()
+                        .onChanged { scale = min(max(lastScale * $0, 1), 6) }
+                        .onEnded { _ in lastScale = scale })
+                    .onTapGesture(count: 2) {
+                        withAnimation { scale = scale > 1 ? 1 : 2.5 }
+                        lastScale = scale
+                    }
+                } else {
+                    Text("Couldn't open the screenshot.").foregroundColor(LibraryTheme.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .navigationTitle(shot.peer)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { ShareLink(item: shot.url) }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }

@@ -29,6 +29,7 @@ import Foundation
 import Network
 import CryptoKit
 import Security
+import UserNotifications
 #if os(iOS)
 import UIKit
 import AppIntents
@@ -78,6 +79,53 @@ enum DropPowerAction: String, CaseIterable, Sendable {
         case .lock: "lock.fill"
         case .cancel: "xmark.circle"
         }
+    }
+}
+
+/// PC status from Drop on Windows. Missing values are nil (no NVIDIA GPU, older Drop…).
+struct DropPCStats: Codable, Equatable, Sendable {
+    var cpu: Double?            // %
+    var ram: Int64?             // bytes in use
+    var ramTotal: Int64?
+    var gpuName: String?
+    var gpu: Double?            // %
+    var gpuTemp: Double?        // °C
+    var gpuPower: Double?       // W
+    var fan: Double?            // %
+    var vram: Int64?            // bytes in use
+    var vramTotal: Int64?
+    var uptime: Int64?          // seconds
+}
+
+/// A screenshot that arrived from a PC.
+struct DropScreenshot: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    let peer: String
+    let date: Date
+}
+
+/// Local notifications for PC alerts and transfers that finish while Grim isn't in front.
+/// Ids are UUIDs, so they also show while the app is open.
+enum DropNotifier {
+    static func requestPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    static func post(_ title: String, _ body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    @MainActor static var appIsInFront: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active
+        #else
+        NSApp.isActive
+        #endif
     }
 }
 
@@ -150,6 +198,9 @@ enum DropWire {
         case clip = 12              // {id, text, ts}  → done
         case power = 13             // {id, name: shutdown|restart|sleep|lock|cancel} → done / failed{reason}
         case info = 14              // PC → phone on connect: {name, macs, bcast} for Wake-on-LAN
+        case stats = 15             // {id} → done{id, stats}
+        case shot = 16              // {id} → done{id, name}, then the screenshot as a normal file
+        case alert = 17             // PC → device: {name: title, text: body}. No reply.
     }
 
     struct Header: Codable, Sendable {
@@ -165,6 +216,7 @@ enum DropWire {
         var ts: Int64?          // when it was copied, ms since 1970
         var macs: [String]?     // info: PC network adapters, "AA:BB:CC:DD:EE:FF"
         var bcast: String?      // info: subnet broadcast address
+        var stats: DropPCStats? // stats reply
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -945,6 +997,59 @@ final class DropSession: ObservableObject {
         return target.displayName
     }
 
+    // MARK: PC monitoring
+
+    /// Latest status per PC, from `refreshStats`.
+    @Published private(set) var pcStats: [String: DropPCStats] = [:]
+    /// The newest screenshot asked for with `requestScreenshot`.
+    @Published var lastScreenshot: DropScreenshot?
+    private var expectingShot: Set<String> = []
+
+    /// Asks a connected PC for CPU / RAM / GPU status.
+    @discardableResult
+    func refreshStats(from name: String) async throws -> DropPCStats {
+        let reply = try await request(.stats, to: name)
+        guard let stats = reply.stats else { throw DropError.rejected("\(name) sent no status. Update Drop on the PC.") }
+        pcStats[name] = stats
+        return stats
+    }
+
+    /// The PC replies, then sends the JPEG as a normal file; it shows up in `lastScreenshot`.
+    func requestScreenshot(from name: String) async throws {
+        expectingShot.insert(name)
+        do { try await request(.shot, to: name, timeout: 15) }
+        catch { expectingShot.remove(name); throw error }
+    }
+
+    /// Sends `kind` with a new id and waits for done (returned) or failed (thrown).
+    @discardableResult
+    private func request(_ kind: DropWire.Kind, _ header: DropWire.Header = .init(), to name: String,
+                         timeout seconds: Double = 8) async throws -> DropWire.Header {
+        guard let link = links[name] else { throw DropError.notConnectedTo(name) }
+        var header = header
+        let id = UUID().uuidString
+        header.id = id
+        let reply = link.expectReply(id)
+        let timer = Task {
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            reply.fulfill(.failure(DropError.rejected("\(name) didn't answer. Update Drop on the PC.")))
+        }
+        defer { timer.cancel() }
+        try await link.send(kind, header)
+        let (result, answer) = try await reply.wait()
+        if result != .done { throw DropError.rejected(answer.reason ?? "\(name) refused.") }
+        return answer
+    }
+
+    private func received(_ url: URL, from peer: String) {
+        if expectingShot.contains(peer), url.lastPathComponent.hasPrefix("PC Screenshot") {
+            expectingShot.remove(peer)
+            lastScreenshot = DropScreenshot(url: url, peer: peer, date: Date())
+            if !DropNotifier.appIsInFront { DropNotifier.post("Screenshot from \(peer)", "Open Grim to see it.") }
+        }
+        onFileReceived?(url)
+    }
+
     /// Wake-on-LAN: sends the magic packet for a PC that was seen before.
     func wake(_ name: String) throws {
         guard let info = wakeInfo[name] else { throw DropError.noWakeInfo(name) }
@@ -1135,7 +1240,7 @@ final class DropSession: ObservableObject {
                 case .control(.end, let header):
                     guard let file = incoming, header.id == file.id else { throw DropError.badFrame }
                     incoming = nil
-                    try await endReceiving(file, sha: header.sha, over: link)
+                    try await endReceiving(file, sha: header.sha, from: peer, over: link)
 
                 case .control(.clip, let header):
                     guard let text = header.text else { throw DropError.badFrame }
@@ -1148,6 +1253,11 @@ final class DropSession: ObservableObject {
                         let info = DropWakeInfo(name: header.name ?? peer, macs: macs, broadcast: header.bcast)
                         await MainActor.run { self.saveWakeInfo(info, for: peer) }
                     }
+
+                case .control(.alert, let header):
+                    let title = header.name ?? peer
+                    let body = header.text ?? ""
+                    await MainActor.run { DropNotifier.post(title, body) }
 
                 case .control(let kind, let header) where [.ready, .reject, .done, .failed].contains(kind):
                     if let id = header.id { link.deliver(id, kind, header) }
@@ -1193,7 +1303,7 @@ final class DropSession: ObservableObject {
         return IncomingFile(id: id, name: name, size: size, transfer: transfer, tmp: tmp, handle: handle)
     }
 
-    nonisolated private func endReceiving(_ file: IncomingFile, sha: String?, over link: DropLink) async throws {
+    nonisolated private func endReceiving(_ file: IncomingFile, sha: String?, from peer: String, over link: DropLink) async throws {
         try? file.handle.close()
         let digest = DropCrypto.hex(file.hasher.finalize())
         let id = file.transfer
@@ -1214,7 +1324,7 @@ final class DropSession: ObservableObject {
         } else if let saved {
             await MainActor.run {
                 self.finish(id, failure: nil)
-                self.onFileReceived?(saved)
+                self.received(saved, from: peer)
             }
             try await link.send(.done, .init(id: file.id))
         }
@@ -1241,6 +1351,14 @@ final class DropSession: ObservableObject {
         } else {
             transfers[i].fraction = 1
             transfers[i].state = .done
+        }
+        let t = transfers[i]
+        guard !DropNotifier.appIsInFront, !t.name.hasPrefix("PC Screenshot") else { return }
+        switch (t.state, t.direction) {
+        case (.done, .sending): DropNotifier.post("Sent to \(t.peer)", t.name)
+        case (.done, .receiving): DropNotifier.post("Received from \(t.peer)", t.name)
+        case (.failed(let reason), _): DropNotifier.post("Transfer failed: \(t.name)", reason)
+        default: break
         }
     }
 
