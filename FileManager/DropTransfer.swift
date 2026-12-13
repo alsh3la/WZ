@@ -97,6 +97,26 @@ struct DropPCStats: Codable, Equatable, Sendable {
     var uptime: Int64?          // seconds
 }
 
+/// A file or folder on the PC, from a `list` reply.
+struct DropFSEntry: Codable, Hashable, Identifiable, Sendable {
+    var n: String               // name
+    var d: Bool?                // folder
+    var s: Int64?               // size in bytes
+    var m: Int64?               // modified, ms since 1970
+    var p: String?              // full path (top level only)
+
+    var id: String { p ?? n }
+    var isFolder: Bool { d ?? false }
+    var modified: Date? { m.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+}
+
+/// A file downloaded from the PC with `fetchFromPC`.
+struct DropDownload: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    let peer: String
+}
+
 /// A screenshot that arrived from a PC.
 struct DropScreenshot: Identifiable, Equatable {
     let id = UUID()
@@ -202,6 +222,8 @@ enum DropWire {
         case shot = 16              // {id} → done{id, name}, then the screenshot as a normal file
         case alert = 17             // PC → device: {name: title, text: body}. No reply.
         case boost = 18             // {id, name: boost|reopen} → done{id, text: result}
+        case list = 19              // {id, name: folder path, "" = allowed places} → done{id, path, entries, text?}
+        case fetch = 20             // {id, name: path} → done{id, name}, then the file (folders zipped)
     }
 
     struct Header: Codable, Sendable {
@@ -218,6 +240,8 @@ enum DropWire {
         var macs: [String]?     // info: PC network adapters, "AA:BB:CC:DD:EE:FF"
         var bcast: String?      // info: subnet broadcast address
         var stats: DropPCStats? // stats reply
+        var path: String?       // list reply: the folder shown
+        var entries: [DropFSEntry]? // list reply
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -1028,6 +1052,31 @@ final class DropSession: ObservableObject {
         return reply.text ?? "Done."
     }
 
+    // MARK: PC files
+
+    /// The newest file asked for with `fetchFromPC`, once it arrived.
+    @Published var lastDownload: DropDownload?
+    private var expectingFetch: [String: Set<String>] = [:]     // peer → file names on the way
+
+    /// Lists a folder on the PC ("" = the places it allows). Windows paths, joined with `pcPath`.
+    func listPC(_ path: String, on name: String) async throws -> (path: String, entries: [DropFSEntry], note: String?) {
+        let reply = try await request(.list, .init(name: path), to: name, timeout: 20)
+        return (reply.path ?? path, reply.entries ?? [], reply.text)
+    }
+
+    /// Asks the PC to send a file (folders come as .zip); it shows up in `lastDownload` and the Mac Drop folder.
+    func fetchFromPC(_ path: String, isFolder: Bool, on name: String) async throws {
+        let last = path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? path
+        let expected = isFolder ? last + ".zip" : last
+        expectingFetch[name, default: []].insert(expected)
+        do { try await request(.fetch, .init(name: path), to: name, timeout: 20) }
+        catch { expectingFetch[name]?.remove(expected); throw error }
+    }
+
+    nonisolated static func pcPath(_ folder: String, _ child: String) -> String {
+        folder.hasSuffix("\\") ? folder + child : folder + "\\" + child
+    }
+
     /// Sends `kind` with a new id and waits for done (returned) or failed (thrown).
     @discardableResult
     private func request(_ kind: DropWire.Kind, _ header: DropWire.Header = .init(), to name: String,
@@ -1048,7 +1097,10 @@ final class DropSession: ObservableObject {
         return answer
     }
 
-    private func received(_ url: URL, from peer: String) {
+    private func received(_ url: URL, from peer: String, offered: String) {
+        if expectingFetch[peer]?.remove(offered) != nil {
+            lastDownload = DropDownload(url: url, peer: peer)
+        }
         if expectingShot.contains(peer), url.lastPathComponent.hasPrefix("PC Screenshot") {
             expectingShot.remove(peer)
             lastScreenshot = DropScreenshot(url: url, peer: peer, date: Date())
@@ -1331,7 +1383,7 @@ final class DropSession: ObservableObject {
         } else if let saved {
             await MainActor.run {
                 self.finish(id, failure: nil)
-                self.received(saved, from: peer)
+                self.received(saved, from: peer, offered: file.name)
             }
             try await link.send(.done, .init(id: file.id))
         }
