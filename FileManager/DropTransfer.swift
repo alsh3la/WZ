@@ -201,6 +201,7 @@ enum DropWire {
         case stats = 15             // {id} → done{id, stats}
         case shot = 16              // {id} → done{id, name}, then the screenshot as a normal file
         case alert = 17             // PC → device: {name: title, text: body}. No reply.
+        case boost = 18             // {id, name: boost|reopen} → done{id, text: result}
     }
 
     struct Header: Codable, Sendable {
@@ -1019,6 +1020,12 @@ final class DropSession: ObservableObject {
         expectingShot.insert(name)
         do { try await request(.shot, to: name, timeout: 15) }
         catch { expectingShot.remove(name); throw error }
+    }
+
+    /// Game Boost on the PC: "boost" closes unneeded apps, "reopen" brings them back. Returns the PC's summary.
+    func gameBoost(_ action: String, on name: String) async throws -> String {
+        let reply = try await request(.boost, .init(name: action), to: name, timeout: 45)
+        return reply.text ?? "Done."
     }
 
     /// Sends `kind` with a new id and waits for done (returned) or failed (thrown).
