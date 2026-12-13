@@ -24,6 +24,14 @@ struct LibraryDropView: View {
     @State private var showLocalPicker = false
     @State private var errorText: String?
     @State private var clipStatus: String?
+    @State private var powerStatus: String?
+    @State private var pendingPower: PendingPower?
+
+    private struct PendingPower: Identifiable {
+        let action: DropPowerAction
+        let pc: String
+        var id: String { pc + action.rawValue }
+    }
 
     /// Where Drop saves files and what happens after one arrives. Called at launch and when this view opens.
     static func configureDrop() {
@@ -56,6 +64,9 @@ struct LibraryDropView: View {
 
                     LibrarySectionLabel("Devices")
                     devicesCard
+
+                    LibrarySectionLabel("PC").padding(.top, 10)
+                    pcCard
 
                     LibrarySectionLabel("Send").padding(.top, 10)
                     dropZone
@@ -178,6 +189,105 @@ struct LibraryDropView: View {
         }
         .padding(16)
         .contentShape(Rectangle())
+    }
+
+    // MARK: PC power
+
+    private var pcNames: [String] {
+        Array(Set(drop.wakeInfo.keys).union(drop.connected.map(\.displayName))).sorted()
+    }
+
+    private var pcCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if pcNames.isEmpty {
+                Text("Connect to your PC once while it's on. Grim remembers it, so you can wake it, put it to sleep, restart or shut it down from here.")
+                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+            }
+            ForEach(pcNames, id: \.self) { name in
+                pcRow(name)
+                if name != pcNames.last { Divider().overlay(Color.white.opacity(0.08)) }
+            }
+            if let powerStatus {
+                Text(powerStatus).font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft)
+            }
+            Text("On the PC, turn on “Power control” in Drop. Wake needs Wake-on-LAN on in the BIOS and network adapter. Also in Shortcuts: “Wake PC” and “PC Power”.")
+                .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+        }
+        .padding(16)
+        .libraryCard()
+        .confirmationDialog(pendingPower.map { "\($0.action.title) \($0.pc)?" } ?? "",
+                            isPresented: Binding(get: { pendingPower != nil }, set: { if !$0 { pendingPower = nil } }),
+                            titleVisibility: .visible,
+                            presenting: pendingPower) { p in
+            Button(p.action.title, role: .destructive) { runPower(p.action, on: p.pc) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The PC waits 10 seconds first. Open programs may lose unsaved work.")
+        }
+    }
+
+    private func pcRow(_ name: String) -> some View {
+        let online = drop.connected.contains { $0.displayName == name }
+        let canWake = drop.wakeInfo[name] != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "desktopcomputer").font(.system(size: 18)).foregroundColor(LibraryTheme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
+                    Text(online ? "Connected" : "Offline or asleep")
+                        .font(.system(size: 12)).foregroundColor(online ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+                }
+                Spacer()
+                if canWake && !online {
+                    Button { wakePC(name) } label: {
+                        Label("Wake", systemImage: "bolt.fill").font(.system(size: 14, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(LibraryTheme.accent)
+                }
+            }
+            if online {
+                HStack(spacing: 8) {
+                    ForEach([DropPowerAction.sleep, .lock, .restart, .shutdown], id: \.self) { action in
+                        Button {
+                            if action == .shutdown || action == .restart { pendingPower = PendingPower(action: action, pc: name) }
+                            else { runPower(action, on: name) }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: action.symbol).font(.system(size: 16, weight: .semibold))
+                                Text(action.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(action == .shutdown ? LibraryTheme.danger : LibraryTheme.accent)
+                    }
+                }
+            }
+        }
+        .contextMenu {
+            if online { Button("Cancel Shutdown", systemImage: "xmark.circle") { runPower(.cancel, on: name) } }
+            if canWake { Button("Forget Network Address", systemImage: "trash", role: .destructive) { drop.forgetWakeInfo(name) } }
+        }
+    }
+
+    private func runPower(_ action: DropPowerAction, on name: String) {
+        Task { @MainActor in
+            do {
+                try await drop.sendPower(action, to: name)
+                powerStatus = "\(action.title): sent to \(name)."
+            } catch {
+                powerStatus = error.localizedDescription
+            }
+        }
+    }
+
+    private func wakePC(_ name: String) {
+        do {
+            try drop.wake(name)
+            powerStatus = "Wake signal sent to \(name). It can take 10–30 seconds to start."
+        } catch {
+            powerStatus = error.localizedDescription
+        }
     }
 
     // MARK: Clipboard

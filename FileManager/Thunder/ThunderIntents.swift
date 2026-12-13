@@ -147,5 +147,11 @@ nonisolated struct ThunderShortcuts: AppShortcutsProvider {
         AppShortcut(intent: SendClipboardToPCIntent(),
                     phrases: ["Send clipboard to PC with \(.applicationName)", "Send my clipboard with \(.applicationName)"],
                     shortTitle: "Send Clipboard to PC", systemImageName: "doc.on.clipboard")
+        AppShortcut(intent: WakePCIntent(),
+                    phrases: ["Wake my PC with \(.applicationName)", "Turn on my PC with \(.applicationName)"],
+                    shortTitle: "Wake PC", systemImageName: "bolt.fill")
+        AppShortcut(intent: PCPowerIntent(),
+                    phrases: ["Control my PC with \(.applicationName)"],
+                    shortTitle: "PC Power", systemImageName: "power")
     }
 }
