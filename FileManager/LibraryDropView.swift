@@ -27,6 +27,7 @@ struct LibraryDropView: View {
     @State private var powerStatus: String?
     @State private var pendingPower: PendingPower?
     @State private var shotBusy: String?
+    @State private var boostBusy: String?
 
     private struct PendingPower: Identifiable {
         let action: DropPowerAction
@@ -279,6 +280,29 @@ struct LibraryDropView: View {
                 }
                 .buttonStyle(.bordered).tint(LibraryTheme.accent)
                 .disabled(shotBusy != nil)
+                HStack(spacing: 8) {
+                    Button { runBoost("boost", on: name) } label: {
+                        HStack(spacing: 6) {
+                            if boostBusy == name + "boost" { ProgressView().controlSize(.small) }
+                            else { Image(systemName: "bolt.fill") }
+                            Text("Game Boost")
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent).tint(LibraryTheme.accent)
+                    Button { runBoost("reopen", on: name) } label: {
+                        HStack(spacing: 6) {
+                            if boostBusy == name + "reopen" { ProgressView().controlSize(.small) }
+                            else { Image(systemName: "arrow.uturn.backward") }
+                            Text("Reopen Apps")
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered).tint(LibraryTheme.accent)
+                }
+                .disabled(boostBusy != nil)
             }
         }
         .contextMenu {
@@ -295,6 +319,15 @@ struct LibraryDropView: View {
             } catch {
                 powerStatus = error.localizedDescription
             }
+        }
+    }
+
+    private func runBoost(_ action: String, on name: String) {
+        boostBusy = name + action
+        Task { @MainActor in
+            defer { boostBusy = nil }
+            do { powerStatus = try await drop.gameBoost(action, on: name) }
+            catch { powerStatus = error.localizedDescription }
         }
     }
 
