@@ -14,6 +14,7 @@
 
 import SwiftUI
 import UniformTypeIdentifiers
+import QuickLook
 
 struct LibraryDropView: View {
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +29,9 @@ struct LibraryDropView: View {
     @State private var pendingPower: PendingPower?
     @State private var shotBusy: String?
     @State private var boostBusy: String?
+    @State private var browsing: PCRef?
+
+    private struct PCRef: Identifiable { let id: String }
 
     private struct PendingPower: Identifiable {
         let action: DropPowerAction
@@ -118,6 +122,9 @@ struct LibraryDropView: View {
             }
             .sheet(isPresented: $showLocalPicker) {
                 DriveLocalPicker { urls in send(urls, scoped: false) }
+            }
+            .sheet(item: $browsing) { pc in
+                PCFilesBrowser(pc: pc.id)
             }
             .sheet(item: $drop.lastScreenshot) { shot in
                 PCScreenshotView(shot: shot)
@@ -269,6 +276,15 @@ struct LibraryDropView: View {
                     }
                 }
                 PCStatsView(name: name)
+                Button { browsing = PCRef(id: name) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder")
+                        Text("Browse Files")
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered).tint(LibraryTheme.accent)
                 Button { takeScreenshot(name) } label: {
                     HStack(spacing: 6) {
                         if shotBusy == name { ProgressView().controlSize(.small) }
@@ -650,5 +666,176 @@ private struct PCScreenshotView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Browsing the PC's files
+
+/// Folders on the PC (Desktop, Downloads… or every drive, as the PC allows). Tap a file to download and open it.
+private struct PCFilesBrowser: View {
+    let pc: String
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var drop = DropSession.shared
+    @State private var preview: URL?
+
+    var body: some View {
+        NavigationStack {
+            PCFolderView(pc: pc, path: "", title: pc)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                }
+        }
+        .preferredColorScheme(.dark)
+        .quickLookPreview($preview)
+        .onReceive(drop.$lastDownload.compactMap { $0 }) { download in
+            if download.peer == pc { preview = download.url }
+        }
+    }
+}
+
+private struct PCFolderView: View {
+    let pc: String
+    let path: String
+    let title: String
+    @ObservedObject private var drop = DropSession.shared
+    @State private var entries: [DropFSEntry] = []
+    @State private var loading = true
+    @State private var error: String?
+    @State private var note: String?
+    @State private var query = ""
+    @State private var requested: Set<String> = []
+    @State private var status: String?
+
+    private var shown: [DropFSEntry] {
+        query.isEmpty ? entries : entries.filter { $0.n.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        List {
+            if let status {
+                Text(status).font(.footnote).foregroundColor(LibraryTheme.accentSoft)
+            }
+            if let note {
+                Text(note).font(.footnote).foregroundColor(LibraryTheme.secondary)
+            }
+            if loading && entries.isEmpty {
+                HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(Color.clear)
+            } else if let error, entries.isEmpty {
+                Text(error).foregroundColor(LibraryTheme.secondary)
+            } else if shown.isEmpty {
+                Text(query.isEmpty ? "This folder is empty." : "No matches.").foregroundColor(LibraryTheme.secondary)
+            }
+            ForEach(shown) { entry in
+                if entry.isFolder {
+                    NavigationLink {
+                        PCFolderView(pc: pc, path: childPath(entry), title: entry.n)
+                    } label: {
+                        row(entry)
+                    }
+                    .contextMenu {
+                        if !path.isEmpty {
+                            Button("Download as ZIP", systemImage: "arrow.down.circle") { download(entry) }
+                        }
+                    }
+                } else {
+                    Button { download(entry) } label: { row(entry) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.black)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic))
+        .refreshable { await load() }
+        .task { if entries.isEmpty { await load() } }
+    }
+
+    private func row(_ e: DropFSEntry) -> some View {
+        let active = transfer(for: e)
+        return HStack(spacing: 12) {
+            Image(systemName: symbol(e))
+                .font(.system(size: 20))
+                .foregroundColor(e.isFolder ? LibraryTheme.accent : LibraryTheme.secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(e.n).font(.system(size: 15)).foregroundColor(.white).lineLimit(2)
+                if let active {
+                    ProgressView(value: active.fraction).tint(LibraryTheme.accent)
+                } else if let detail = detail(e) {
+                    Text(detail).font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            if !e.isFolder {
+                if requested.contains(e.id) && active == nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.down.circle").foregroundColor(LibraryTheme.accent)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func childPath(_ e: DropFSEntry) -> String {
+        path.isEmpty ? (e.p ?? e.n) : DropSession.pcPath(path, e.n)
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await drop.listPC(path, on: pc)
+            entries = result.entries
+            note = result.note
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func download(_ e: DropFSEntry) {
+        requested.insert(e.id)
+        status = e.isFolder ? "Zipping “\(e.n)” on \(pc)…" : nil
+        Task { @MainActor in
+            do {
+                try await drop.fetchFromPC(childPath(e), isFolder: e.isFolder, on: pc)
+            } catch {
+                status = error.localizedDescription
+                requested.remove(e.id)
+            }
+        }
+    }
+
+    /// The incoming transfer for this entry, while it's running.
+    private func transfer(for e: DropFSEntry) -> DropTransfer? {
+        guard requested.contains(e.id) else { return nil }
+        let name = e.isFolder ? e.n + ".zip" : e.n
+        return drop.transfers.first { $0.name == name && $0.peer == pc && $0.direction == .receiving && $0.state == .active }
+    }
+
+    private func detail(_ e: DropFSEntry) -> String? {
+        var parts: [String] = []
+        if let s = e.s { parts.append(ByteCountFormatter.string(fromByteCount: s, countStyle: .file)) }
+        if let date = e.modified { parts.append(date.formatted(date: .abbreviated, time: .shortened)) }
+        if path.isEmpty, let p = e.p { parts.append(p) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func symbol(_ e: DropFSEntry) -> String {
+        if e.isFolder { return path.isEmpty && (e.p?.count ?? 0) <= 3 ? "internaldrive" : "folder.fill" }
+        switch (e.n as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "heic", "gif", "webp", "bmp", "tiff": return "photo"
+        case "mp4", "mkv", "mov", "avi", "webm", "m4v": return "film"
+        case "mp3", "m4a", "flac", "wav", "aac", "ogg": return "music.note"
+        case "zip", "rar", "7z", "tar", "gz": return "doc.zipper"
+        case "pdf": return "doc.richtext"
+        case "ipa", "exe", "msi", "dmg", "apk": return "shippingbox"
+        case "txt", "md", "log", "json", "xml", "csv": return "doc.text"
+        default: return "doc"
+        }
     }
 }
