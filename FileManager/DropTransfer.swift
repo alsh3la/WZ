@@ -57,6 +57,48 @@ struct DropTransfer: Identifiable {
 
 enum DropAnswer: Sendable { case decline, allowOnce, alwaysAllow }
 
+enum DropPowerAction: String, CaseIterable, Sendable {
+    case shutdown, restart, sleep, lock, cancel
+
+    var title: String {
+        switch self {
+        case .shutdown: "Shut Down"
+        case .restart: "Restart"
+        case .sleep: "Sleep"
+        case .lock: "Lock"
+        case .cancel: "Cancel Shutdown"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .shutdown: "power"
+        case .restart: "arrow.clockwise"
+        case .sleep: "moon.fill"
+        case .lock: "lock.fill"
+        case .cancel: "xmark.circle"
+        }
+    }
+}
+
+/// What a PC sends after connecting, so Grim can wake it later.
+struct DropWakeInfo: Codable, Hashable, Sendable {
+    var name: String
+    var macs: [String]
+    var broadcast: String?
+
+    private static let key = "drop.wakeInfo"
+
+    static func load() -> [String: DropWakeInfo] {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: DropWakeInfo].self, from: data)) ?? [:]
+    }
+
+    static func save(_ all: [String: DropWakeInfo]) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(all), forKey: key)
+    }
+}
+
 /// A pending pairing request. Show `code` and ask the user to check the other device shows the same.
 struct DropInvite: Identifiable {
     let id = UUID()
@@ -68,7 +110,7 @@ struct DropInvite: Identifiable {
 
 enum DropError: LocalizedError {
     case closed, badFrame, declined(String), notConnected, outdated(String), tampered, rejected(String), cancelled
-    case timedOut, noPairedDevice, emptyClipboard
+    case timedOut, noPairedDevice, emptyClipboard, notConnectedTo(String), noWakeInfo(String), wakeFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -83,6 +125,9 @@ enum DropError: LocalizedError {
         case .timedOut: "The other device didn't answer in time."
         case .noPairedDevice: "No paired device found. Open Drop on your PC or Mac (same Wi-Fi) and pair once from Grim › Mac Drop."
         case .emptyClipboard: "The clipboard has no text."
+        case .notConnectedTo(let name): "\(name) isn't connected. Open Drop on it, on the same Wi-Fi."
+        case .noWakeInfo(let name): "Grim doesn't know \(name)'s network address yet. Connect to it once while it's on."
+        case .wakeFailed(let reason): "Couldn't send the wake signal: \(reason)"
         }
     }
 }
@@ -103,6 +148,8 @@ enum DropWire {
         case ready = 7, reject = 8, done = 9, failed = 10
         case ping = 11
         case clip = 12              // {id, text, ts}  → done
+        case power = 13             // {id, name: shutdown|restart|sleep|lock|cancel} → done / failed{reason}
+        case info = 14              // PC → phone on connect: {name, macs, bcast} for Wake-on-LAN
     }
 
     struct Header: Codable, Sendable {
@@ -116,6 +163,8 @@ enum DropWire {
         var reason: String?
         var text: String?       // clipboard text
         var ts: Int64?          // when it was copied, ms since 1970
+        var macs: [String]?     // info: PC network adapters, "AA:BB:CC:DD:EE:FF"
+        var bcast: String?      // info: subnet broadcast address
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -840,6 +889,68 @@ final class DropSession: ObservableObject {
         connected.removeAll { $0.displayName == name }
     }
 
+    // MARK: PC power
+
+    /// PCs that sent their network info (from a previous connection), by device name.
+    @Published private(set) var wakeInfo: [String: DropWakeInfo] = DropWakeInfo.load()
+
+    fileprivate func saveWakeInfo(_ info: DropWakeInfo, for peer: String) {
+        wakeInfo[peer] = info
+        DropWakeInfo.save(wakeInfo)
+    }
+
+    func forgetWakeInfo(_ peer: String) {
+        wakeInfo[peer] = nil
+        DropWakeInfo.save(wakeInfo)
+    }
+
+    func isConnected(_ name: String) -> Bool { links[name] != nil }
+
+    /// Sends a power command (shutdown, restart, sleep, lock, cancel) to a connected PC.
+    func sendPower(_ action: DropPowerAction, to name: String) async throws {
+        guard let link = links[name] else { throw DropError.notConnectedTo(name) }
+        let id = UUID().uuidString
+        let reply = link.expectReply(id)
+        let timer = Task {
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            reply.fulfill(.failure(DropError.timedOut))
+        }
+        defer { timer.cancel() }
+        try await link.send(.power, .init(name: action.rawValue, id: id))
+        let (kind, header) = try await reply.wait()
+        if kind != .done { throw DropError.rejected(header.reason ?? "\(name) refused.") }
+    }
+
+    /// For Shortcuts while Grim is closed: connects to paired devices only, sends, then stops.
+    func sendPowerInBackground(_ action: DropPowerAction, timeout seconds: Double = 15) async throws -> String {
+        let wasRunning = isRunning
+        interactive = false
+        start()
+        defer {
+            interactive = true
+            if !wasRunning && !transfers.contains(where: { $0.state == .active }) { stop() }
+        }
+        var tried: Set<String> = []
+        let deadline = Date().addingTimeInterval(seconds)
+        while connected.isEmpty && Date() < deadline {
+            for peer in nearby where !tried.contains(peer.displayName) {
+                tried.insert(peer.displayName)
+                invite(peer)
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        guard let target = connected.first(where: { wakeInfo[$0.displayName] != nil }) ?? connected.first
+        else { throw DropError.noPairedDevice }
+        try await sendPower(action, to: target.displayName)
+        return target.displayName
+    }
+
+    /// Wake-on-LAN: sends the magic packet for a PC that was seen before.
+    func wake(_ name: String) throws {
+        guard let info = wakeInfo[name] else { throw DropError.noWakeInfo(name) }
+        try WakeOnLAN.send(macs: info.macs, broadcast: info.broadcast)
+    }
+
     // MARK: Clipboard
 
     /// Sends text to every connected device; returns the names that confirmed it.
@@ -1032,6 +1143,12 @@ final class DropSession: ObservableObject {
                     await MainActor.run { self.receiveClip(text, from: peer, ts: ts) }
                     if let id = header.id { try await link.send(.done, .init(id: id)) }
 
+                case .control(.info, let header):
+                    if let macs = header.macs, !macs.isEmpty {
+                        let info = DropWakeInfo(name: header.name ?? peer, macs: macs, broadcast: header.bcast)
+                        await MainActor.run { self.saveWakeInfo(info, for: peer) }
+                    }
+
                 case .control(let kind, let header) where [.ready, .reject, .done, .failed].contains(kind):
                     if let id = header.id { link.deliver(id, kind, header) }
 
@@ -1170,6 +1287,115 @@ nonisolated struct SendClipboardToPCIntent: AppIntent {
         guard !value.isEmpty else { throw DropError.emptyClipboard }
         let names = try await DropSession.shared.sendClipboardInBackground(value)
         return .result(dialog: "Sent to \(names.joined(separator: ", ")).")
+    }
+}
+#endif
+
+// MARK: - Wake-on-LAN
+
+/// Magic packet: 6 × 0xFF, then the MAC 16 times, sent as UDP broadcast to ports 9 and 7.
+/// Note: iOS may block broadcast for apps without the multicast entitlement; the error says so.
+enum WakeOnLAN {
+    static func packet(_ mac: String) -> Data? {
+        let hex = mac.split(whereSeparator: { $0 == ":" || $0 == "-" }).compactMap { UInt8($0, radix: 16) }
+        guard hex.count == 6 else { return nil }
+        var data = Data(repeating: 0xFF, count: 6)
+        for _ in 0..<16 { data.append(contentsOf: hex) }
+        return data
+    }
+
+    static func send(macs: [String], broadcast: String?) throws {
+        let packets = macs.compactMap(packet)
+        guard !packets.isEmpty else { throw DropError.wakeFailed("no valid MAC address") }
+
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { throw DropError.wakeFailed(String(cString: strerror(errno))) }
+        defer { close(fd) }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
+
+        var targets = ["255.255.255.255"]
+        if let broadcast, !broadcast.isEmpty, broadcast != targets[0] { targets.insert(broadcast, at: 0) }
+
+        var sent = 0
+        var lastError: Int32 = 0
+        for host in targets {
+            for port: UInt16 in [9, 7] {
+                var addr = sockaddr_in()
+                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                addr.sin_family = sa_family_t(AF_INET)
+                addr.sin_port = port.bigEndian
+                guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { continue }
+                for data in packets {
+                    let n = data.withUnsafeBytes { raw in
+                        withUnsafePointer(to: &addr) {
+                            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                                sendto(fd, raw.baseAddress, data.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                            }
+                        }
+                    }
+                    if n == data.count { sent += 1 } else { lastError = errno }
+                }
+            }
+        }
+        if sent == 0 {
+            let reason = String(cString: strerror(lastError))
+            throw DropError.wakeFailed(lastError == EPERM || lastError == EHOSTUNREACH
+                ? "\(reason). iOS blocked the broadcast (needs Apple's multicast entitlement)."
+                : reason)
+        }
+    }
+}
+
+#if os(iOS)
+/// Shortcuts › "Wake PC": sends Wake-on-LAN to the PC Grim knows (first one if several).
+nonisolated struct WakePCIntent: AppIntent {
+    static var title: LocalizedStringResource { "Wake PC" }
+    static var description: IntentDescription {
+        IntentDescription("Turns on your PC with Wake-on-LAN. Connect Drop to the PC once while it's on, so Grim learns its address.")
+    }
+    static var openAppWhenRun: Bool { false }
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let name: String = try await MainActor.run {
+            let session = DropSession.shared
+            guard let name = session.wakeInfo.keys.sorted().first else { throw DropError.noWakeInfo("your PC") }
+            try session.wake(name)
+            return name
+        }
+        return .result(dialog: "Wake signal sent to \(name).")
+    }
+}
+
+/// Shortcuts › "PC Power": shut down / restart / sleep / lock the paired PC running Drop.
+nonisolated struct PCPowerIntent: AppIntent {
+    static var title: LocalizedStringResource { "PC Power" }
+    static var description: IntentDescription {
+        IntentDescription("Shuts down, restarts, sleeps or locks your paired PC. Turn on “Power control” in Drop on the PC first.")
+    }
+    static var openAppWhenRun: Bool { false }
+
+    @Parameter(title: "Action") var action: PCPowerAppEnum
+
+    static var parameterSummary: some ParameterSummary { Summary("\(\.$action) PC") }
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let raw = action.rawValue
+        guard let a = DropPowerAction(rawValue: raw) else { throw DropError.badFrame }
+        let name = try await DropSession.shared.sendPowerInBackground(a)
+        return .result(dialog: "\(a.title): sent to \(name).")
+    }
+}
+
+enum PCPowerAppEnum: String, AppEnum {
+    case shutdown, restart, sleep, lock, cancel
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "PC Action" }
+    static var caseDisplayRepresentations: [PCPowerAppEnum: DisplayRepresentation] {
+        [.shutdown: "Shut Down", .restart: "Restart", .sleep: "Sleep", .lock: "Lock", .cancel: "Cancel Shutdown"]
     }
 }
 #endif
