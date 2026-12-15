@@ -83,6 +83,21 @@ enum DropPowerAction: String, CaseIterable, Sendable {
 }
 
 /// PC status from Drop on Windows. Missing values are nil (no NVIDIA GPU, older Drop…).
+/// This iPhone's status, sent to PCs that understand "status" (on connect, every minute, when the battery changes).
+struct DropPhoneStatus: Codable, Equatable, Sendable {
+    var model: String?          // "iPhone 15 Pro" (or the identifier, "iPhone16,1")
+    var os: String?             // "iOS 26.2"
+    var app: String?            // Grim version
+    var battery: Double?        // 0…1, nil when unknown
+    var charging: Bool?
+    var lowPower: Bool?
+    var thermal: String?        // nominal, fair, serious, critical
+    var storageFree: Int64?     // bytes available for important use
+    var storageTotal: Int64?
+    var library: Int64?         // bytes in Grim's Library
+    var uptime: Double?         // seconds since the iPhone started
+}
+
 struct DropPCStats: Codable, Equatable, Sendable {
     var cpu: Double?            // %
     var ram: Int64?             // bytes in use
@@ -207,7 +222,7 @@ enum DropWire {
     static let version = 2
     /// What this device understands, sent in hello. A PC lists what it serves (power, stats, shot, boost, list, fetch…).
     /// Kinds this side understands. "list"/"fetch": a PC may browse this iPhone's Library (if allowed in Mac Drop).
-    static let capabilities = ["clip", "info", "alert", "list", "fetch"]
+    static let capabilities = ["clip", "info", "alert", "list", "fetch", "search"]
     static let chunk = 256 * 1024
     static let maxHeader = 64 * 1024
     static let maxRecord = chunk + 64 * 1024
@@ -227,6 +242,8 @@ enum DropWire {
         case boost = 18             // {id, name: boost|reopen} → done{id, text: result}
         case list = 19              // {id, name: folder path, "" = allowed places} → done{id, path, entries, text?}
         case fetch = 20             // {id, name: path} → done{id, name}, then the file (folders zipped)
+        case status = 21            // phone → PC: {phone}. No reply. Only to PCs that list "status".
+        case search = 22            // {id, name: query} → done{id, entries (with p)}: find files in Library by name
 
         /// The name used in hello `caps` for request kinds (nil for the transfer plumbing).
         var capability: String? {
@@ -240,6 +257,8 @@ enum DropWire {
             case .boost: "boost"
             case .list: "list"
             case .fetch: "fetch"
+            case .status: "status"
+            case .search: "search"
             default: nil
             }
         }
@@ -262,6 +281,7 @@ enum DropWire {
         var path: String?       // list reply: the folder shown
         var entries: [DropFSEntry]? // list reply
         var caps: [String]?         // hello: message kinds the device understands
+        var phone: DropPhoneStatus? // status
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -456,6 +476,8 @@ final class DropLink: @unchecked Sendable {
 
     /// True when the other device understands `cap`, or didn't say (an older version: still worth trying).
     func supports(_ cap: String) -> Bool { lock.withLock { peerCaps?.contains(cap) ?? true } }
+    /// True only when the other device listed `cap` (for new kinds an older version would reject).
+    func knows(_ cap: String) -> Bool { lock.withLock { peerCaps?.contains(cap) ?? false } }
     private var slots: [String: ReplySlot] = [:]
     private var lastReceived = Date()
     private var closed = false
@@ -982,6 +1004,8 @@ final class DropSession: ObservableObject {
         if !connected.contains(peer) { connected.append(peer) }
         Task.detached { [weak self] in await self?.readLoop(link, from: name) }
         Task.detached { await link.heartbeat() }
+        startStatusUpdates()
+        Task { await self.pushStatus(to: [link]) }
     }
 
     private func detach(_ link: DropLink, from name: String) {
@@ -1354,6 +1378,9 @@ final class DropSession: ObservableObject {
                         await MainActor.run { self.saveWakeInfo(info, for: peer) }
                     }
 
+                case .control(.search, let header):
+                    try await answerSearch(header, over: link)
+
                 case .control(.list, let header):
                     try await answerList(header, over: link)
 
@@ -1570,6 +1597,145 @@ final class DropSession: ObservableObject {
                 lastError = "Couldn't zip \(url.lastPathComponent): \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: Status for PCs (battery, storage…)
+
+    private var statusTask: Task<Void, Never>?
+    private var libraryBytes: (value: Int64, at: Date)?
+
+    /// Every minute while something is connected, and whenever the battery changes.
+    private func startStatusUpdates() {
+        guard statusTask == nil else { return }
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        for name in [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification,
+                     Notification.Name.NSProcessInfoPowerStateDidChange] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in await self?.pushStatus() }
+            }
+        }
+        #endif
+        statusTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                await self?.pushStatus()
+            }
+        }
+    }
+
+    /// Sends the status to the given links (default: every connected PC that understands it).
+    func pushStatus(to only: [DropLink]? = nil) async {
+        let targets = (only ?? Array(links.values)).filter { $0.knows("status") }
+        guard !targets.isEmpty else { return }
+        var header = DropWire.Header()
+        header.phone = await currentStatus()
+        for link in targets { try? await link.send(.status, header) }
+    }
+
+    private func currentStatus() async -> DropPhoneStatus {
+        var s = DropPhoneStatus()
+        #if os(iOS)
+        let device = UIDevice.current
+        device.isBatteryMonitoringEnabled = true
+        s.model = Self.modelName()
+        s.os = "\(device.systemName) \(device.systemVersion)"
+        if device.batteryLevel >= 0 { s.battery = Double(device.batteryLevel) }
+        s.charging = device.batteryState == .charging || device.batteryState == .full
+        #endif
+        s.app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        s.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        s.thermal = switch ProcessInfo.processInfo.thermalState {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: nil
+        }
+        s.uptime = ProcessInfo.processInfo.systemUptime
+        if let v = try? URL(fileURLWithPath: NSHomeDirectory())
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) {
+            s.storageFree = v.volumeAvailableCapacityForImportantUsage
+            s.storageTotal = v.volumeTotalCapacity.map(Int64.init)
+        }
+        if let cached = libraryBytes, Date().timeIntervalSince(cached.at) < 600 {
+            s.library = cached.value
+        } else {
+            let bytes = await Task.detached { Self.folderSize(Self.filesRoot) }.value
+            libraryBytes = (bytes, Date())
+            s.library = bytes
+        }
+        return s
+    }
+
+    nonisolated private static func folderSize(_ folder: URL) -> Int64 {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey],
+                                                          options: [.skipsHiddenFiles]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in walker {
+            total += Int64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
+    #if os(iOS)
+    /// "iPhone 15 Pro" for common models; the identifier ("iPhone16,1") otherwise.
+    private static func modelName() -> String {
+        var info = utsname()
+        uname(&info)
+        let id = withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        let names = [
+            "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13", "iPhone14,2": "iPhone 13 Pro", "iPhone14,3": "iPhone 13 Pro Max",
+            "iPhone14,7": "iPhone 14", "iPhone14,8": "iPhone 14 Plus", "iPhone15,2": "iPhone 14 Pro", "iPhone15,3": "iPhone 14 Pro Max",
+            "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus", "iPhone16,1": "iPhone 15 Pro", "iPhone16,2": "iPhone 15 Pro Max",
+            "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus", "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max",
+            "iPhone17,5": "iPhone 16e",
+        ]
+        return names[id] ?? (id.hasPrefix("x86") || id.hasPrefix("arm64") ? "Simulator" : id)
+    }
+    #endif
+
+    // MARK: Search from a PC (Spotlight)
+
+    /// Files and folders in Library whose name contains the query. At most 20, at most ~1.5 s.
+    nonisolated private func answerSearch(_ header: DropWire.Header, over link: DropLink) async throws {
+        guard let id = header.id else { return }
+        var reply = DropWire.Header()
+        reply.id = id
+        if let refusal = filesRefusal {
+            reply.reason = refusal
+            try await link.send(.failed, reply)
+            return
+        }
+        let query = (header.name ?? "").trimmingCharacters(in: .whitespaces)
+        guard query.count >= 2 else {
+            reply.entries = []
+            try await link.send(.done, reply)
+            return
+        }
+        reply.entries = await Task.detached { Self.searchLocal(query) }.value
+        try await link.send(.done, reply)
+    }
+
+    nonisolated static func searchLocal(_ query: String) -> [DropFSEntry] {
+        let root = filesRoot
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .isSymbolicLinkKey]
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
+                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        let deadline = Date().addingTimeInterval(1.5)
+        var found: [DropFSEntry] = []
+        for case let url as URL in walker {
+            if found.count >= 20 || Date() > deadline { break }
+            guard url.lastPathComponent.localizedStandardContains(query),
+                  let v = try? url.resourceValues(forKeys: Set(keys)), v.isSymbolicLink != true else { continue }
+            let isDir = v.isDirectory ?? false
+            found.append(DropFSEntry(n: url.lastPathComponent, d: isDir, s: isDir ? nil : Int64(v.fileSize ?? 0),
+                                     m: v.contentModificationDate.map { Int64($0.timeIntervalSince1970 * 1000) },
+                                     p: localPath(url)))
+        }
+        return found
     }
 
     // MARK: Progress bookkeeping
