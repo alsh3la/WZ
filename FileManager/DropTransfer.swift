@@ -206,7 +206,8 @@ enum DropWire {
     static let serviceType = "_grimdrop._tcp"
     static let version = 2
     /// What this device understands, sent in hello. A PC lists what it serves (power, stats, shot, boost, list, fetch…).
-    static let capabilities = ["clip", "info", "alert"]
+    /// Kinds this side understands. "list"/"fetch": a PC may browse this iPhone's Library (if allowed in Mac Drop).
+    static let capabilities = ["clip", "info", "alert", "list", "fetch"]
     static let chunk = 256 * 1024
     static let maxHeader = 64 * 1024
     static let maxRecord = chunk + 64 * 1024
@@ -1014,7 +1015,7 @@ final class DropSession: ObservableObject {
     /// A connected device that serves PC controls (or an older one that didn't say). Macs and iPhones list only clip/info/alert.
     func isPC(_ name: String) -> Bool {
         guard let link = links[name] else { return false }
-        return ["power", "stats", "list"].contains(where: link.supports)
+        return ["power", "stats", "shot", "boost"].contains(where: link.supports)   // not "list": iPhones answer it too
     }
 
     private func outdated(_ name: String) -> DropError {
@@ -1353,6 +1354,12 @@ final class DropSession: ObservableObject {
                         await MainActor.run { self.saveWakeInfo(info, for: peer) }
                     }
 
+                case .control(.list, let header):
+                    try await answerList(header, over: link)
+
+                case .control(.fetch, let header):
+                    try await answerFetch(header, over: link, from: peer)
+
                 case .control(.alert, let header):
                     let title = header.name ?? peer
                     let body = header.text ?? ""
@@ -1434,6 +1441,135 @@ final class DropSession: ObservableObject {
         guard let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage else { return true }
         return free > size + 50_000_000
+    }
+
+    // MARK: This iPhone's files, browsed from a PC
+
+    /// Lets a connected (paired) PC browse Library (the app's Documents) and download from it. Off until turned on.
+    @Published var allowFileBrowsing: Bool = UserDefaults.standard.bool(forKey: "drop.allowFiles") {
+        didSet { UserDefaults.standard.set(allowFileBrowsing, forKey: "drop.allowFiles") }
+    }
+
+    nonisolated private static var filesRoot: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    nonisolated private var filesRefusal: String? {
+        UserDefaults.standard.bool(forKey: "drop.allowFiles") ? nil
+            : "File access is off on \(deviceName). Turn it on in Grim › Library › Mac Drop."
+    }
+
+    /// "/Movies/clip.mp4" → the file inside Library, or nil if it leaves Library or names a hidden item.
+    nonisolated static func resolveLocal(_ path: String?) -> URL? {
+        let root = filesRoot
+        let parts = (path ?? "").split(separator: "/").map(String.init)
+        guard !parts.contains(where: { $0 == "." || $0 == ".." || $0.hasPrefix(".") }) else { return nil }
+        var url = root
+        for part in parts { url.appendPathComponent(part) }
+        let real = url.resolvingSymlinksInPath().standardizedFileURL
+        guard real.path == root.path || real.path.hasPrefix(root.path + "/") else { return nil }
+        return real
+    }
+
+    /// The "/…" path shown to the PC for a URL inside Library ("/" for Library itself).
+    nonisolated static func localPath(_ url: URL) -> String {
+        let rel = String(url.path.dropFirst(filesRoot.path.count))
+        return rel.isEmpty ? "/" : rel
+    }
+
+    /// Folders first, then files, by name; cut short to fit in one record.
+    nonisolated static func listLocal(_ folder: URL) throws -> (entries: [DropFSEntry], note: String?) {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .isSymbolicLinkKey]
+        let items = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                                                options: [.skipsHiddenFiles])
+        var rows: [DropFSEntry] = []
+        for url in items {
+            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isSymbolicLink != true else { continue }
+            let isDir = v.isDirectory ?? false
+            rows.append(DropFSEntry(n: url.lastPathComponent, d: isDir,
+                                    s: isDir ? nil : Int64(v.fileSize ?? 0),
+                                    m: v.contentModificationDate.map { Int64($0.timeIntervalSince1970 * 1000) },
+                                    p: nil))
+        }
+        rows.sort { a, b in
+            a.isFolder != b.isFolder ? a.isFolder : a.n.localizedStandardCompare(b.n) == .orderedAscending
+        }
+        var bytes = 0
+        var out: [DropFSEntry] = []
+        for row in rows {
+            bytes += row.n.utf8.count + 60
+            if bytes > 240_000 { return (out, "Showing the first \(out.count) of \(rows.count) items.") }
+            out.append(row)
+        }
+        return (out, nil)
+    }
+
+    nonisolated private func answerList(_ header: DropWire.Header, over link: DropLink) async throws {
+        guard let id = header.id else { return }
+        var reply = DropWire.Header()
+        reply.id = id
+        if let refusal = filesRefusal {
+            reply.reason = refusal
+            try await link.send(.failed, reply)
+            return
+        }
+        var isDir: ObjCBool = false
+        guard let folder = Self.resolveLocal(header.name),
+              FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
+            reply.reason = "That folder isn't available."
+            try await link.send(.failed, reply)
+            return
+        }
+        do {
+            let (entries, note) = try Self.listLocal(folder)
+            reply.path = Self.localPath(folder)
+            reply.entries = entries
+            reply.text = note
+            try await link.send(.done, reply)
+        } catch {
+            reply.reason = error.localizedDescription
+            try await link.send(.failed, reply)
+        }
+    }
+
+    nonisolated private func answerFetch(_ header: DropWire.Header, over link: DropLink, from peer: String) async throws {
+        guard let id = header.id else { return }
+        var reply = DropWire.Header()
+        reply.id = id
+        var isDir: ObjCBool = false
+        if let refusal = filesRefusal {
+            reply.reason = refusal
+        } else if let url = Self.resolveLocal(header.name), url.path != Self.filesRoot.path,
+                  FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
+            reply.name = isDir.boolValue ? url.lastPathComponent + ".zip" : url.lastPathComponent
+            try await link.send(.done, reply)
+            let folder = isDir.boolValue
+            // Sent after this reply, on the normal send queue (the read loop keeps reading its ready/done).
+            await MainActor.run { self.sendFetched(url, isFolder: folder, to: peer) }
+            return
+        } else {
+            reply.reason = "That file isn't available."
+        }
+        try await link.send(.failed, reply)
+    }
+
+    /// Sends a file the PC asked for; folders are zipped to a temporary .zip first.
+    private func sendFetched(_ url: URL, isFolder: Bool, to peer: String) {
+        guard let target = connected.first(where: { $0.displayName == peer }) else { return }
+        guard isFolder else { send(url, to: [target]); return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-zip-\(UUID().uuidString)", isDirectory: true)
+        let zip = dir.appendingPathComponent(url.lastPathComponent + ".zip")
+        Task {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try await Task.detached { try LibraryZip.zip(items: [url], to: zip) }.value
+                send(zip, to: [target]) { try? FileManager.default.removeItem(at: dir) }
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                lastError = "Couldn't zip \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
     }
 
     // MARK: Progress bookkeeping
