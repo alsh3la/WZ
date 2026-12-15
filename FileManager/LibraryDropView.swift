@@ -80,6 +80,9 @@ struct LibraryDropView: View {
                     LibrarySectionLabel("Clipboard").padding(.top, 10)
                     clipboardCard
 
+                    LibrarySectionLabel("Files").padding(.top, 10)
+                    filesCard
+
                     if !drop.transfers.isEmpty {
                         HStack {
                             LibrarySectionLabel("Transfers")
@@ -375,6 +378,21 @@ struct LibraryDropView: View {
         } catch {
             powerStatus = error.localizedDescription
         }
+    }
+
+    // MARK: Files (a PC browsing this iPhone)
+
+    private var filesCard: some View {
+        Toggle(isOn: $drop.allowFileBrowsing) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Let my PC browse Library").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                Text("Paired PCs running Grim can open Library and download files (folders as .zip). Only while Grim is open.")
+                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+            }
+        }
+        .tint(LibraryTheme.accent)
+        .padding(16)
+        .libraryCard()
     }
 
     // MARK: Clipboard
