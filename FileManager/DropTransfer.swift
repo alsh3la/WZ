@@ -33,6 +33,8 @@ import UserNotifications
 #if os(iOS)
 import UIKit
 import AppIntents
+import AVFoundation
+import CallKit
 #else
 import AppKit
 #endif
@@ -101,6 +103,7 @@ struct DropPhoneStatus: Codable, Equatable, Sendable {
     var storageTotal: Int64?
     var library: Int64?         // bytes in Grim's Library
     var uptime: Double?         // seconds since the iPhone started
+    var call: String?           // "ringing" or "active" (only while Grim runs in the background), nil otherwise
 }
 
 struct DropPCStats: Codable, Equatable, Sendable {
@@ -780,6 +783,9 @@ final class DropSession: ObservableObject {
     private init() {
         deviceName = String(Self.currentDeviceName().prefix(40))
         identity = DropCrypto.loadIdentity()
+        #if os(iOS)
+        Task { @MainActor in DropKeepAlive.shared.resumeIfEnabled() }
+        #endif
     }
 
     private static func currentDeviceName() -> String {
@@ -1658,6 +1664,9 @@ final class DropSession: ObservableObject {
         @unknown default: nil
         }
         s.uptime = ProcessInfo.processInfo.systemUptime
+        #if os(iOS)
+        s.call = DropKeepAlive.shared.call
+        #endif
         if let v = try? URL(fileURLWithPath: NSHomeDirectory())
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) {
             s.storageFree = v.volumeAvailableCapacityForImportantUsage
@@ -1921,6 +1930,118 @@ enum PCPowerAppEnum: String, AppEnum {
     static var caseDisplayRepresentations: [PCPowerAppEnum: DisplayRepresentation] {
         [.shutdown: "Shut Down", .restart: "Restart", .sleep: "Sleep", .lock: "Lock", .cancel: "Cancel Shutdown",
          .speaker: "Play iPhone Audio on", .speakerOff: "Stop iPhone Audio on"]
+    }
+}
+#endif
+
+// MARK: - Keep running in the background (experimental)
+
+#if os(iOS)
+
+/// Experimental "Keep running in the background": while it's on, Grim plays silence (mixed with other apps' audio, so
+/// nothing is interrupted). iOS keeps apps that play audio running, so Mac Drop stays connected to the PC until the
+/// switch is turned off or Grim is swiped away. It also watches for phone calls (CallKit only says that a call is
+/// ringing, never who is calling) so the PC can show "Incoming call".
+@MainActor
+final class DropKeepAlive: NSObject, ObservableObject {
+    static let shared = DropKeepAlive()
+
+    @Published var enabled: Bool = UserDefaults.standard.bool(forKey: "drop.keepAlive") {
+        didSet {
+            UserDefaults.standard.set(enabled, forKey: "drop.keepAlive")
+            enabled ? start() : stop()
+        }
+    }
+    @Published private(set) var running = false
+    /// nil, "ringing" or "active": sent to the PC with the status.
+    @Published private(set) var call: String?
+
+    private let engine = AVAudioEngine()
+    private var source: AVAudioSourceNode?
+    private let calls = CXCallObserver()
+
+    private override init() {
+        super.init()
+        calls.setDelegate(self, queue: .main)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+        center.addObserver(self, selector: #selector(reset(_:)), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        center.addObserver(self, selector: #selector(engineChanged(_:)), name: .AVAudioEngineConfigurationChange, object: engine)
+    }
+
+    /// Called at launch: resumes if the switch was left on.
+    func resumeIfEnabled() { if enabled { start() } }
+
+    private func start() {
+        guard enabled, !engine.isRunning else { running = engine.isRunning; return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            if source == nil {
+                let format = engine.outputNode.inputFormat(forBus: 0)
+                let node = AVAudioSourceNode(format: format) { _, _, _, buffers -> OSStatus in
+                    for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
+                        if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+                    }
+                    return noErr
+                }
+                engine.attach(node)
+                engine.connect(node, to: engine.mainMixerNode, format: format)
+                engine.mainMixerNode.outputVolume = 0
+                source = node
+            }
+            try engine.start()
+            running = true
+        } catch {
+            running = false
+            DropSession.shared.lastError = "Couldn't keep Grim running in the background: \(error.localizedDescription)"
+        }
+    }
+
+    private func stop() {
+        engine.stop()
+        running = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+
+    // A call, Siri or another app's audio can pause it; start again afterwards.
+
+    @objc private func interrupted(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        Task { @MainActor in
+            if type == .began { self.running = false }
+            else { try? await Task.sleep(for: .seconds(1)); self.start() }
+        }
+    }
+
+    @objc private func reset(_ note: Notification) {
+        Task { @MainActor in
+            self.engine.stop()
+            if let s = self.source { self.engine.detach(s) }
+            self.source = nil
+            self.running = false
+            self.start()
+        }
+    }
+
+    @objc private func engineChanged(_ note: Notification) {
+        Task { @MainActor in if self.enabled && !self.engine.isRunning { self.start() } }
+    }
+}
+
+extension DropKeepAlive: CXCallObserverDelegate {
+    nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        let state: String? = call.hasEnded ? nil : call.hasConnected ? "active" : call.isOutgoing ? nil : "ringing"
+        Task { @MainActor in
+            // Any other ongoing call keeps it "active".
+            let others = self.calls.calls.contains { !$0.hasEnded && $0.hasConnected }
+            let next = state ?? (others ? "active" : nil)
+            guard next != self.call else { return }
+            self.call = next
+            await DropSession.shared.pushStatus()
+        }
     }
 }
 #endif

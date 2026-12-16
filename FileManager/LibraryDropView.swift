@@ -83,6 +83,9 @@ struct LibraryDropView: View {
                     LibrarySectionLabel("Files").padding(.top, 10)
                     filesCard
 
+                    LibrarySectionLabel("Background").padding(.top, 10)
+                    keepAliveCard
+
                     if !drop.transfers.isEmpty {
                         HStack {
                             LibrarySectionLabel("Transfers")
@@ -396,6 +399,34 @@ struct LibraryDropView: View {
         } catch {
             powerStatus = error.localizedDescription
         }
+    }
+
+    // MARK: Background (experimental)
+
+    @ObservedObject private var keepAlive = DropKeepAlive.shared
+
+    private var keepAliveCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: $keepAlive.enabled) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("Keep running in the background").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                        Text("Experimental").font(.system(size: 10, weight: .semibold)).foregroundColor(.orange)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(Color.orange.opacity(0.15)))
+                    }
+                    Text("Stays connected to your PC until you turn this off or swipe Grim away: clipboard, status, files, and incoming calls shown on the PC. Uses a little more battery.")
+                        .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                }
+            }
+            .tint(LibraryTheme.accent)
+            if keepAlive.enabled {
+                Text(keepAlive.running ? "Running in the background." : "Paused (a call or another app's audio). It starts again by itself.")
+                    .font(.system(size: 12)).foregroundColor(keepAlive.running ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+            }
+        }
+        .padding(16)
+        .libraryCard()
     }
 
     // MARK: Files (a PC browsing this iPhone)
