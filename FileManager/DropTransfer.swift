@@ -60,6 +60,7 @@ enum DropAnswer: Sendable { case decline, allowOnce, alwaysAllow }
 
 enum DropPowerAction: String, CaseIterable, Sendable {
     case shutdown, restart, sleep, lock, cancel
+    case speaker, speakerOff        // experimental: the PC plays this iPhone's audio (Bluetooth), Grim 2.3+ on the PC
 
     var title: String {
         switch self {
@@ -68,6 +69,8 @@ enum DropPowerAction: String, CaseIterable, Sendable {
         case .sleep: "Sleep"
         case .lock: "Lock"
         case .cancel: "Cancel Shutdown"
+        case .speaker: "Play iPhone Audio on PC"
+        case .speakerOff: "Stop iPhone Audio on PC"
         }
     }
 
@@ -78,6 +81,8 @@ enum DropPowerAction: String, CaseIterable, Sendable {
         case .sleep: "moon.fill"
         case .lock: "lock.fill"
         case .cancel: "xmark.circle"
+        case .speaker: "hifispeaker.fill"
+        case .speakerOff: "speaker.slash.fill"
         }
     }
 }
@@ -1911,10 +1916,11 @@ nonisolated struct PCPowerIntent: AppIntent {
 }
 
 enum PCPowerAppEnum: String, AppEnum {
-    case shutdown, restart, sleep, lock, cancel
+    case shutdown, restart, sleep, lock, cancel, speaker, speakerOff
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "PC Action" }
     static var caseDisplayRepresentations: [PCPowerAppEnum: DisplayRepresentation] {
-        [.shutdown: "Shut Down", .restart: "Restart", .sleep: "Sleep", .lock: "Lock", .cancel: "Cancel Shutdown"]
+        [.shutdown: "Shut Down", .restart: "Restart", .sleep: "Sleep", .lock: "Lock", .cancel: "Cancel Shutdown",
+         .speaker: "Play iPhone Audio on", .speakerOff: "Stop iPhone Audio on"]
     }
 }
 #endif

@@ -279,6 +279,24 @@ struct LibraryDropView: View {
                     }
                 }
             }
+            if online && drop.supports("power", on: name) {
+                // Experimental: the PC becomes a Bluetooth speaker for this iPhone (pair it with Windows once).
+                HStack(spacing: 8) {
+                    ForEach([DropPowerAction.speaker, .speakerOff], id: \.self) { action in
+                        Button { runPower(action, on: name) } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: action.symbol)
+                                Text(action == .speaker ? "Audio to PC" : "Stop").lineLimit(1)
+                            }
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: action == .speaker ? .infinity : nil).padding(.vertical, 6)
+                        }
+                        .buttonStyle(.bordered).tint(LibraryTheme.accent)
+                    }
+                }
+                Text("Experimental: plays this iPhone's audio through the PC (and its headset). Pair the iPhone with Windows Bluetooth once.")
+                    .font(.system(size: 11)).foregroundColor(LibraryTheme.secondary)
+            }
             if online {
                 if drop.supports("stats", on: name) { PCStatsView(name: name) }
                 if drop.supports("list", on: name) {
