@@ -488,6 +488,14 @@ final class DropLink: @unchecked Sendable {
     func knows(_ cap: String) -> Bool { lock.withLock { peerCaps?.contains(cap) ?? false } }
     private var slots: [String: ReplySlot] = [:]
     private var lastReceived = Date()
+
+    static var bluetoothAudio: Bool {
+        #if os(iOS)
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .bluetoothA2DP }
+        #else
+        false
+        #endif
+    }
     private var closed = false
 
     init(_ connection: NWConnection, outgoing: Bool) {
@@ -663,12 +671,13 @@ final class DropLink: @unchecked Sendable {
         slot?.fulfill(.success((kind, header)))
     }
 
-    /// Pings every 5 s; drops the connection after 20 s without hearing anything.
+    /// Pings every 5 s (15 s while audio plays over Bluetooth, since Wi-Fi bursts share the
+    /// radio and make it drop); drops the connection after 45 s without hearing anything.
     func heartbeat() async {
         while !isClosed {
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(Self.bluetoothAudio ? 15 : 5)) } catch { return }
             let idle = lock.withLock { Date().timeIntervalSince(lastReceived) }
-            if idle > 20 { cancel(); return }
+            if idle > 45 { cancel(); return }
             try? await send(.ping)
         }
     }
