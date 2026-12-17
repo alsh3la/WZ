@@ -36,11 +36,33 @@ final class JellyfinPlaybackSession {
         self.item = item
     }
 
+    // MARK: Before the player opens
+
+    private struct Prepared { let resumeTicks: Int64?; let bitrate: Int? }
+    private static var prepared: [String: Prepared] = [:]      // main thread only
+
+    /// Fetches the resume point and the file's bitrate before the player opens (gives up
+    /// after 3 s), so playback starts at the right place with a read-ahead buffer sized
+    /// for this file. Call it, then create the player and `attach`.
+    static func prepare(_ item: JellyfinItem) async {
+        let fetch   = Task { await JellyfinClient.shared.playbackInfo(itemId: item.id) }
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            fetch.cancel()
+        }
+        let info = await fetch.value
+        timeout.cancel()
+        await MainActor.run {
+            prepared[item.id] = Prepared(resumeTicks: info?.resumeTicks, bitrate: info?.bitrate)
+        }
+    }
+
     /// Wires the player. The player keeps this session alive until it closes.
     func attach(to player: VLCPlayerViewController) {
-        player.configureForJellyfinStream()
+        let info = Self.prepared.removeValue(forKey: item.id)
+        player.configureForJellyfinStream(bitrate: info?.bitrate)
         player.resumeIdentifier = "jf_\(item.id)"
-        if let t = item.playbackPositionTicks, t > 0 {
+        if let t = info?.resumeTicks ?? item.playbackPositionTicks, t > 0 {
             player.startAtMs = t / 10_000
             positionTicks = t
         }
@@ -53,11 +75,11 @@ final class JellyfinPlaybackSession {
             self?.stop(ms: ms, finished: finished)
         }
 
+        let needsResume = info == nil        // not prepared: fetch the resume point now
         Task { @MainActor [weak self, weak player] in
             await JellyfinClient.shared.flushPendingReports()
             guard let self else { return }
-            // Freshest resume point: another device may have moved it since the list loaded.
-            if let ticks = await JellyfinClient.shared.resumeTicks(itemId: self.item.id) {
+            if needsResume, let ticks = await JellyfinClient.shared.playbackInfo(itemId: self.item.id)?.resumeTicks {
                 player?.startAtMs = ticks / 10_000
                 if self.positionTicks == 0 { self.positionTicks = ticks }
             }

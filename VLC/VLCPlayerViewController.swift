@@ -261,6 +261,8 @@ final class VLCPlayerViewController: UIViewController {
     private var networkAvailable = true
     private let reconnectBanner = PlayerReconnectBanner()
     private var reconnectResumeMs: Int64 = 0
+    private var lastReadBytes: Int32 = -1
+    private var lastBytesAt: CFTimeInterval = 0
     private var knownDurationMs: Int64 = 0
     /// Set to true before any dismiss call so the VLC .stopped delegate event never triggers a second dismiss.
      var isDismissing: Bool = false
@@ -2013,7 +2015,9 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
         // This delegate fires for every position change — including seeks made
         // while paused — so we use it to keep all time UI in sync at all times.
         DispatchQueue.main.async { [weak self] in
-            self?.refreshTimeline()
+            // While playing, the display link already refreshes every frame.
+            guard let self, self.displayLink == nil else { return }
+            self.refreshTimeline()
         }
     }
 
@@ -3353,13 +3357,18 @@ extension VLCPlayerViewController {
         let now = CACurrentMediaTime()
         if stableSince > 0, now - stableSince > 30 { reconnectAttempt = 0; stableSince = 0 }
 
+        // Bytes still arriving = a slow link that is buffering, not a dead one.
+        // Reopening then would throw the buffer away and make it worse.
+        let bytes = mediaPlayer.media?.statistics.readBytes ?? 0
+        if bytes != lastReadBytes { lastReadBytes = bytes; lastBytesAt = now }
+
         let state = mediaPlayer.state
         let vlcMs = mediaPlayer.time.intValue
         if vlcMs != lastVLCMsSeen || state == .paused || state == .stopped || isShowingResumePrompt {
             lastVLCMsSeen = vlcMs; lastVLCProgressAt = now
             return
         }
-        if now - lastVLCProgressAt > 15 { beginReconnect() }
+        if now - lastVLCProgressAt > 15 && now - lastBytesAt > 15 { beginReconnect() }
     }
 
     private func beginReconnect() {

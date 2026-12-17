@@ -421,20 +421,21 @@ final class JellyfinClient {
         return (200..<300).contains(http.statusCode)
     }
 
-    /// The server's saved resume point for an item, in ticks. nil if none or unreachable.
-    func resumeTicks(itemId: String) async -> Int64? {
+    /// Fresh resume point (ticks) and source bitrate (bits/s) for an item. nil if unreachable.
+    func playbackInfo(itemId: String) async -> (resumeTicks: Int64?, bitrate: Int?)? {
         guard let creds = credentials,
               let url = URL(string: "\(creds.serverURL)/Users/\(creds.userId)/Items/\(itemId)") else { return nil }
-        var req = URLRequest(url: url, timeoutInterval: 5)
+        var req = URLRequest(url: url, timeoutInterval: 3)
         req.setValue(authorization(token: creds.token), forHTTPHeaderField: "Authorization")
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let userData = json["UserData"] as? [String: Any],
-              let ticks = (userData["PlaybackPositionTicks"] as? NSNumber)?.int64Value,
-              ticks > 0
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
-        return ticks
+        let userData = json["UserData"] as? [String: Any]
+        let ticks    = (userData?["PlaybackPositionTicks"] as? NSNumber)?.int64Value
+        let sources  = json["MediaSources"] as? [[String: Any]]
+        let bitrate  = (sources?.first?["Bitrate"] as? NSNumber)?.intValue
+        return (ticks.flatMap { $0 > 0 ? $0 : nil }, bitrate.flatMap { $0 > 0 ? $0 : nil })
     }
 
     // Stop reports that couldn't be delivered (offline) are kept and re-sent the next

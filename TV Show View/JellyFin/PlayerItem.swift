@@ -91,9 +91,12 @@ extension UIViewController {
     private func presentVLCPlayer(url: URL,
                                   item: JellyfinItem,
                                   creds: JellyfinCredentials) {
-        let player = VLCPlayerViewController(url: url)
-        JellyfinPlaybackSession(item: item).attach(to: player)   // the player keeps it alive
-        present(player, animated: true)
+        Task { @MainActor in
+            await JellyfinPlaybackSession.prepare(item)            // resume point + bitrate (≤ 3 s)
+            let player = VLCPlayerViewController(url: url)
+            JellyfinPlaybackSession(item: item).attach(to: player)  // the player keeps it alive
+            self.present(player, animated: true)
+        }
     }
 
     // MARK: - Helpers
@@ -215,6 +218,7 @@ extension JellyfinMainViewModel {
                         self.showError    = true
                         return
                     }
+                    await JellyfinPlaybackSession.prepare(first)
                     self.playerItem = PlayerItem(url: url, item: first)
                 } catch {
                     self.errorMessage = error.localizedDescription
@@ -227,7 +231,10 @@ extension JellyfinMainViewModel {
                 showError    = true
                 return
             }
-            playerItem = PlayerItem(url: url, item: jellyItem)
+            Task { @MainActor in
+                await JellyfinPlaybackSession.prepare(jellyItem)   // resume point + bitrate (≤ 3 s)
+                self.playerItem = PlayerItem(url: url, item: jellyItem)
+            }
         }
     }
 
@@ -247,11 +254,24 @@ extension JellyfinMainViewModel {
 
 extension VLCPlayerViewController {
     /// Jellyfin direct-plays the original file over HTTP (`static=true`), often at
-    /// full remux bitrate. VLC's default 1 s network cache stutters on that, and the
-    /// PiP shadow AVPlayer opens a second connection to the same stream.
-    /// Call before the player is presented (PiP is set up in viewDidLoad).
-    func configureForJellyfinStream() {
-        enablesPiP   = false
-        mediaOptions = [":network-caching=3000", ":http-reconnect"]
+    /// full remux bitrate. Call before the player is presented.
+    ///
+    /// • 30 s read-ahead: VLC's prefetch filter keeps downloading up to 30 s of video
+    ///   ahead of the playhead (buffer sized from the file's bitrate, 32–256 MiB), so
+    ///   short Wi-Fi / server hiccups don't stall playback.
+    /// • Start / seek still wait only ~3 s (network-caching); a 30 s network-caching
+    ///   would make every start and seek wait for 30 s of video instead.
+    /// • PiP off: its shadow AVPlayer would open a second connection to the stream.
+    func configureForJellyfinStream(bitrate: Int? = nil) {
+        enablesPiP = false
+        let bps = (bitrate ?? 0) > 0 ? bitrate! : 25_000_000         // unknown: assume 25 Mbps
+        let kib = min(max(bps / 8 * 30 / 1024, 32 * 1024), 256 * 1024)
+        mediaOptions = [
+            ":network-caching=3000",
+            ":http-reconnect",
+            ":stream-filter=prefetch",
+            ":prefetch-buffer-size=\(kib)",          // KiB
+            ":prefetch-read-size=1048576",           // read 1 MiB at a time
+        ]
     }
 }
