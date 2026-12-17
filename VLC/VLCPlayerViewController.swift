@@ -1749,7 +1749,8 @@ final class VLCPlayerViewController: UIViewController {
         switch g.state {
         case .began:
             hPanStartPositionMs  = mediaPlayer.time.intValue
-            hPanLastShownSeconds = 0; showControls()
+            hPanLastShownSeconds = 0
+            hideControls()   // swipe = clean screen: only the seek bubble shows
         case .changed:
             let dx       = g.translation(in: videoView).x
             let deltaSec = Int(dx * hPanSecsPerPoint)
@@ -1770,7 +1771,7 @@ final class VLCPlayerViewController: UIViewController {
             UIView.animate(withDuration: 0.06) { self.seekPanProgressTrack.layoutIfNeeded() }
             showSeekPanOverlay(); impactLight.impactOccurred()
         case .ended, .cancelled, .failed:
-            hideSeekPanOverlay(); scheduleHideControls()
+            hideSeekPanOverlay()
         default: break
         }
     }
@@ -1784,6 +1785,7 @@ final class VLCPlayerViewController: UIViewController {
         case .began:
             swipeStartBrightness = UIScreen.main.brightness
             swipeStartVolume     = AVAudioSession.sharedInstance().outputVolume
+            hideControls()   // only the brightness / volume pill shows while swiping
         case .changed:
             let delta = Float(-translation.y / videoView.bounds.height)
             if isRightSide {
