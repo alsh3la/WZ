@@ -28,7 +28,7 @@ import UIKit
 struct JellyfinCredentials: Codable {
     var serverURL:  String   // e.g. "http://192.168.100.10:8096"
     var userId:     String
-    var token:      String   // X-Emby-Token / X-MediaBrowser-Token
+    var token:      String   // sent as Token="…" in the Authorization header
     var username:   String
     var serverName: String
 
@@ -92,7 +92,7 @@ struct JellyfinItem: Identifiable {
 
     /// Direct-play stream URL — pass to VLCPlayerViewController.
     func streamURL(credentials: JellyfinCredentials) -> URL? {
-        URL(string: "\(credentials.serverURL)/Videos/\(id)/stream?static=true&api_key=\(credentials.token)")
+        URL(string: "\(credentials.serverURL)/Videos/\(id)/stream?static=true&ApiKey=\(credentials.token)")
     }
 
     /// Primary image URL (poster for movies/series, still for episodes).
@@ -178,8 +178,14 @@ final class JellyfinClient {
         return id
     }
 
-    private var authHeader: String {
-        "MediaBrowser Client=\"RS Infinity\", Device=\"iPhone\", DeviceId=\"\(deviceId)\", Version=\"1.0\""
+    /// Value for the standard `Authorization` header.
+    /// Jellyfin now ships with `EnableLegacyAuthorization = false`, which makes the
+    /// server ignore `X-Emby-Authorization`, `X-Emby-Token` and `api_key`.
+    /// Without client info, /Users/AuthenticateByName throws → HTTP 400.
+    func authorization(token: String? = nil) -> String {
+        var h = "MediaBrowser Client=\"RS Infinity\", Device=\"iPhone\", DeviceId=\"\(deviceId)\", Version=\"1.0\""
+        if let token, !token.isEmpty { h += ", Token=\"\(token)\"" }
+        return h
     }
 
     // ── Auth ──────────────────────────────────────────────────────────────────
@@ -201,7 +207,7 @@ final class JellyfinClient {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(authHeader, forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue(authorization(), forHTTPHeaderField: "Authorization")
 
         let body = ["Username": username, "Pw": password]
         req.httpBody = try? JSONEncoder().encode(body)
@@ -331,8 +337,7 @@ final class JellyfinClient {
 
         var req = URLRequest(url: url)
         req.httpMethod = played ? "POST" : "DELETE"
-        req.setValue(creds.token, forHTTPHeaderField: "X-Emby-Token")
-        req.setValue(authHeader,  forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue(authorization(token: creds.token), forHTTPHeaderField: "Authorization")
 
         guard let (_, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse
@@ -348,7 +353,7 @@ final class JellyfinClient {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json",     forHTTPHeaderField: "Content-Type")
-        req.setValue(creds.token,            forHTTPHeaderField: "X-Emby-Token")
+        req.setValue(authorization(token: creds.token), forHTTPHeaderField: "Authorization")
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         _ = try? await URLSession.shared.data(for: req)
@@ -365,8 +370,7 @@ final class JellyfinClient {
         guard let url = URL(string: urlString) else { throw JellyfinError.invalidURL }
 
         var req = URLRequest(url: url)
-        req.setValue(creds.token, forHTTPHeaderField: "X-Emby-Token")
-        req.setValue(authHeader,  forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue(authorization(token: creds.token), forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw JellyfinError.decodingError }
@@ -501,7 +505,7 @@ final class JellyfinDownloadManager: NSObject, ObservableObject {
         }
 
         var req = URLRequest(url: streamURL)
-        req.setValue(creds.token, forHTTPHeaderField: "X-Emby-Token")
+        req.setValue(JellyfinClient.shared.authorization(token: creds.token), forHTTPHeaderField: "Authorization")
 
         let task = session.downloadTask(with: req)
         tasks[item.id] = task
