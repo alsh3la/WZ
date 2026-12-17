@@ -595,3 +595,176 @@ final class PlayerGradientView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 }
+
+// MARK: - Reconnect banner
+
+/// Black-glass banner shown over the video while a network stream reconnects.
+/// `failed == false`: spinner + message.  `failed == true`: warning icon + Retry / Close.
+final class PlayerReconnectBanner: UIView {
+    var onRetry: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let icon = UIImageView(image: UIImage(systemName: "wifi.exclamationmark",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+    private let label = UILabel()
+    private let retry = UIButton(type: .system)
+    private let close = UIButton(type: .system)
+    private var trailing: NSLayoutConstraint!
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        PlayerTheme.backWithGlass(self, cornerRadius: 22)
+
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+        icon.tintColor = .white
+        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.textColor = .white
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.8
+
+        PlayerTheme.styleChip(retry, symbol: "arrow.clockwise", title: "Retry")
+        PlayerTheme.setChipActive(retry, true)
+        PlayerTheme.styleChip(close, symbol: "xmark", title: nil)
+        retry.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+        close.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [spinner, icon, label, retry, close])
+        row.spacing = 10
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        trailing = row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            trailing,
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+        alpha = 0
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(text: String, failed: Bool) {
+        label.text = text
+        if failed { spinner.stopAnimating() } else { spinner.startAnimating() }
+        icon.isHidden  = !failed
+        retry.isHidden = !failed
+        close.isHidden = !failed
+        trailing.constant = failed ? -4 : -16
+    }
+
+    func show(in parent: UIView, text: String, failed: Bool) {
+        update(text: text, failed: failed)
+        if superview !== parent {
+            removeFromSuperview()
+            parent.addSubview(self)
+            NSLayoutConstraint.activate([
+                centerXAnchor.constraint(equalTo: parent.centerXAnchor),
+                topAnchor.constraint(equalTo: parent.safeAreaLayoutGuide.topAnchor, constant: 76),
+                widthAnchor.constraint(lessThanOrEqualTo: parent.widthAnchor, constant: -32),
+            ])
+        }
+        parent.bringSubviewToFront(self)
+        UIView.animate(withDuration: 0.2) { self.alpha = 1 }
+    }
+
+    func hide() {
+        spinner.stopAnimating()
+        UIView.animate(withDuration: 0.2, animations: { self.alpha = 0 }) { _ in
+            if self.alpha == 0 { self.removeFromSuperview() }
+        }
+    }
+
+    @objc private func retryTapped() { onRetry?() }
+    @objc private func closeTapped() { onClose?() }
+}
+
+// MARK: - Playback clock
+//
+// Smooth, accurate playback time for the player's timeline.
+//
+// VLC reports `time` in coarse steps (often 250 ms – 1 s) and keeps reporting the
+// old time for a moment after a seek. This clock:
+//  • runs on its own between VLC reports (anchor + elapsed × rate), so the seek
+//    bar, labels and subtitles move every frame;
+//  • snaps to VLC when the two drift apart by more than `snapThresholdMs`, and
+//    otherwise eases toward VLC without stepping backwards;
+//  • after a seek, shows the target at once and ignores VLC's stale reports until
+//    VLC arrives near the target (or `seekHoldSeconds` pass);
+//  • freezes on VLC's exact value while paused or buffering.
+
+final class PlaybackClock {
+    var snapThresholdMs: Int64 = 600
+    var seekHoldSeconds: CFTimeInterval = 3
+
+    private var anchorMs: Int64 = 0
+    private var anchorAt: CFTimeInterval = 0
+    private var running = false
+    private var rate: Double = 1
+    private var lastVLCMs: Int64 = -1
+    private var seekTarget: Int64?
+    private var seekDeadline: CFTimeInterval = 0
+
+    /// True between a seek and VLC catching up with it.
+    var isSeekPending: Bool { seekTarget != nil }
+
+    func reset() {
+        anchorMs = 0; anchorAt = 0; running = false; rate = 1
+        lastVLCMs = -1; seekTarget = nil
+    }
+
+    func currentMs(at now: CFTimeInterval) -> Int64 {
+        guard running else { return anchorMs }
+        return max(0, anchorMs + Int64((now - anchorAt) * 1000 * rate))
+    }
+
+    /// Optimistic jump: the timeline shows `ms` right away.
+    func seek(to ms: Int64, at now: CFTimeInterval) {
+        anchorMs = max(0, ms); anchorAt = now
+        seekTarget = anchorMs; seekDeadline = now + seekHoldSeconds
+    }
+
+    /// Feed VLC's latest reported time. Call on every VLC time change and every frame.
+    func sync(vlcMs: Int64, playing: Bool, rate newRate: Float, at now: CFTimeInterval) {
+        let r = newRate > 0 ? Double(newRate) : 1
+
+        if let target = seekTarget {
+            if abs(vlcMs - target) < 1_500 || now > seekDeadline {
+                seekTarget = nil                      // VLC caught up: fall through and sync
+            } else {
+                // Still stale: keep showing the target, only follow play / pause.
+                if playing != running { anchorMs = currentMs(at: now); anchorAt = now; running = playing }
+                rate = r; lastVLCMs = vlcMs
+                return
+            }
+        }
+
+        guard playing else {
+            // Paused / buffering: show exactly what VLC says.
+            anchorMs = vlcMs; anchorAt = now
+            running = false; rate = r; lastVLCMs = vlcMs
+            return
+        }
+        if !running {
+            anchorMs = vlcMs; anchorAt = now; running = true; rate = r; lastVLCMs = vlcMs
+            return
+        }
+        if r != rate { anchorMs = currentMs(at: now); anchorAt = now; rate = r }
+        guard vlcMs != lastVLCMs else { return }      // no new report: keep running
+        lastVLCMs = vlcMs
+
+        let predicted = currentMs(at: now)
+        let drift = vlcMs - predicted
+        if abs(drift) > snapThresholdMs {
+            anchorMs = vlcMs                          // real jump (seek elsewhere, stall)
+        } else {
+            // Ease toward VLC; never step back more than 40 ms in one go.
+            anchorMs = predicted + (drift > 0 ? drift / 4 : max(drift / 4, -40))
+        }
+        anchorAt = now
+    }
+}

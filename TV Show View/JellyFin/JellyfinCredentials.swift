@@ -314,6 +314,63 @@ final class JellyfinClient {
                              body: ["ItemId": itemId, "PositionTicks": positionTicks])
     }
 
+    // ── Playback sessions (JellyfinPlaybackSession) ───────────────────────────
+
+    /// Sends one /Sessions/Playing report. Returns true on HTTP 2xx (8 s timeout).
+    @discardableResult
+    func sendPlaybackReport(path: String, body: [String: Any]) async -> Bool {
+        guard let creds = credentials,
+              let url = URL(string: "\(creds.serverURL)/Sessions/Playing/\(path)") else { return false }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(authorization(token: creds.token), forHTTPHeaderField: "Authorization")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (_, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    /// The server's saved resume point for an item, in ticks. nil if none or unreachable.
+    func resumeTicks(itemId: String) async -> Int64? {
+        guard let creds = credentials,
+              let url = URL(string: "\(creds.serverURL)/Users/\(creds.userId)/Items/\(itemId)") else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.setValue(authorization(token: creds.token), forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let userData = json["UserData"] as? [String: Any],
+              let ticks = (userData["PlaybackPositionTicks"] as? NSNumber)?.int64Value,
+              ticks > 0
+        else { return nil }
+        return ticks
+    }
+
+    // Stop reports that couldn't be delivered (offline) are kept and re-sent the next
+    // time a Jellyfin playback starts, so a dropped connection never loses where you stopped.
+    private var pendingReportsKey: String { "com.infinity.jellyfin.pendingStopReports.v1" }
+
+    func queuePendingReport(path: String, body: [String: Any]) {
+        var list = UserDefaults.standard.array(forKey: pendingReportsKey) as? [[String: Any]] ?? []
+        list.append(["path": path, "body": body])
+        UserDefaults.standard.set(Array(list.suffix(50)), forKey: pendingReportsKey)
+    }
+
+    /// Re-sends queued reports; keeps the ones that still fail.
+    func flushPendingReports() async {
+        let list = UserDefaults.standard.array(forKey: pendingReportsKey) as? [[String: Any]] ?? []
+        guard !list.isEmpty else { return }
+        var left: [[String: Any]] = []
+        for entry in list {
+            guard let path = entry["path"] as? String,
+                  let body = entry["body"] as? [String: Any] else { continue }
+            let sent = await sendPlaybackReport(path: path, body: body)
+            if !sent { left.append(entry) }
+        }
+        UserDefaults.standard.set(left, forKey: pendingReportsKey)
+    }
+
     // ── Watch History (mark played / unplayed) ────────────────────────────────
 
     /// Marks an item as fully watched. Also used to manually add an item to history.

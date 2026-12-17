@@ -338,7 +338,7 @@ extension VLCPlayerViewController {
         card.onResume = { [weak self] in
             guard let self else { return }
             self.hideResumePlaybackOverlay {
-                self.mediaPlayer.position = position
+                self.seekTo(fraction: position)
                 self.mediaPlayer.play()
             }
         }
@@ -346,13 +346,16 @@ extension VLCPlayerViewController {
             guard let self else { return }
             self.hideResumePlaybackOverlay {
                 self.clearSavedResumePosition()
-                self.mediaPlayer.position = 0
+                self.seekTo(ms: 0)
                 self.mediaPlayer.play()
             }
         }
 
         card.show(in: view)
     }
+
+    /// True while the Resume / Start Over card is on screen.
+    var isShowingResumePrompt: Bool { resumePlaybackOverlayView != nil }
 
     /// Dismisses the resume-prompt card, if visible.
     func hideResumePlaybackOverlay(then completion: (() -> Void)? = nil) {

@@ -24,6 +24,7 @@ import UIKit
 import MobileVLCKit
 import AVKit
 import MediaPlayer  // for MPVolumeView / system volume
+import Network      // NWPathMonitor: reconnect as soon as the network returns
 
 /// UISlider with an enlarged, invisible touch target. A stock UISlider's
 /// hit area is basically just its thumb — with a small thumb (~12pt) that's
@@ -101,6 +102,22 @@ final class VLCPlayerViewController: UIViewController {
     var openTimeout: TimeInterval = 15
     /// Fired once the player has been dismissed (any reason).
     var onPlayerClosed: (() -> Void)?
+
+    // MARK: - Resume / session hooks (used by JellyfinPlaybackSession)
+
+    /// Stable key for the local resume position. Defaults to the URL, which breaks for
+    /// streams whose URL carries a login token — set e.g. "jf_<itemId>".
+    var resumeIdentifier: String?
+    /// Server-side resume point (ms). Preferred over the local one when set before playback starts.
+    var startAtMs: Int64?
+    /// Real position on every auto-save tick (10 s), pause, seek end, background and close.
+    var onPlaybackTime: ((_ positionMs: Int64, _ durationMs: Int64, _ isPaused: Bool) -> Void)?
+    /// Fired once when the player closes: final position, and whether it played to the end.
+    var onPlaybackSessionEnded: ((_ positionMs: Int64, _ durationMs: Int64, _ finished: Bool) -> Void)?
+    /// Kept alive for the player's lifetime (e.g. a Jellyfin playback session).
+    var playbackOwner: AnyObject?
+    /// Re-open network streams after a drop, stall or premature end, at the last position.
+    var autoReconnect = true
     private var hasStartedPlaying = false
     private var openTimeoutTimer: Timer?
 
@@ -197,7 +214,7 @@ final class VLCPlayerViewController: UIViewController {
     private var aspectRatios = AspectRatio.allCases
     private var aspectIndex  = 0
 
-    private var resumeKey: String { "vlc_pos_\(mediaURL.absoluteString)" }
+    private var resumeKey: String { "vlc_pos_\(resumeIdentifier ?? mediaURL.absoluteString)" }
     private var subtitleKey: String { "vlc_srt_\(mediaURL.absoluteString)" }
 
     // Global subtitle style preference keys (shared across all media)
@@ -224,6 +241,27 @@ final class VLCPlayerViewController: UIViewController {
     private var hasAttemptedResume: Bool = false
     /// Repeating timer that persists the playhead every 10 s so crashes don't lose progress.
     private var autoSaveTimer: Timer?
+
+    // MARK: - Timeline clock / reconnect state
+    private let clock = PlaybackClock()
+    /// Last position known to be real (playing, or an explicit seek). Survives stream drops.
+    private var lastGoodMs: Int64 = 0
+    private var lastVLCMsSeen: Int32 = -1
+    private var lastVLCProgressAt: CFTimeInterval = 0
+    private var lastScrubSeekAt: CFTimeInterval = 0
+    private var playedToEnd = false
+    private var sessionEndReported = false
+    private var isReconnecting = false
+    private var reconnectAttempt = 0
+    private let maxReconnectAttempts = 6
+    private var reconnectTimer: Timer?
+    private var watchdogTimer: Timer?
+    private var stableSince: CFTimeInterval = 0
+    private var pathMonitor: NWPathMonitor?
+    private var networkAvailable = true
+    private let reconnectBanner = PlayerReconnectBanner()
+    private var reconnectResumeMs: Int64 = 0
+    private var knownDurationMs: Int64 = 0
     /// Set to true before any dismiss call so the VLC .stopped delegate event never triggers a second dismiss.
      var isDismissing: Bool = false
 
@@ -331,6 +369,7 @@ final class VLCPlayerViewController: UIViewController {
         startPlayback()
         loadBackdrop()
         registerAppLifecycleObservers()
+        startReconnectSupport()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -351,6 +390,8 @@ final class VLCPlayerViewController: UIViewController {
                                      // is already true when the delegate reads it
         hideTimer?.invalidate()
         sleepTimer?.invalidate()
+        stopReconnectSupport()
+        reportSessionEnd()
         onPlayerClosed?(); onPlayerClosed = nil
     }
 
@@ -1189,6 +1230,7 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - Playback
     private func startPlayback() {
+        clock.reset(); lastGoodMs = 0
         mediaPlayer.drawable = videoView
         mediaPlayer.delegate = self
         mediaPlayer.currentVideoSubTitleIndex = -1
@@ -1236,6 +1278,9 @@ final class VLCPlayerViewController: UIViewController {
         // on `pendingSwitchStops`.
         pendingSwitchStops += 1
         mediaURL              = url
+        resumeIdentifier      = nil      // belonged to the previous item
+        startAtMs             = nil
+        clock.reset(); lastGoodMs = 0; playedToEnd = false; knownDurationMs = 0
         hasAttemptedResume    = false
         pendingResumePosition = 0
         subtitleURL           = nil
@@ -1313,7 +1358,10 @@ final class VLCPlayerViewController: UIViewController {
     }
 
     private func savePosition() {
-        let p = mediaPlayer.position
+        // Before the first frame (or while the resume prompt is up) the playhead is 0:
+        // writing it would erase the saved resume point.
+        guard hasStartedPlaying, hasAttemptedResume, !isShowingResumePrompt else { return }
+        let p = progressFraction
         if p > 0.01 && p < 0.99 { UserDefaults.standard.set(p, forKey: resumeKey) }
         else { UserDefaults.standard.removeObject(forKey: resumeKey) }
         // Force an immediate disk write — critical when called from a background/terminate
@@ -1321,6 +1369,7 @@ final class VLCPlayerViewController: UIViewController {
         UserDefaults.standard.synchronize()
         // Broadcast progress so the Continue Watching shelf can update its bar.
         onPlaybackProgress?(mediaURL, p)
+        onPlaybackTime?(lastGoodMs, durationMs, !mediaPlayer.isPlaying || isReconnecting)
     }
 
     /// Clears the persisted resume position for this file. `resumeKey` itself is
@@ -1386,13 +1435,9 @@ final class VLCPlayerViewController: UIViewController {
 
     @objc private func displayTick() {
         guard !isSeeking else { return }
-        let currentMs    = mediaPlayer.time.intValue
-        seekBar.value    = mediaPlayer.position
         tickNextEpisodeOverlay()
         nextCapsule.configure(title: nextEpisodeURL == nil ? nil : (nextEpisodeTitle ?? "Next Episode"))
-        timeLabel.text   = formatTime(currentMs)
-        remainLabel.text = "-" + formatTime(mediaPlayer.remainingTime?.intValue ?? 0)
-        subtitleOverlay.setText(subtitleEngine.subtitle(at: currentMs))
+        refreshTimeline()
     }
 
     // MARK: - Actions
@@ -1403,7 +1448,7 @@ final class VLCPlayerViewController: UIViewController {
         backdropTask?.cancel()
         stopAutoSaveTimer()
         savePosition()                          // also fires onPlaybackProgress
-        if mediaPlayer.position >= 0.90 {
+        if progressFraction >= 0.90 {
             onPlaybackFinished?(mediaURL)       // user watched to the end
         }
         mediaPlayer.stop()
@@ -1453,8 +1498,8 @@ final class VLCPlayerViewController: UIViewController {
         showControls()
     }
 
-    @objc private func skipBack()    { impactLight.impactOccurred(); mediaPlayer.jumpBackward(10); showControls() }
-    @objc private func skipForward() { impactLight.impactOccurred(); mediaPlayer.jumpForward(10);  showControls() }
+    @objc private func skipBack()    { impactLight.impactOccurred(); seekTo(ms: currentPlaybackMs - 10_000); showControls() }
+    @objc private func skipForward() { impactLight.impactOccurred(); seekTo(ms: currentPlaybackMs + 10_000); showControls() }
 
     @objc private func toggleLock() {
         impactMedium.impactOccurred()
@@ -1696,10 +1741,27 @@ final class VLCPlayerViewController: UIViewController {
         UIView.animate(withDuration: 0.15) { self.seekTooltip.alpha = 1 }
     }
     @objc private func seekChanged() {
-        mediaPlayer.position = seekBar.value
-        let time = formatTime(mediaPlayer.time.intValue)
-        timeLabel.text     = time
-        remainLabel.text   = "-" + formatTime(mediaPlayer.remainingTime?.intValue ?? 0)
+        let dur = durationMs
+        let time: String
+        if dur > 0 {
+            // Labels follow the thumb exactly; VLC itself is moved at most 4× a second
+            // (a seek per pixel floods it and makes the picture lag behind).
+            let ms  = Int64(Double(seekBar.value) * Double(dur))
+            let now = CACurrentMediaTime()
+            if now - lastScrubSeekAt > 0.25 {
+                lastScrubSeekAt = now
+                clock.seek(to: ms, at: now)
+                mediaPlayer.time = VLCTime(int: Int32(clamping: ms))
+            }
+            time = formatTime(Int32(clamping: ms))
+            timeLabel.text   = time
+            remainLabel.text = "-" + formatTime(Int32(clamping: max(0, dur - ms)))
+        } else {
+            mediaPlayer.position = seekBar.value
+            time = formatTime(mediaPlayer.time.intValue)
+            timeLabel.text   = time
+            remainLabel.text = "-" + formatTime(mediaPlayer.remainingTime?.intValue ?? 0)
+        }
         seekTooltip.text   = time
         let trackRect  = seekBar.trackRect(forBounds: seekBar.bounds)
         let thumbRect  = seekBar.thumbRect(forBounds: seekBar.bounds, trackRect: trackRect, value: seekBar.value)
@@ -1710,6 +1772,9 @@ final class VLCPlayerViewController: UIViewController {
     }
     @objc private func seekEnded() {
         isSeeking = false
+        let dur = durationMs
+        if dur > 0 { seekTo(ms: Int64(Double(seekBar.value) * Double(dur))) }
+        savePosition()
         PlayerTheme.style(seekBar, scrubbing: false)
         UIView.animate(withDuration: 0.2) { self.seekTooltip.alpha = 0 }
         showControls()
@@ -1739,7 +1804,7 @@ final class VLCPlayerViewController: UIViewController {
     @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
         guard !isLocked else { return }
         let forward = g.location(in: videoView).x > videoView.bounds.midX
-        forward ? mediaPlayer.jumpForward(10) : mediaPlayer.jumpBackward(10)
+        seekTo(ms: currentPlaybackMs + (forward ? 10_000 : -10_000))
         showSeekFlash(forward: forward, seconds: 10)
         impactLight.impactOccurred(); showControls()
     }
@@ -1748,7 +1813,7 @@ final class VLCPlayerViewController: UIViewController {
         guard !isLocked else { return }
         switch g.state {
         case .began:
-            hPanStartPositionMs  = mediaPlayer.time.intValue
+            hPanStartPositionMs  = Int32(clamping: currentPlaybackMs)
             hPanLastShownSeconds = 0
             hideControls()   // swipe = clean screen: only the seek bubble shows
         case .changed:
@@ -1759,7 +1824,7 @@ final class VLCPlayerViewController: UIViewController {
             let durationMs = Int32(mediaPlayer.media?.length.intValue ?? 0)
             guard durationMs > 0 else { return }
             let newMs = max(0, min(Int32(hPanStartPositionMs) + Int32(deltaSec * 1000), durationMs))
-            mediaPlayer.time = VLCTime(int: newMs)
+            seekTo(ms: Int64(newMs))
             let absSec = abs(deltaSec); let sign = deltaSec >= 0 ? "+" : "-"
             seekPanTimeLabel.text  = formatTime(newMs)
             seekPanDeltaLabel.text = "\(sign)\(absSec)s"
@@ -1947,14 +2012,8 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
         // The CADisplayLink is only running while the player is playing.
         // This delegate fires for every position change — including seeks made
         // while paused — so we use it to keep all time UI in sync at all times.
-        guard !isSeeking else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let currentMs = self.mediaPlayer.time.intValue
-            self.seekBar.value    = self.mediaPlayer.position
-            self.timeLabel.text   = self.formatTime(currentMs)
-            self.remainLabel.text = "-" + self.formatTime(self.mediaPlayer.remainingTime?.intValue ?? 0)
-            self.subtitleOverlay.setText(self.subtitleEngine.subtitle(at: currentMs))
+            self?.refreshTimeline()
         }
     }
 
@@ -1967,6 +2026,7 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                 break
 
             case .playing:
+                if self.isReconnecting { self.reconnectSucceeded() }
                 self.hasStartedPlaying = true
                 self.openTimeoutTimer?.invalidate(); self.openTimeoutTimer = nil
                 self.setBackdrop(visible: false)
@@ -1984,7 +2044,13 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
 
                 guard !self.hasAttemptedResume else { return }
                 self.hasAttemptedResume = true
-                let pos = self.pendingResumePosition
+                var pos = self.pendingResumePosition
+                // A server-side resume point (Jellyfin) wins over the local one.
+                let durMs = self.durationMs
+                if let ms = self.startAtMs, ms > 0, durMs > 0 {
+                    let f = Float(Double(ms) / Double(durMs))
+                    if f > 0.01 && f < 0.97 { pos = f }
+                }
                 guard pos > 0.01 else { return }
                 self.mediaPlayer.pause()
 
@@ -1999,6 +2065,8 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
             case .paused:
                 self.setBackdrop(visible: true)
                 self.stopDisplayLink(); self.stopAutoSaveTimer()
+                self.refreshTimeline()
+                self.savePosition()   // reports the pause with the exact position
                 let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .medium)
                 self.playButton.setImage(UIImage(systemName: "play.fill", withConfiguration: cfg), for: .normal)
                 self.showControls()
@@ -2009,6 +2077,13 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                     self.failToCaller()
                     return
                 }
+                // A network stream that "ends" well before its length is a dropped
+                // connection, not the end of the video: reconnect, keep the resume point.
+                if self.shouldReconnectAfterEnd {
+                    self.handleStreamFailure()
+                    return
+                }
+                self.playedToEnd = true
                 self.stopDisplayLink(); self.stopAutoSaveTimer()
                 UserDefaults.standard.removeObject(forKey: self.resumeKey)
                 // Bug 4 fix: onPlaybackFinished fires only when there is NO next episode.
@@ -2027,6 +2102,7 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                     self.stopDisplayLink(); self.stopAutoSaveTimer()
                     guard !self.isShowingErrorAlert else { return }
                     guard !self.isDismissing else { return }
+                    guard !self.isReconnecting else { return }
                     // pendingSwitchStops is incremented by switchToURL() before
                     // calling mediaPlayer.stop(). The .stopped delegate is
                     // dispatched asynchronously, so we consume one count here —
@@ -2047,6 +2123,10 @@ extension VLCPlayerViewController: VLCMediaPlayerDelegate {
                     return
                 }
                 guard !self.isDismissing else { return }   // already closing (e.g. after a hand-off failure)
+                if self.canReconnect && (self.hasStartedPlaying || self.isReconnecting) {
+                    self.handleStreamFailure()
+                    return
+                }
                 self.stopDisplayLink(); self.stopAutoSaveTimer()
                 self.controlsPinned = true; self.hideTimer?.invalidate()
                 self.controlsVisible = false; self.showControls()
@@ -3117,3 +3197,245 @@ final class SubtitleDragHandleView: UIView {
         }
     }
 }
+
+
+// MARK: - Timeline, seeking & stream reconnect
+//
+// Timeline: every frame (and every VLC time report) goes through `refreshTimeline()`,
+// which reads the PlaybackClock, so the bar, both time labels and subtitles always
+// agree and update the instant any seek happens (bar, swipe, ±10 s, double tap,
+// resume prompt). `lastGoodMs` is the last position known to be real; it survives
+// stream drops and is what resume and Jellyfin reporting use.
+//
+// Reconnect (network streams only): a VLC error, an "end" well before the real
+// length, or 15 s without the time moving while not paused means the connection
+// dropped. The player keeps the position, reopens the stream at it with a bigger
+// cache, and backs off 1-2-4-8-15-30 s over 6 attempts. When the network itself is
+// down it waits and retries the moment NWPathMonitor reports it back. After the
+// last attempt it shows Retry / Close; the resume point is already saved.
+
+extension VLCPlayerViewController {
+
+    // MARK: Time
+
+    /// Media length in ms; remembered so it stays known while a stream reconnects.
+    var durationMs: Int64 {
+        let d = Int64(mediaPlayer.media?.length.intValue ?? 0)
+        if d > 0 { knownDurationMs = d }
+        return knownDurationMs
+    }
+
+    /// What the timeline shows right now.
+    var currentPlaybackMs: Int64 {
+        isReconnecting ? lastGoodMs : clock.currentMs(at: CACurrentMediaTime())
+    }
+
+    /// 0…1 based on the last real position (not VLC's, which drops to 0 on a disconnect).
+    private var progressFraction: Float {
+        let dur = durationMs
+        return dur > 0 ? Float(Double(lastGoodMs) / Double(dur)) : mediaPlayer.position
+    }
+
+    fileprivate func refreshTimeline() {
+        guard !isSeeking else { return }
+        let now   = CACurrentMediaTime()
+        let vlcMs = mediaPlayer.time.intValue
+        if vlcMs != lastVLCMsSeen { lastVLCMsSeen = vlcMs; lastVLCProgressAt = now }
+
+        let dur = durationMs
+        var ms: Int64
+        if isReconnecting {
+            ms = lastGoodMs                              // hold the timeline where it dropped
+        } else {
+            let playing = mediaPlayer.isPlaying
+            clock.sync(vlcMs: Int64(max(vlcMs, 0)), playing: playing, rate: mediaPlayer.rate, at: now)
+            ms = clock.currentMs(at: now)
+            if dur > 0 { ms = min(ms, dur) }
+            if playing && vlcMs > 0 && !clock.isSeekPending { lastGoodMs = ms }
+        }
+
+        seekBar.value    = dur > 0 ? Float(Double(ms) / Double(dur)) : mediaPlayer.position
+        timeLabel.text   = formatTime(Int32(clamping: ms))
+        remainLabel.text = "-" + formatTime(dur > 0 ? Int32(clamping: dur - ms)
+                                                    : (mediaPlayer.remainingTime?.intValue ?? 0))
+        subtitleOverlay.setText(subtitleEngine.subtitle(at: Int32(clamping: ms)))
+    }
+
+    /// The one way to seek: moves VLC and shows the new time immediately.
+    func seekTo(ms target: Int64) {
+        let dur = durationMs
+        let t = dur > 0 ? min(max(0, target), max(0, dur - 1_000)) : max(0, target)
+        clock.seek(to: t, at: CACurrentMediaTime())
+        lastGoodMs = t
+        mediaPlayer.time = VLCTime(int: Int32(clamping: t))
+        refreshTimeline()
+    }
+
+    func seekTo(fraction: Float) {
+        let dur = durationMs
+        if dur > 0 { seekTo(ms: Int64(Double(fraction) * Double(dur))) }
+        else { mediaPlayer.position = fraction }
+    }
+
+    /// Final report, once, from viewDidDisappear.
+    fileprivate func reportSessionEnd() {
+        guard !sessionEndReported else { return }
+        sessionEndReported = true
+        let dur = durationMs
+        let finished = playedToEnd || (dur > 0 && Double(lastGoodMs) >= Double(dur) * 0.90)
+        let ms = (finished && dur > 0) ? max(lastGoodMs, dur) : lastGoodMs
+        onPlaybackSessionEnded?(ms, dur, finished)
+    }
+
+    // MARK: Reconnect
+
+    fileprivate var canReconnect: Bool { autoReconnect && !mediaURL.isFileURL }
+
+    /// `.ended` on a network stream more than 15 s before its length = dropped connection.
+    fileprivate var shouldReconnectAfterEnd: Bool {
+        guard canReconnect else { return false }
+        if isReconnecting { return true }
+        let dur = durationMs
+        guard hasStartedPlaying, dur > 0 else { return false }
+        return lastGoodMs < dur - 15_000
+    }
+
+    fileprivate func handleStreamFailure() {
+        if isReconnecting { scheduleReconnect(after: reconnectBackoff) } else { beginReconnect() }
+    }
+
+    fileprivate func startReconnectSupport() {
+        reconnectBanner.onRetry = { [weak self] in
+            guard let self else { return }
+            self.reconnectAttempt = 0
+            self.isReconnecting = true
+            self.performReconnect()
+        }
+        reconnectBanner.onClose = { [weak self] in self?.closeTapped() }
+        guard canReconnect else { return }
+
+        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.watchdogTick()
+        }
+
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let up = path.status == .satisfied
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let cameBack = up && !self.networkAvailable
+                self.networkAvailable = up
+                guard self.isReconnecting, !self.isDismissing else { return }
+                if cameBack {
+                    self.reconnectAttempt = 0            // fresh attempts once the network is back
+                    self.performReconnect()
+                } else if !up {
+                    self.reconnectTimer?.invalidate(); self.reconnectTimer = nil
+                    self.reconnectBanner.show(in: self.view, text: "Waiting for network…", failed: false)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "rs.player.network"))
+        pathMonitor = monitor
+    }
+
+    fileprivate func stopReconnectSupport() {
+        watchdogTimer?.invalidate(); watchdogTimer = nil
+        reconnectTimer?.invalidate(); reconnectTimer = nil
+        pathMonitor?.cancel(); pathMonitor = nil
+        isReconnecting = false
+        reconnectBanner.hide()
+    }
+
+    /// Runs every second: catches a stream that is "playing" but frozen.
+    private func watchdogTick() {
+        guard canReconnect, hasStartedPlaying, !isDismissing, !isReconnecting, !isSeeking else { return }
+        let now = CACurrentMediaTime()
+        if stableSince > 0, now - stableSince > 30 { reconnectAttempt = 0; stableSince = 0 }
+
+        let state = mediaPlayer.state
+        let vlcMs = mediaPlayer.time.intValue
+        if vlcMs != lastVLCMsSeen || state == .paused || state == .stopped || isShowingResumePrompt {
+            lastVLCMsSeen = vlcMs; lastVLCProgressAt = now
+            return
+        }
+        if now - lastVLCProgressAt > 15 { beginReconnect() }
+    }
+
+    private func beginReconnect() {
+        guard canReconnect, !isDismissing, !isReconnecting else { return }
+        isReconnecting = true
+        stableSince = 0
+        stopDisplayLink()
+        savePosition()                                   // keep the resume point (and tell Jellyfin)
+        reconnectBanner.show(in: view,
+                             text: networkAvailable ? "Connection lost · reconnecting…" : "Waiting for network…",
+                             failed: false)
+        scheduleReconnect(after: 0.5)
+    }
+
+    private var reconnectBackoff: TimeInterval {
+        [1, 2, 4, 8, 15, 30][min(max(reconnectAttempt - 1, 0), 5)]
+    }
+
+    private func scheduleReconnect(after delay: TimeInterval) {
+        reconnectTimer?.invalidate(); reconnectTimer = nil
+        guard isReconnecting, !isDismissing else { return }
+        guard reconnectAttempt < maxReconnectAttempts else { reconnectGaveUp(); return }
+        guard networkAvailable else {
+            // The path monitor retries the moment the network comes back.
+            reconnectBanner.show(in: view, text: "Waiting for network…", failed: false)
+            return
+        }
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.performReconnect()
+        }
+    }
+
+    private func performReconnect() {
+        reconnectTimer?.invalidate(); reconnectTimer = nil
+        guard isReconnecting, !isDismissing else { return }
+        reconnectAttempt += 1
+        reconnectBanner.show(in: view, text: "Reconnecting… \(reconnectAttempt)/\(maxReconnectAttempts)", failed: false)
+
+        let resumeMs = max(0, lastGoodMs - 2_000)          // replay 2 s for context
+        reconnectResumeMs = resumeMs
+        pendingSwitchStops += 1                            // our own stop must not close the player
+        mediaPlayer.stop()
+        let media = VLCMedia(url: mediaURL)
+        mediaOptions.forEach { media.addOption($0) }
+        media.addOption(":network-caching=\(min(3_000 + reconnectAttempt * 1_500, 12_000))")
+        media.addOption(":http-reconnect")
+        media.addOption(":start-time=\(String(format: "%.1f", Double(resumeMs) / 1000))")
+        mediaPlayer.media = media
+        hasAttemptedResume = true                          // no resume prompt on a reconnect
+        clock.seek(to: resumeMs, at: CACurrentMediaTime())
+        mediaPlayer.play()
+
+        // Nothing playing within 12 s → next attempt.
+        let attempt = reconnectAttempt
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
+            guard let self, self.isReconnecting, self.reconnectAttempt == attempt else { return }
+            self.scheduleReconnect(after: self.reconnectBackoff)
+        }
+    }
+
+    fileprivate func reconnectSucceeded() {
+        isReconnecting = false
+        reconnectTimer?.invalidate(); reconnectTimer = nil
+        let now = CACurrentMediaTime()
+        stableSince = now
+        lastVLCProgressAt = now
+        clock.seek(to: reconnectResumeMs, at: now)         // hold the timeline until VLC reports
+        reconnectBanner.hide()
+    }
+
+    private func reconnectGaveUp() {
+        reconnectTimer?.invalidate(); reconnectTimer = nil
+        savePosition()
+        reconnectBanner.show(in: view,
+                             text: "Can't reach the server · saved at \(formatTime(Int32(clamping: lastGoodMs)))",
+                             failed: true)
+    }
+}
+

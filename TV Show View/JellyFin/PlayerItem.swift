@@ -16,9 +16,7 @@
 //  • Shows an alert if the client is not connected or the URL can't be built
 //  • For Series items, fetches the first episode instead of trying to stream
 //    the series root (which has no playable stream)
-//  • Wires onPlaybackProgress  → JellyfinClient.reportPlaybackProgress
-//  • Wires onPlaybackFinished  → JellyfinClient.reportPlaybackStopped
-//  • Reports playback start to the Jellyfin server
+//  • Hands resume + Playing / Progress / Stopped reporting to JellyfinPlaybackSession
 //  • Presents VLCPlayerViewController full-screen
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -88,46 +86,14 @@ extension UIViewController {
 
     // MARK: - Present player
 
-    /// Instantiates and presents `VLCPlayerViewController`, wiring all
-    /// Jellyfin playback-reporting callbacks.
+    /// Instantiates and presents `VLCPlayerViewController`; the session handles
+    /// resume, reconnect-safe reporting and the final Stopped report.
     private func presentVLCPlayer(url: URL,
                                   item: JellyfinItem,
                                   creds: JellyfinCredentials) {
         let player = VLCPlayerViewController(url: url)
-        player.configureForJellyfinStream()
-
-        // ── Playback reporting ────────────────────────────────────────────────
-
-        // Report "Playing" to Jellyfin when the player is presented.
-        // VLCPlayerViewController calls viewDidAppear before VLC fires .playing,
-        // so we fire this on presentation rather than inside a delegate callback.
-        player.onPlaybackProgress = { [weak player] mediaURL, position in
-            // Convert VLC 0…1 position to Jellyfin ticks (position × runtimeTicks).
-            guard let runtimeTicks = item.runtimeTicks, runtimeTicks > 0 else { return }
-            let positionTicks = Int64(position * Float(runtimeTicks))
-            Task {
-                await JellyfinClient.shared.reportPlaybackProgress(
-                    itemId: item.id,
-                    positionTicks: positionTicks)
-            }
-        }
-
-        player.onPlaybackFinished = { mediaURL in
-            let finalTicks = item.runtimeTicks ?? 0
-            Task {
-                await JellyfinClient.shared.reportPlaybackStopped(
-                    itemId: item.id,
-                    positionTicks: finalTicks)
-            }
-        }
-
-        // ── Present ───────────────────────────────────────────────────────────
-        present(player, animated: true) {
-            // Report start *after* the modal is fully on screen.
-            Task {
-                await JellyfinClient.shared.reportPlaybackStart(itemId: item.id)
-            }
-        }
+        JellyfinPlaybackSession(item: item).attach(to: player)   // the player keeps it alive
+        present(player, animated: true)
     }
 
     // MARK: - Helpers
@@ -200,30 +166,12 @@ struct JellyfinPlayerRepresentable: UIViewControllerRepresentable {
         // Local files (item == nil) skip all Jellyfin progress reporting —
         // there's no remote item to report against.
         guard let item else { return vc }
-        vc.configureForJellyfinStream()
 
-        vc.onPlaybackProgress = { _, position in
-            guard let ticks = item.runtimeTicks, ticks > 0 else { return }
-            let positionTicks = Int64(position * Float(ticks))
-            Task {
-                await JellyfinClient.shared.reportPlaybackProgress(
-                    itemId: item.id,
-                    positionTicks: positionTicks)
-            }
-        }
-
-        vc.onPlaybackFinished = { [onFinished] _ in
-            Task {
-                await JellyfinClient.shared.reportPlaybackStopped(
-                    itemId: item.id,
-                    positionTicks: item.runtimeTicks ?? 0)
-                await MainActor.run { onFinished?() }
-            }
-        }
-
-        Task {
-            await JellyfinClient.shared.reportPlaybackStart(itemId: item.id)
-        }
+        // Resume, progress and the final Stopped report (with the real position, so
+        // Continue Watching stays right even after a dropped connection).
+        let session = JellyfinPlaybackSession(item: item)
+        session.onEnded = { [onFinished] in onFinished?() }
+        session.attach(to: vc)                                     // the player keeps it alive
 
         return vc
     }
