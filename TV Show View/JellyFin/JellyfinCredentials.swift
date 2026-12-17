@@ -25,7 +25,7 @@ import UIKit
 // MARK: JellyfinCredentials
 // MARK: - ═════════════════════════════════════════════════════════════════════
 
-struct JellyfinCredentials: Codable {
+struct JellyfinCredentials: Codable, Identifiable {
     var serverURL:  String   // e.g. "http://192.168.100.10:8096"
     var userId:     String
     var token:      String   // sent as Token="…" in the Authorization header
@@ -42,6 +42,9 @@ struct JellyfinCredentials: Codable {
         }
         return serverName
     }
+
+    /// One account = one user on one server.
+    var id: String { "\(serverURL.lowercased())|\(userId)" }
 
     /// Just the host + port, e.g. "192.168.100.10:8096" — used for the
     /// "revealed" state of the Hide/Show IP toggle.
@@ -116,35 +119,122 @@ final class JellyfinClient {
     static let shared = JellyfinClient()
     private init() { loadCredentials() }
 
-    // ── Credentials ───────────────────────────────────────────────────────────
+    // ── Accounts ──────────────────────────────────────────────────────────────
+    //
+    // Several signed-in accounts (users and/or servers); one is active at a time and
+    // every request uses it. Stored together in the keychain. The old single-account
+    // entry is migrated on first launch and kept in sync as the active account.
+    // Jellyfin only revokes an older token when the SAME user signs in again on this
+    // device, so different users stay signed in side by side.
 
+    /// Posted on the main thread when an account is added, switched to or removed.
+    static let accountsDidChange = Notification.Name("JellyfinAccountsDidChange")
+
+    /// The active account (nil when signed out of all).
     private(set) var credentials: JellyfinCredentials?
+    /// Every signed-in account, in the order they were added.
+    private(set) var accounts: [JellyfinCredentials] = []
 
     private let credentialsKey = "com.infinity.jellyfin.credentials.v1"
-
     private let credentialsAccount = "jellyfinCredentials"
+    private let accountsAccount = "jellyfinAccounts.v1"
+
+    private struct AccountStore: Codable {
+        var accounts: [JellyfinCredentials]
+        var activeId: String?
+    }
 
     private func loadCredentials() {
-        // Keychain (auto-migrated from the old UserDefaults blob — SecretStore.swift).
+        if let data = SecretStore.getData(accountsAccount),
+           let store = try? JSONDecoder().decode(AccountStore.self, from: data) {
+            accounts = store.accounts
+            credentials = accounts.first { $0.id == store.activeId } ?? accounts.first
+            return
+        }
+        // First launch with multi-account: migrate the single saved account
+        // (keychain, itself auto-migrated from the old UserDefaults blob — SecretStore.swift).
         guard let data = SecretStore.migratingData(account: credentialsAccount,
                                                    legacyDefaultsKey: credentialsKey),
               let creds = try? JSONDecoder().decode(JellyfinCredentials.self, from: data)
         else { return }
+        accounts = [creds]
         credentials = creds
+        persistAccounts()
     }
 
-    private func saveCredentials(_ creds: JellyfinCredentials) {
-        credentials = creds
-        if let data = try? JSONEncoder().encode(creds) {
+    private func persistAccounts() {
+        let store = AccountStore(accounts: accounts, activeId: credentials?.id)
+        if let data = try? JSONEncoder().encode(store) {
+            SecretStore.setData(data, for: accountsAccount)
+        }
+        // Keep the single-account entry = active account, for older code paths.
+        if let creds = credentials, let data = try? JSONEncoder().encode(creds) {
             SecretStore.setData(data, for: credentialsAccount)
-            UserDefaults.standard.removeObject(forKey: credentialsKey)
+        } else {
+            SecretStore.remove(credentialsAccount)
+        }
+        UserDefaults.standard.removeObject(forKey: credentialsKey)
+    }
+
+    private func notifyAccountsChanged() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: JellyfinClient.accountsDidChange, object: nil)
         }
     }
 
+    /// Adds the account (or refreshes its token if it already exists) and makes it active.
+    private func saveCredentials(_ creds: JellyfinCredentials) {
+        if let i = accounts.firstIndex(where: { $0.id == creds.id }) {
+            accounts[i] = creds
+        } else {
+            accounts.append(creds)
+        }
+        credentials = creds
+        persistAccounts()
+        notifyAccountsChanged()
+    }
+
+    /// Makes another signed-in account the active one.
+    func switchAccount(to id: String) {
+        guard let acc = accounts.first(where: { $0.id == id }), acc.id != credentials?.id else { return }
+        credentials = acc
+        persistAccounts()
+        notifyAccountsChanged()
+    }
+
+    /// Signs one account out (server session ended best-effort) and forgets it.
+    /// If it was active, the next remaining account becomes active.
+    func removeAccount(id: String) {
+        guard let acc = accounts.first(where: { $0.id == id }) else { return }
+        accounts.removeAll { $0.id == id }
+        if credentials?.id == id { credentials = accounts.first }
+        persistAccounts()
+        notifyAccountsChanged()
+        Task { await self.logoutOnServer(acc) }
+    }
+
+    /// Signs out of the ACTIVE account only; another signed-in account takes over.
     func clearCredentials() {
+        guard let active = credentials else { return }
+        removeAccount(id: active.id)
+    }
+
+    /// Signs out of every account.
+    func signOutAll() {
+        let all = accounts
+        accounts = []
         credentials = nil
-        SecretStore.remove(credentialsAccount)
-        UserDefaults.standard.removeObject(forKey: credentialsKey)
+        persistAccounts()
+        notifyAccountsChanged()
+        Task { for acc in all { await self.logoutOnServer(acc) } }
+    }
+
+    private func logoutOnServer(_ acc: JellyfinCredentials) async {
+        guard let url = URL(string: "\(acc.serverURL)/Sessions/Logout") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.httpMethod = "POST"
+        req.setValue(authorization(token: acc.token), forHTTPHeaderField: "Authorization")
+        _ = try? await URLSession.shared.data(for: req)
     }
 
     var isConnected: Bool { credentials != nil }

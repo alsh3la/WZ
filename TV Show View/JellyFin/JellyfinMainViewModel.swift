@@ -268,6 +268,11 @@ final class JellyfinMainViewModel: ObservableObject {
     @Published var isLoadingHistory  = false
     @Published var showWatchHistory  = false
 
+    // MARK: - Accounts
+    @Published var accounts: [JellyfinCredentials] = []
+    @Published var showAddAccount = false
+    private var accountsObserver: NSObjectProtocol?
+
     // Proxy into the download manager so SwiftUI views can observe via ViewModel
     var downloads: [String: JellyfinDownload] { JellyfinDownloadManager.shared.downloads }
 
@@ -350,11 +355,24 @@ final class JellyfinMainViewModel: ObservableObject {
         }
     }
 
-    init() { refreshState() }
+    init() {
+        refreshState()
+        // Any account added / switched / removed (here or in the add-account sheet).
+        accountsObserver = NotificationCenter.default.addObserver(
+            forName: JellyfinClient.accountsDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.accountsChanged() }
+        }
+    }
+
+    deinit {
+        if let accountsObserver { NotificationCenter.default.removeObserver(accountsObserver) }
+    }
 
     func refreshState() {
         isConnected = JellyfinClient.shared.isConnected
         credentials = JellyfinClient.shared.credentials
+        accounts    = JellyfinClient.shared.accounts
         if isConnected {
             Task { await fetchRecentItems() }
             Task { await fetchContinueWatching() }
@@ -390,10 +408,32 @@ final class JellyfinMainViewModel: ObservableObject {
         }
     }
 
+    /// Signs out of the active account. Another signed-in account takes over;
+    /// with none left, the sign-in form shows.
     func disconnect() {
         JellyfinClient.shared.clearCredentials()
-        isConnected = false
-        credentials = nil
+        clearLibrary()
+        refreshState()
+    }
+
+    func switchAccount(_ id: String) {
+        JellyfinClient.shared.switchAccount(to: id)     // accountsChanged() reloads
+    }
+
+    func removeAccount(_ id: String) {
+        JellyfinClient.shared.removeAccount(id: id)
+    }
+
+    private func accountsChanged() {
+        if JellyfinClient.shared.credentials?.id != credentials?.id {
+            clearLibrary()                               // different user: drop the old shelves
+            refreshState()                               // and load the new account's library
+        } else {
+            accounts = JellyfinClient.shared.accounts
+        }
+    }
+
+    private func clearLibrary() {
         recentItems = []
         continueWatching = []
         watchHistory = []
@@ -663,10 +703,30 @@ struct JellyfinMainView: View {
                             } label: {
                                 Label("Watch History", systemImage: "clock.arrow.circlepath")
                             }
+                            Section("Accounts") {
+                                ForEach(viewModel.accounts) { acc in
+                                    let title = "\(acc.username) · \(viewModel.isServerURLHidden ? acc.maskedName : acc.hostDisplay)"
+                                    Button {
+                                        withAnimation(JF.Motion.easeInOut) { viewModel.switchAccount(acc.id) }
+                                    } label: {
+                                        if acc.id == viewModel.credentials?.id {
+                                            Label(title, systemImage: "checkmark")
+                                        } else {
+                                            Text(title)
+                                        }
+                                    }
+                                }
+                                Button {
+                                    viewModel.showAddAccount = true
+                                } label: {
+                                    Label("Add Account", systemImage: "person.crop.circle.badge.plus")
+                                }
+                            }
                             Button(role: .destructive) {
                                 withAnimation(JF.Motion.easeInOut) { viewModel.disconnect() }
                             } label: {
-                                Label("Disconnect", systemImage: "rectangle.portrait.and.arrow.right")
+                                Label("Sign Out \(viewModel.credentials?.username ?? "")",
+                                      systemImage: "rectangle.portrait.and.arrow.right")
                             }
                         } label: {
                             Group {
@@ -720,6 +780,12 @@ struct JellyfinMainView: View {
         }
         .sheet(item: $viewModel.seeAllKind) { kind in
             JellyfinSeeAllView(kind: kind, viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showAddAccount) {
+            // Signing in here adds the account and switches to it; the existing ones stay.
+            JellyfinSetupView(embedded: false) {
+                viewModel.showAddAccount = false
+            }
         }
     }
 
