@@ -263,6 +263,9 @@ final class VLCPlayerViewController: UIViewController {
     private var reconnectResumeMs: Int64 = 0
     private var lastReadBytes: Int32 = -1
     private var lastBytesAt: CFTimeInterval = 0
+    private var lastAudioBuffers: Int32 = -1
+    private var audioSilentSince: CFTimeInterval = 0
+    private var audioRecoveries: [CFTimeInterval] = []
     private var knownDurationMs: Int64 = 0
     /// Set to true before any dismiss call so the VLC .stopped delegate event never triggers a second dismiss.
      var isDismissing: Bool = false
@@ -3364,11 +3367,45 @@ extension VLCPlayerViewController {
 
         let state = mediaPlayer.state
         let vlcMs = mediaPlayer.time.intValue
-        if vlcMs != lastVLCMsSeen || state == .paused || state == .stopped || isShowingResumePrompt {
-            lastVLCMsSeen = vlcMs; lastVLCProgressAt = now
+        if vlcMs != lastVLCMsSeen { lastVLCMsSeen = vlcMs; lastVLCProgressAt = now }
+        checkAudioAlive(now: now, state: state)
+
+        if vlcMs == lastVLCMsSeen && (state == .paused || state == .stopped || isShowingResumePrompt) {
+            lastVLCProgressAt = now
             return
         }
         if now - lastVLCProgressAt > 15 && now - lastBytesAt > 15 { beginReconnect() }
+    }
+
+    /// Video playing but no audio buffers played for 3 s = the audio output died.
+    /// Restart the audio track in place (no rebuffer); if that keeps happening
+    /// (3 times in 30 s), reopen the stream at the current position.
+    private func checkAudioAlive(now: CFTimeInterval, state: VLCMediaPlayerState) {
+        let played = mediaPlayer.media?.statistics.playedAudioBuffers ?? 0
+        let timeMoving = now - lastVLCProgressAt < 1.5
+        let track = mediaPlayer.currentAudioTrackIndex
+        guard state == .playing, timeMoving, track >= 0, !clock.isSeekPending else {
+            lastAudioBuffers = played; audioSilentSince = 0
+            return
+        }
+        if played != lastAudioBuffers {
+            lastAudioBuffers = played; audioSilentSince = 0
+            return
+        }
+        if audioSilentSince == 0 { audioSilentSince = now; return }
+        guard now - audioSilentSince > 3 else { return }
+        audioSilentSince = 0
+
+        audioRecoveries = audioRecoveries.filter { now - $0 < 30 } + [now]
+        if audioRecoveries.count >= 3 {
+            audioRecoveries.removeAll()
+            beginReconnect()
+            return
+        }
+        mediaPlayer.currentAudioTrackIndex = -1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.mediaPlayer.currentAudioTrackIndex = track
+        }
     }
 
     private func beginReconnect() {

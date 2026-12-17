@@ -256,22 +256,17 @@ extension VLCPlayerViewController {
     /// Jellyfin direct-plays the original file over HTTP (`static=true`), often at
     /// full remux bitrate. Call before the player is presented.
     ///
-    /// • 30 s read-ahead: VLC's prefetch filter keeps downloading up to 30 s of video
-    ///   ahead of the playhead (buffer sized from the file's bitrate, 32–256 MiB), so
-    ///   short Wi-Fi / server hiccups don't stall playback.
-    /// • Start / seek still wait only ~3 s (network-caching); a 30 s network-caching
-    ///   would make every start and seek wait for 30 s of video instead.
+    /// • 5 s network cache: absorbs Wi-Fi / server hiccups; start and seek wait ~5 s
+    ///   of video at most (much less on a fast link).
+    /// • No `prefetch` stream filter: VLC never enables it on its own, and with it the
+    ///   audio output died mid-playback (the clock froze, then the player reconnected).
     /// • PiP off: its shadow AVPlayer would open a second connection to the stream.
+    /// `bitrate` is kept for a future quality / transcoding option.
     func configureForJellyfinStream(bitrate: Int? = nil) {
         enablesPiP = false
-        let bps = (bitrate ?? 0) > 0 ? bitrate! : 25_000_000         // unknown: assume 25 Mbps
-        let kib = min(max(bps / 8 * 30 / 1024, 32 * 1024), 256 * 1024)
         mediaOptions = [
-            ":network-caching=3000",
+            ":network-caching=5000",
             ":http-reconnect",
-            ":stream-filter=prefetch",
-            ":prefetch-buffer-size=\(kib)",          // KiB
-            ":prefetch-read-size=1048576",           // read 1 MiB at a time
         ]
     }
 }
