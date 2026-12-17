@@ -459,15 +459,16 @@ final class VLCPlayerViewController: UIViewController {
             topPanel.heightAnchor.constraint(equalToConstant: 100),
         ])
 
-        styleIconButton(closeButton, icon: "xmark", size: 20)
-        closeButton.tintColor = PlayerTheme.accent
+        styleIconButton(closeButton, icon: "xmark", size: 16, padding: 28)   // 44 × 44 glass circle
+        closeButton.tintColor = .white
+        PlayerTheme.backWithGlass(closeButton, cornerRadius: 22)
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
 
         // Stream-player header: NOW PLAYING / big title / episode line.
-        let kern: [NSAttributedString.Key: Any] = [.kern: 3.0, .foregroundColor: PlayerTheme.accent,
-                                                   .font: UIFont.systemFont(ofSize: 12, weight: .bold)]
+        let kern: [NSAttributedString.Key: Any] = [.kern: 1.2, .foregroundColor: UIColor.white.withAlphaComponent(0.72),
+                                                   .font: UIFont.systemFont(ofSize: 11, weight: .semibold)]
         eyebrowLabel.attributedText = NSAttributedString(string: "NOW PLAYING", attributes: kern)
-        titleLabel.font          = .systemFont(ofSize: 22, weight: .bold)
+        titleLabel.font          = .systemFont(ofSize: 18, weight: .bold)
         titleLabel.textColor     = .white
         titleLabel.textAlignment = .natural
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -476,7 +477,7 @@ final class VLCPlayerViewController: UIViewController {
         episodeLabel.lineBreakMode = .byTruncatingTail
         updateTitleLabels()
 
-        styleIconButton(airplayBtn, icon: "airplayvideo", size: 17)
+        styleIconButton(airplayBtn, icon: "airplayvideo", size: 17, padding: 27)
         // AVRoutePickerView is the only reliable way to trigger the AirPlay picker.
         // We overlay it (transparent, user-interaction enabled) on top of airplayBtn
         // so our button still provides the visible icon/tint while the picker handles touches.
@@ -497,29 +498,31 @@ final class VLCPlayerViewController: UIViewController {
 
         // Sleep timer & settings now live up here (moved off the bottom bar to
         // free up space there); grouped tightly so the top row stays one line.
-        styleIconButton(sleepBtn, icon: "moon.zzz", size: 17)
+        PlayerTheme.styleChip(sleepBtn, symbol: "moon.zzz", title: nil)
         sleepBtn.addTarget(self, action: #selector(showSleepTimer), for: .touchUpInside)
 
-        styleIconButton(settingsBtn, icon: "slider.horizontal.3", size: 17)
+        styleIconButton(settingsBtn, icon: "slider.horizontal.3", size: 17, padding: 27)
         settingsBtn.addTarget(self, action: #selector(optionsTapped), for: .touchUpInside)
 
         // Lock, subtitles and aspect moved up here from the old bottom row.
-        styleIconButton(lockButton, icon: "lock.open", size: 17)
+        styleIconButton(lockButton, icon: "lock.open", size: 16, padding: 28)   // 44 × 44 glass circle
+        PlayerTheme.backWithGlass(lockButton, cornerRadius: 22)
         lockButton.addTarget(self, action: #selector(toggleLock), for: .touchUpInside)
-        styleIconButton(subtitleBtn, icon: "captions.bubble", size: 17)
+        styleIconButton(subtitleBtn, icon: "captions.bubble", size: 17, padding: 27)
         subtitleBtn.addTarget(self, action: #selector(subtitleBtnTapped), for: .touchUpInside)
-        aspectBtn.setTitle("Fit", for: .normal)
-        aspectBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        aspectBtn.setTitleColor(.white, for: .normal)
-        aspectBtn.translatesAutoresizingMaskIntoConstraints = false
-        aspectBtn.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        PlayerTheme.styleChip(aspectBtn, symbol: "aspectratio", title: "Fit")
         aspectBtn.addTarget(self, action: #selector(cycleAspect), for: .touchUpInside)
-        [airplayBtn, sleepBtn, lockButton, subtitleBtn, settingsBtn].forEach { $0.tintColor = PlayerTheme.accent }
+        [airplayBtn, lockButton, subtitleBtn, settingsBtn].forEach { $0.tintColor = .white }
 
-        let iconCluster = UIStackView(arrangedSubviews: [lockButton, subtitleBtn, aspectBtn, airplayBtn, sleepBtn, settingsBtn])
+        // Right side: one black-glass pill. Speed / aspect / sleep live as chips in the
+        // bottom row; lock floats on the left edge.
+        let iconCluster = UIStackView(arrangedSubviews: [airplayBtn, subtitleBtn, settingsBtn])
         iconCluster.axis      = .horizontal
         iconCluster.alignment = .center
-        iconCluster.spacing   = 10
+        iconCluster.spacing   = 0
+        iconCluster.isLayoutMarginsRelativeArrangement = true
+        iconCluster.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+        PlayerTheme.backWithGlass(iconCluster, cornerRadius: 22)
 
         let titleStack = UIStackView(arrangedSubviews: [eyebrowLabel, titleLabel, episodeLabel])
         titleStack.axis = .vertical; titleStack.spacing = 2; titleStack.alignment = .leading
@@ -537,6 +540,12 @@ final class VLCPlayerViewController: UIViewController {
             row.trailingAnchor.constraint(equalTo: topPanel.contentView.trailingAnchor, constant: -12),
             row.bottomAnchor.constraint(equalTo: topPanel.contentView.bottomAnchor, constant: -6),
             row.heightAnchor.constraint(equalToConstant: 64),
+        ])
+
+        view.addSubview(lockButton)
+        NSLayoutConstraint.activate([
+            lockButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            lockButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
         ])
     }
 
@@ -561,22 +570,28 @@ final class VLCPlayerViewController: UIViewController {
     // MARK: - Transport controls (now merged directly into the bottom bar's single line)
     private func setupCentreControls() {
         // Big gradient play/pause in the middle with ±10 s on either side (stream-player layout).
-        styleIconButton(skipBackButton, icon: "gobackward.10", size: 30, padding: 18)
-        skipBackButton.tintColor = PlayerTheme.accent
+        styleIconButton(skipBackButton, icon: "gobackward.10", size: 26, padding: 32)   // 58 × 58
+        skipBackButton.tintColor = .white
+        PlayerTheme.backWithGlass(skipBackButton, cornerRadius: 29)
         skipBackButton.addTarget(self, action: #selector(skipBack), for: .touchUpInside)
 
-        styleIconButton(playButton, icon: "pause.fill", size: 30, padding: 46)   // 76 × 76
+        styleIconButton(playButton, icon: "pause.fill", size: 30, padding: 54)   // 84 × 84
         playButton.tintColor = .white
         playButton.backgroundColor = .clear
         playButton.addTarget(self, action: #selector(togglePlay), for: .touchUpInside)
 
-        styleIconButton(skipFwdButton, icon: "goforward.10", size: 30, padding: 18)
-        skipFwdButton.tintColor = PlayerTheme.accent
+        styleIconButton(skipFwdButton, icon: "goforward.10", size: 26, padding: 32)
+        skipFwdButton.tintColor = .white
+        PlayerTheme.backWithGlass(skipFwdButton, cornerRadius: 29)
         skipFwdButton.addTarget(self, action: #selector(skipForward), for: .touchUpInside)
 
-        // Gradient disc sits BEHIND the button (a sublayer on the button covered its icon).
-        let playDisc = PlayerGradientView(colors: [PlayerTheme.accent, PlayerTheme.accentB])
-        playDisc.layer.cornerRadius = 38
+        // Black disc sits BEHIND the button (a sublayer on the button covered its icon).
+        let playDisc = UIView()
+        playDisc.isUserInteractionEnabled = false
+        playDisc.backgroundColor = PlayerTheme.surface.withAlphaComponent(0.85)
+        playDisc.layer.borderWidth = 1
+        playDisc.layer.borderColor = PlayerTheme.edge.cgColor
+        playDisc.layer.cornerRadius = 42
         playDisc.clipsToBounds = true
         let playHolder = UIView()
         playHolder.translatesAutoresizingMaskIntoConstraints = false
@@ -584,8 +599,8 @@ final class VLCPlayerViewController: UIViewController {
         playHolder.addSubview(playDisc)
         playHolder.addSubview(playButton)
         NSLayoutConstraint.activate([
-            playHolder.widthAnchor.constraint(equalToConstant: 76),
-            playHolder.heightAnchor.constraint(equalToConstant: 76),
+            playHolder.widthAnchor.constraint(equalToConstant: 84),
+            playHolder.heightAnchor.constraint(equalToConstant: 84),
             playDisc.topAnchor.constraint(equalTo: playHolder.topAnchor),
             playDisc.bottomAnchor.constraint(equalTo: playHolder.bottomAnchor),
             playDisc.leadingAnchor.constraint(equalTo: playHolder.leadingAnchor),
@@ -597,7 +612,7 @@ final class VLCPlayerViewController: UIViewController {
 
         centerControls.axis = .horizontal
         centerControls.alignment = .center
-        centerControls.spacing = 64
+        centerControls.spacing = 44
         centerControls.addArrangedSubview(skipBackButton)
         centerControls.addArrangedSubview(playHolder)
         centerControls.addArrangedSubview(skipFwdButton)
@@ -629,9 +644,12 @@ final class VLCPlayerViewController: UIViewController {
         ])
 
         for lbl in [timeLabel, remainLabel] {
-            lbl.font      = .monospacedSystemFont(ofSize: 12, weight: .semibold)
+            lbl.font      = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
             lbl.textColor = .white
+            lbl.widthAnchor.constraint(equalToConstant: 60).isActive = true
         }
+        remainLabel.textColor     = UIColor.white.withAlphaComponent(0.78)
+        remainLabel.textAlignment = .right
         timeLabel.text   = "0:00"
         remainLabel.text = "0:00"
 
@@ -646,7 +664,9 @@ final class VLCPlayerViewController: UIViewController {
         seekTooltip.font            = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         seekTooltip.textColor       = .white
         seekTooltip.textAlignment   = .center
-        seekTooltip.backgroundColor = PlayerTheme.accent.withAlphaComponent(0.9)
+        seekTooltip.backgroundColor = PlayerTheme.surface.withAlphaComponent(0.9)
+        seekTooltip.layer.borderWidth = 1
+        seekTooltip.layer.borderColor = PlayerTheme.edge.cgColor
         seekTooltip.layer.cornerRadius = 8
         seekTooltip.clipsToBounds      = true
         seekTooltip.alpha              = 0
@@ -659,13 +679,21 @@ final class VLCPlayerViewController: UIViewController {
 
         // sleepBtn / settingsBtn are now configured in setupTopPanel() and live in the top bar.
 
+        PlayerTheme.styleChip(speedButton, symbol: "speedometer", title: "1×")
+        speedButton.addTarget(self, action: #selector(cycleSpeed), for: .touchUpInside)
+
         nextCapsule.addTarget(self, action: #selector(nextTapped), for: .touchUpInside)
         nextCapsule.configure(title: nil)
-        let timeRow = UIStackView(arrangedSubviews: [timeLabel, UIView(), nextCapsule, UIView(), remainLabel])
-        timeRow.axis = .horizontal; timeRow.alignment = .center
 
-        let stack = UIStackView(arrangedSubviews: [seekBar, timeRow])
-        stack.axis = .vertical; stack.spacing = 6
+        // Row 1: time · seek bar · remaining.  Row 2: chips on the left, Next on the right.
+        let seekRow = UIStackView(arrangedSubviews: [timeLabel, seekBar, remainLabel])
+        seekRow.axis = .horizontal; seekRow.alignment = .center; seekRow.spacing = 12
+
+        let chipRow = UIStackView(arrangedSubviews: [speedButton, aspectBtn, sleepBtn, UIView(), nextCapsule])
+        chipRow.axis = .horizontal; chipRow.alignment = .center; chipRow.spacing = 8
+
+        let stack = UIStackView(arrangedSubviews: [seekRow, chipRow])
+        stack.axis = .vertical; stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         botPanel.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -865,7 +893,7 @@ final class VLCPlayerViewController: UIViewController {
 
     // MARK: - Controls overlay
     private var allPanels: [UIView] {
-        [dimOverlay, topPanel, centerControls, botPanel, topGradView, botGradView].compactMap { $0 }
+        [dimOverlay, topPanel, centerControls, botPanel, topGradView, botGradView, lockButton].compactMap { $0 }
     }
 
      func showControls() {
@@ -1437,16 +1465,22 @@ final class VLCPlayerViewController: UIViewController {
         lockButton.tintColor = PlayerTheme.accent; lockButton.alpha = isLocked ? 1 : 0.85
         let on = !isLocked
         [closeButton, playButton, skipBackButton, skipFwdButton,
-         seekBar, subtitleBtn, airplayBtn, pipButton, aspectBtn, sleepBtn, settingsBtn
+         seekBar, subtitleBtn, airplayBtn, pipButton, aspectBtn, sleepBtn, settingsBtn,
+         speedButton, nextCapsule
         ].forEach { $0.isUserInteractionEnabled = on }
     }
 
     @objc private func cycleSpeed() {
         speedIndex = (speedIndex + 1) % playbackSpeeds.count
-        let speed  = playbackSpeeds[speedIndex]
-        mediaPlayer.rate = speed
-        speedButton.setTitle(speed == 1.0 ? "1×" : String(format: "%.2g×", speed), for: .normal)
+        setSpeed(playbackSpeeds[speedIndex])
         showControls()
+    }
+
+    /// Single entry point so the speed chip and the options card stay in sync.
+    private func setSpeed(_ speed: Float) {
+        if let i = playbackSpeeds.firstIndex(where: { abs($0 - speed) < 0.01 }) { speedIndex = i }
+        mediaPlayer.rate = speed
+        speedButton.configuration?.title = speed == 1.0 ? "1×" : String(format: "%.2g×", speed)
     }
 
     @objc private func cycleAspect() { setAspect(index: (aspectIndex + 1) % aspectRatios.count) }
@@ -1454,7 +1488,7 @@ final class VLCPlayerViewController: UIViewController {
     private func setAspect(index: Int) {
         aspectIndex = index
         let ratio = aspectRatios[aspectIndex]
-        aspectBtn.setTitle(ratio.label, for: .normal)
+        aspectBtn.configuration?.title = ratio.label
         if let val = ratio.vlcValue {
             mediaPlayer.videoAspectRatio = UnsafeMutablePointer(mutating: (val as NSString).utf8String)
         } else { mediaPlayer.videoAspectRatio = nil }
@@ -1467,6 +1501,7 @@ final class VLCPlayerViewController: UIViewController {
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.setSleepTimer(interval: t) })
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.overrideUserInterfaceStyle = .dark
         alert.view.tintColor = PlayerTheme.accent
         if let pop = alert.popoverPresentationController {
             pop.sourceView = sleepBtn
@@ -1476,9 +1511,9 @@ final class VLCPlayerViewController: UIViewController {
     }
 
     private func setSleepTimer(interval: TimeInterval) {
-        sleepTimer?.invalidate(); sleepTimer = nil; sleepBtn.tintColor = .white
+        sleepTimer?.invalidate(); sleepTimer = nil; PlayerTheme.setChipActive(sleepBtn, false)
         guard interval > 0 else { return }
-        sleepBtn.tintColor = PlayerTheme.accent
+        PlayerTheme.setChipActive(sleepBtn, true)
         sleepTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             guard let self, !self.isDismissing else { return }
             self.stopAutoSaveTimer(); self.savePosition()
@@ -1569,7 +1604,7 @@ final class VLCPlayerViewController: UIViewController {
         }
         disp += playbackSpeeds.map { sp in
             R(title: sp == 1 ? "1× Normal" : String(format: "%.2g×", sp), detail: "Speed",
-              selected: abs(mediaPlayer.rate - sp) < 0.01) { self.mediaPlayer.rate = sp }
+              selected: abs(mediaPlayer.rate - sp) < 0.01) { self.setSpeed(sp) }
         }
         disp.append(R(title: "Open URL", symbol: "link", closes: true) { self.promptOpenURL() })
         if let pip = pipController {

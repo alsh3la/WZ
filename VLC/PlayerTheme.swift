@@ -5,7 +5,7 @@
 //  UIKit port of the stream player's look (PlayerControlsBar + PlayerOptionsPanel)
 //  for the local-media VLCPlayerViewController:
 //    • PlayerTheme            – accent gradient, themed scrubber images, glass helpers
-//    • PlayerNextCapsule      – "Next: <title> ⏭" capsule (ultraThinMaterial)
+//    • PlayerNextCapsule      – "Next · <title> ⏭" capsule (black surface)
 //    • PlayerOptionsCardView  – bottom card with chip tabs (Subtitles / Audio / Display)
 //
 
@@ -14,9 +14,15 @@ import UIKit
 // MARK: - Theme
 
 enum PlayerTheme {
-    static let accent   = DS.accent
-    static let accentB  = UIColor(red: 0xB0/255, green: 0x6F/255, blue: 0xFF/255, alpha: 1)
+    // Black UI: `surface` fills buttons and capsules; `accent` (white) marks progress,
+    // selection and icons so they stay visible on dark video.
+    static let surface  = UIColor(red: 0x0A/255, green: 0x0A/255, blue: 0x0A/255, alpha: 1)
+    static let edge     = UIColor.white.withAlphaComponent(0.22)
+    static let accent   = UIColor.white
+    static let accentB  = UIColor.white.withAlphaComponent(0.85)
     static let trackOff = UIColor.white.withAlphaComponent(0.22)
+    static let glassTint = UIColor.black.withAlphaComponent(0.55)
+    static let glassEdge = UIColor.white.withAlphaComponent(0.10)
 
     /// Rounded gradient bar used as the slider's played-track image (5 pt tall).
     static func trackImage(height: CGFloat = 5) -> UIImage {
@@ -53,13 +59,10 @@ enum PlayerTheme {
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let c = ctx.cgContext
             let circle = CGRect(x: pad, y: pad, width: diameter, height: diameter)
-            c.setShadow(offset: .zero, blur: 6, color: accent.withAlphaComponent(0.6).cgColor)
+            c.setShadow(offset: CGSize(width: 0, height: 1), blur: 6, color: UIColor.black.withAlphaComponent(0.45).cgColor)
             UIColor.white.setFill()
             c.fillEllipse(in: circle)
             c.setShadow(offset: .zero, blur: 0, color: nil)
-            accent.setStroke()
-            c.setLineWidth(3)
-            c.strokeEllipse(in: circle.insetBy(dx: 1.5, dy: 1.5))
         }.withRenderingMode(.alwaysOriginal)
     }
 
@@ -74,13 +77,72 @@ enum PlayerTheme {
     static func glass(_ style: UIBlurEffect.Style = .systemUltraThinMaterialDark) -> UIVisualEffectView {
         UIVisualEffectView(effect: UIBlurEffect(style: style))
     }
+
+    /// Black frosted glass: blur + black tint + hairline edge. Not interactive.
+    static func blackGlass(cornerRadius: CGFloat) -> UIVisualEffectView {
+        let v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        v.contentView.backgroundColor = glassTint
+        v.layer.cornerRadius = cornerRadius
+        v.layer.cornerCurve  = .continuous
+        v.layer.borderWidth  = 1
+        v.layer.borderColor  = glassEdge.cgColor
+        v.clipsToBounds = true
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    /// Pins black glass behind `view`'s content, edge to edge.
+    static func backWithGlass(_ view: UIView, cornerRadius: CGFloat) {
+        let g = blackGlass(cornerRadius: cornerRadius)
+        g.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(g, at: 0)
+        NSLayoutConstraint.activate([
+            g.topAnchor.constraint(equalTo: view.topAnchor),
+            g.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            g.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            g.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        // Keep a button's icon above the glass.
+        if let iv = (view as? UIButton)?.imageView { view.bringSubviewToFront(iv) }
+    }
+
+    /// Bottom-row chip: black glass capsule, white icon + optional label, 36 pt tall.
+    static func styleChip(_ btn: UIButton, symbol: String?, title: String?) {
+        var cfg = UIButton.Configuration.plain()
+        if let symbol {
+            cfg.image = UIImage(systemName: symbol,
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        }
+        cfg.imagePadding = 6
+        cfg.title = title
+        cfg.baseForegroundColor = .white
+        let side: CGFloat = title == nil ? 0 : 14
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: side, bottom: 0, trailing: side)
+        cfg.background.backgroundColor = glassTint
+        cfg.background.strokeColor = glassEdge
+        cfg.background.strokeWidth = 1
+        cfg.cornerStyle = .capsule
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            var a = $0; a.font = .systemFont(ofSize: 13, weight: .semibold); return a
+        }
+        btn.configuration = cfg
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        if title == nil { btn.widthAnchor.constraint(equalToConstant: 36).isActive = true }
+    }
+
+    /// Highlights a chip (e.g. sleep timer running): white fill, black content.
+    static func setChipActive(_ btn: UIButton, _ on: Bool) {
+        btn.configuration?.background.backgroundColor = on ? .white : glassTint
+        btn.configuration?.baseForegroundColor = on ? .black : .white
+    }
 }
 
 // MARK: - Next capsule
 
 /// "Next: <title> ⏭" capsule shown in the time row when a next episode is queued.
 final class PlayerNextCapsule: UIControl {
-    private let blur  = PlayerTheme.glass()
+    private let blur  = UIView()
     private let label = UILabel()
     private let icon  = UIImageView(image: UIImage(
         systemName: "forward.end.fill",
@@ -89,11 +151,14 @@ final class PlayerNextCapsule: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         blur.isUserInteractionEnabled = false
+        blur.backgroundColor = PlayerTheme.surface
+        blur.layer.borderWidth = 1
+        blur.layer.borderColor = PlayerTheme.edge.cgColor
         blur.clipsToBounds = true
         blur.translatesAutoresizingMaskIntoConstraints = false
         addSubview(blur)
 
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.font = .systemFont(ofSize: 13, weight: .bold)
         label.textColor = .white
         label.lineBreakMode = .byTruncatingTail
         icon.tintColor = .white
@@ -110,9 +175,9 @@ final class PlayerNextCapsule: UIControl {
             blur.bottomAnchor.constraint(equalTo: bottomAnchor),
             blur.leadingAnchor.constraint(equalTo: leadingAnchor),
             blur.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
         ])
     }
@@ -125,7 +190,7 @@ final class PlayerNextCapsule: UIControl {
 
     func configure(title: String?) {
         isHidden = (title == nil)
-        label.text = title.map { "Next: \($0)" }
+        label.text = title.map { "Next · \($0)" }
     }
 
     override var isHighlighted: Bool {
@@ -186,7 +251,7 @@ final class PlayerOptionsCardView: UIView {
         dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeTapped)))
         addSubview(dim)
 
-        card.layer.cornerRadius = 24
+        card.layer.cornerRadius = 28
         card.layer.cornerCurve  = .continuous
         card.layer.borderWidth  = 1
         card.layer.borderColor  = DS.border.cgColor
@@ -198,7 +263,7 @@ final class PlayerOptionsCardView: UIView {
         blur.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(blur)
         let tint = UIView()
-        tint.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        tint.backgroundColor = UIColor.black.withAlphaComponent(0.86)
         tint.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(tint)
 
@@ -211,7 +276,7 @@ final class PlayerOptionsCardView: UIView {
         let eyebrow = UILabel()
         eyebrow.text = "PLAYBACK"
         eyebrow.font = .systemFont(ofSize: 11, weight: .semibold)
-        eyebrow.textColor = PlayerTheme.accent
+        eyebrow.textColor = UIColor.white.withAlphaComponent(0.66)
 
         let title = UILabel()
         title.text = "Options"

@@ -44,18 +44,18 @@ final class NextEpisodeOverlayView: UIView {
     var onPlayNow: (() -> Void)?
     var onCancel:  (() -> Void)?
 
-    // ── Netflix Accent ────────────────────────────────────────────────
-    private static let accentRed = UIColor(red: 0.898, green: 0.039, blue: 0.082, alpha: 1.0) // #E50914
+    // ── Accent (black player UI: white ring / label) ──────────────────
+    private static let accentRed = UIColor.white
 
     // ── UI ────────────────────────────────────────────────────────────
 
     private let cardView: UIView = {
         let v = UIView()
-        v.backgroundColor = UIColor(white: 0.06, alpha: 0.95)
-        v.layer.cornerRadius = 14
+        v.backgroundColor = UIColor(white: 0.02, alpha: 0.92)
+        v.layer.cornerRadius = 24
         v.layer.cornerCurve  = .continuous
-        v.layer.borderColor  = UIColor(white: 1, alpha: 0.06).cgColor
-        v.layer.borderWidth  = 0.5
+        v.layer.borderColor  = UIColor(white: 1, alpha: 0.10).cgColor
+        v.layer.borderWidth  = 1
         v.clipsToBounds      = true
         v.translatesAutoresizingMaskIntoConstraints = false
         return v
@@ -70,9 +70,9 @@ final class NextEpisodeOverlayView: UIView {
 
     private let nextEpisodeLabel: UILabel = {
         let l = UILabel()
-        l.text      = "Next Episode"
-        l.font      = .systemFont(ofSize: 10, weight: .bold)
-        l.textColor = accentRed
+        l.text      = "UP NEXT"
+        l.font      = .systemFont(ofSize: 11, weight: .semibold)
+        l.textColor = UIColor(white: 1, alpha: 0.7)
         l.translatesAutoresizingMaskIntoConstraints = false
         return l
     }()
@@ -88,8 +88,10 @@ final class NextEpisodeOverlayView: UIView {
 
     private let playButton: UIButton = {
         var cfg = UIButton.Configuration.filled()
-        cfg.baseBackgroundColor = .white
-        cfg.baseForegroundColor = .black
+        cfg.baseBackgroundColor = PlayerTheme.surface
+        cfg.baseForegroundColor = .white
+        cfg.background.strokeColor = PlayerTheme.edge
+        cfg.background.strokeWidth = 1
         cfg.cornerStyle         = .capsule
         cfg.imagePadding        = 6
         cfg.contentInsets       = NSDirectionalEdgeInsets(
