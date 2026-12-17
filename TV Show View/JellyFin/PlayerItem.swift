@@ -94,6 +94,7 @@ extension UIViewController {
                                   item: JellyfinItem,
                                   creds: JellyfinCredentials) {
         let player = VLCPlayerViewController(url: url)
+        player.configureForJellyfinStream()
 
         // ── Playback reporting ────────────────────────────────────────────────
 
@@ -199,6 +200,7 @@ struct JellyfinPlayerRepresentable: UIViewControllerRepresentable {
         // Local files (item == nil) skip all Jellyfin progress reporting —
         // there's no remote item to report against.
         guard let item else { return vc }
+        vc.configureForJellyfinStream()
 
         vc.onPlaybackProgress = { _, position in
             guard let ticks = item.runtimeTicks, ticks > 0 else { return }
@@ -290,5 +292,18 @@ extension JellyfinMainViewModel {
     ///     JellyfinDownloadsView(onPlay: { url in viewModel.playLocalFile(url) })
     func playLocalFile(_ url: URL) {
         playerItem = PlayerItem(url: url, item: nil)
+    }
+}
+
+// MARK: - Jellyfin stream tuning
+
+extension VLCPlayerViewController {
+    /// Jellyfin direct-plays the original file over HTTP (`static=true`), often at
+    /// full remux bitrate. VLC's default 1 s network cache stutters on that, and the
+    /// PiP shadow AVPlayer opens a second connection to the same stream.
+    /// Call before the player is presented (PiP is set up in viewDidLoad).
+    func configureForJellyfinStream() {
+        enablesPiP   = false
+        mediaOptions = [":network-caching=3000", ":http-reconnect"]
     }
 }
