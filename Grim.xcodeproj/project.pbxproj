@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C8285706D5024D10FC2D3E2D /* GrimLiveShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF9DD211666D80948EF7F5A8 /* GrimLiveShared.swift */; };
+		BED22BC3F1504C4239AE88F8 /* GrimLiveShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF9DD211666D80948EF7F5A8 /* GrimLiveShared.swift */; };
+		EDD49A32B8103BA789ABA011 /* GrimLiveActivityCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADF2CAE2E405478B9F704EA5 /* GrimLiveActivityCenter.swift */; };
+		7EC8ADD36905E7A225405BB7 /* GrimControlActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 573CFA559B7E40BDB6C0283F /* GrimControlActions.swift */; };
 		5889EA177DE3F63F24A4E3E7 /* AppGroupResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */; };
 		8748D83D6420738B1572495D /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534CAB8A30961BD00027DA51 /* AppGroup.swift */; };
 		036EF53FAFE7ABC39B08A238 /* SubDLFileBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CDBB8CA123227C7CFEA2AC /* SubDLFileBridge.swift */; };
@@ -309,6 +313,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		BF9DD211666D80948EF7F5A8 /* GrimLiveShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrimLiveShared.swift; sourceTree = "<group>"; };
+		ADF2CAE2E405478B9F704EA5 /* GrimLiveActivityCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrimLiveActivityCenter.swift; sourceTree = "<group>"; };
+		573CFA559B7E40BDB6C0283F /* GrimControlActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrimControlActions.swift; sourceTree = "<group>"; };
 		083851DC15EB7B6D469CC894 /* LoadoutChangeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoadoutChangeMonitor.swift; sourceTree = "<group>"; };
 		0CA603DB683188EE7A3964BD /* AppSettingsStore+Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppSettingsStore+Export.swift"; sourceTree = "<group>"; };
 		11CDBB8CA123227C7CFEA2AC /* SubDLFileBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubDLFileBridge.swift; sourceTree = "<group>"; };
@@ -802,6 +809,9 @@
 				534CAB92309626080027DA51 /* BookmarkStore.swift */,
 				534CAB8D30961BE00027DA51 /* AppGroupResolver.swift */,
 				534CAB8A30961BD00027DA51 /* AppGroup.swift */,
+				BF9DD211666D80948EF7F5A8 /* GrimLiveShared.swift */,
+				ADF2CAE2E405478B9F704EA5 /* GrimLiveActivityCenter.swift */,
+				573CFA559B7E40BDB6C0283F /* GrimControlActions.swift */,
 				53F4D05F3085D2E00019CA91 /* RS TODO */,
 				5310F0AD30807C220038990C /* Wz.entitlements */,
 				5310F0A930807B370038990C /* SharedInbox.swift */,
@@ -1502,6 +1512,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BED22BC3F1504C4239AE88F8 /* GrimLiveShared.swift in Sources */,
 				8748D83D6420738B1572495D /* AppGroup.swift in Sources */,
 				5889EA177DE3F63F24A4E3E7 /* AppGroupResolver.swift in Sources */,
 			);
@@ -1511,6 +1522,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C8285706D5024D10FC2D3E2D /* GrimLiveShared.swift in Sources */,
+				EDD49A32B8103BA789ABA011 /* GrimLiveActivityCenter.swift in Sources */,
+				7EC8ADD36905E7A225405BB7 /* GrimControlActions.swift in Sources */,
 				539CE27B30BB765F00C9C109 /* PhotoExportTheme.swift in Sources */,
 				539CE26630B9FE6000C9C109 /* MusicHome.swift in Sources */,
 				539CE27D30BB76B600C9C109 /* ZipVerifier.swift in Sources */,
@@ -1904,7 +1918,7 @@
 				INFOPLIST_FILE = GrimWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = GrimWidget;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1943,7 +1957,7 @@
 				INFOPLIST_FILE = GrimWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = GrimWidget;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
