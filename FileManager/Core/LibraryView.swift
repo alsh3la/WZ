@@ -943,7 +943,8 @@ struct LibraryFolderView: View {
         let detail = MediaDetail(itemID: id, type: "movie", name: title, overview: "",
                                  poster: nil, background: nil, genres: [], releaseInfo: nil,
                                  episodes: [episode], addonID: LocalMediaPlayback.scope)
-        StreamingHub.shared.play(episode, in: detail)
+        // Scrubbed a moment ago on the card: start from that frame (LibraryVideoScrub.swift).
+        StreamingHub.shared.play(episode, in: detail, startAt: LibraryScrubMemory.take(e.url))
     }
 
     private func openEditor(_ e: LibraryEntry, query: String? = nil) {

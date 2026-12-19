@@ -77,7 +77,8 @@ final class StreamingHub {
         if !updated.isEmpty { catalogVersion += 1 }
     }
 
-    func play(_ episode: Episode, in detail: MediaDetail) {
+    /// `startAt` overrides the saved resume position (e.g. a moment picked by scrubbing a Library card).
+    func play(_ episode: Episode, in detail: MediaDetail, startAt: TimeInterval? = nil) {
         playingTitle = detail.name
         playingDetail = detail
         engine.titleHint = detail.name   // lets the engine find the show's IMDb id (SkipDB)
@@ -96,7 +97,7 @@ final class StreamingHub {
         if detail.addonID != LocalMediaPlayback.scope {
             history.touch(Self.itemKey(for: detail))   // last played goes first, immediately
         }
-        engine.play(episode, queue: detail.episodes.filter { !$0.isFiller }, scope: detail.addonID)   // added rows never auto-play
+        engine.play(episode, queue: detail.episodes.filter { !$0.isFiller }, startAt: startAt, scope: detail.addonID)   // added rows never auto-play
         OrientationController.lockLandscape()   // landscape from the first frame of the boot screen
         showPlayer = true
     }
