@@ -608,6 +608,9 @@ struct OrbitFileCard: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else if entry.kind == .video {
+            // Drag sideways to scrub through the video (LibraryVideoScrub.swift).
+            LibraryScrubbableVideoTile(entry: entry, corner: 16, enabled: !selecting)
         } else if media {
             LibraryTile(entry: entry, iconSize: 32, corner: 16)
         } else {
