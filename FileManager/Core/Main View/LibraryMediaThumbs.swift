@@ -125,6 +125,7 @@ nonisolated enum LibraryMediaThumb {
     static func clearDiskCache() {
         try? FileManager.default.removeItem(at: cacheDir)
         memory.removeAllObjects()
+        LibraryStoryboard.clearDisk()   // Scrub Preview frames (LibraryVideoScrub.swift)
     }
 }
 
