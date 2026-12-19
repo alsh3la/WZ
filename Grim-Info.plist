@@ -89,6 +89,8 @@
     <string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Send files between your devices, and receive pages sent from your computer's browser extension, over your local network.</string>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>This app needs access to save TinEye reverse image search results to your photo library.</string>
     <key>NSPhotoLibraryUsageDescription</key>

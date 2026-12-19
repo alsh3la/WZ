@@ -332,6 +332,8 @@ struct MainAppView: View {
             if !ExtensionBridge.shared.pending.isEmpty { showBrowserForExtension() }
             // Pick up files a share action left behind if the app wasn't opened in time.
             runShareImport(silentWhenEmpty: true)
+            // Lock Screen / Dynamic Island for Drop transfers and downloads (GrimLiveActivityCenter.swift).
+            GrimLiveActivityCenter.shared.start(browserEngine: downloadEngine)
         }
         .task {
             // Resolved once, up front, so it's already answered by the

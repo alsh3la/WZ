@@ -640,7 +640,13 @@ struct CountdownWidget: Widget {
 
 @main
 struct GrimWidgetBundle: WidgetBundle {
-    var body: some Widget { CountdownWidget() }
+    var body: some Widget {
+        CountdownWidget()
+        GrimTransferLiveActivity()   // Drop transfers + downloads (GrimTransferLiveActivity.swift)
+        GrimWakePCControl()          // Control Center (GrimControls.swift)
+        GrimSendClipboardControl()
+        GrimPCPowerControl()
+    }
 }
 
 // MARK: - Previews
