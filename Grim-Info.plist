@@ -89,6 +89,12 @@
     <string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Send files between your devices, and receive pages sent from your computer's browser extension, over your local network.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Grim uses the microphone to send your voice to your PC (iPhone as a microphone for Zoom) and for voice search.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Grim turns your voice into text for voice search in the browser.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Grim uses the camera to take photos for your lists.</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>NSPhotoLibraryAddUsageDescription</key>

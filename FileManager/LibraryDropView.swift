@@ -300,6 +300,10 @@ struct LibraryDropView: View {
                 Text("Experimental: plays this iPhone's audio through the PC (and its headset). Pair the iPhone with Windows Bluetooth once.")
                     .font(.system(size: 11)).foregroundColor(LibraryTheme.secondary)
             }
+            if online && drop.micAvailable(on: name) {
+                // iPhone as the PC's microphone for Zoom/Teams (DropMic.swift).
+                DropMicRow(pc: name)
+            }
             if online {
                 if drop.supports("stats", on: name) { PCStatsView(name: name) }
                 if drop.supports("list", on: name) {

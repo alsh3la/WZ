@@ -252,6 +252,8 @@ enum DropWire {
         case fetch = 20             // {id, name: path} → done{id, name}, then the file (folders zipped)
         case status = 21            // phone → PC: {phone}. No reply. Only to PCs that list "status".
         case search = 22            // {id, name: query} → done{id, entries (with p)}: find files in Library by name
+        case mic = 23               // phone → PC: {id, name: start|stop, rate} → done / failed{reason}. Only to PCs that list "mic".
+        case audio = 24             // phone → PC: [24][48 kHz mono Int16 LE PCM, 20 ms]. No reply (DropMic.swift).
 
         /// The name used in hello `caps` for request kinds (nil for the transfer plumbing).
         var capability: String? {
@@ -267,6 +269,7 @@ enum DropWire {
             case .fetch: "fetch"
             case .status: "status"
             case .search: "search"
+            case .mic: "mic"
             default: nil
             }
         }
@@ -290,6 +293,7 @@ enum DropWire {
         var entries: [DropFSEntry]? // list reply
         var caps: [String]?         // hello: message kinds the device understands
         var phone: DropPhoneStatus? // status
+        var rate: Int?              // mic: sample rate of the audio records
     }
 
     /// Plaintext frame, used only for hello: [kind u8][length u32][JSON].
@@ -630,6 +634,23 @@ final class DropLink: @unchecked Sendable {
         var plaintext = Data([DropWire.Kind.data.rawValue])
         plaintext.append(bytes)
         try await sendRecord(plaintext)
+    }
+
+    /// Phone microphone (DropMic.swift): sealed and queued right away, so packets leave in call order.
+    func sendAudio(_ pcm: Data, completion: @escaping @Sendable (Error?) -> Void) {
+        var plaintext = Data([DropWire.Kind.audio.rawValue])
+        plaintext.append(pcm)
+        let failure: Error? = lock.withLock {
+            guard let cipher, !closed else { return DropError.closed }
+            do {
+                let record = try cipher.seal(plaintext)
+                connection.send(content: record, completion: .contentProcessed { completion($0) })
+                return nil
+            } catch {
+                return error
+            }
+        }
+        if let failure { completion(failure) }
     }
 
     func readMessage() async throws -> DropMessage {
@@ -1055,6 +1076,17 @@ final class DropSession: ObservableObject {
 
     /// Whether a connected device understands a request kind ("power", "stats", "list"…). False when not connected.
     func supports(_ cap: String, on name: String) -> Bool { links[name]?.supports(cap) ?? false }
+
+    // MARK: Phone microphone (DropMic.swift)
+
+    /// True when the PC's Grim can receive this iPhone's microphone.
+    func micAvailable(on name: String) -> Bool { links[name]?.knows("mic") ?? false }
+    /// The link DropMic streams audio records on.
+    func micLink(_ name: String) -> DropLink? { links[name] }
+    /// "start" (the PC opens its virtual cable) or "stop".
+    func micControl(_ action: String, on name: String) async throws {
+        try await request(.mic, .init(name: action, rate: action == "start" ? 48_000 : nil), to: name, timeout: 8)
+    }
 
     /// A connected device that serves PC controls (or an older one that didn't say). Macs and iPhones list only clip/info/alert.
     func isPC(_ name: String) -> Bool {
@@ -1981,8 +2013,18 @@ final class DropKeepAlive: NSObject, ObservableObject {
     /// Called at launch: resumes if the switch was left on.
     func resumeIfEnabled() { if enabled { start() } }
 
+    /// While the iPhone is the PC's microphone (DropMic.swift) the mic's recording keeps Grim running, and the
+    /// silent player must not switch the audio session back to playback.
+    private var pausedForMic = false
+
+    func pauseForMic(_ paused: Bool) {
+        guard paused != pausedForMic else { return }
+        pausedForMic = paused
+        if paused { engine.stop(); running = false } else { start() }
+    }
+
     private func start() {
-        guard enabled, !engine.isRunning else { running = engine.isRunning; return }
+        guard enabled, !pausedForMic, !engine.isRunning else { running = engine.isRunning; return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
