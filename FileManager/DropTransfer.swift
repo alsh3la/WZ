@@ -839,46 +839,114 @@ final class DropSession: ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         lastError = nil
+        recoverAttempts = 0
+        startListener()
+        startBrowser()
+    }
 
+    // Bonjour (mDNSResponder) can drop Grim's registration or browse, e.g. after a long time in the background
+    // with "Keep running", a Wi-Fi change or the daemon restarting (DNS errors like -65569 / -65573). A failed
+    // NWListener / NWBrowser never recovers by itself, so it's rebuilt with a short backoff; existing links stay up.
+
+    private func startListener() {
         do {
             let listener = try NWListener(using: Self.parameters())
             listener.service = NWListener.Service(name: deviceName, type: DropWire.serviceType)
             listener.newConnectionHandler = { [weak self] connection in
                 MainActor.assumeIsolated { self?.accept(connection) }
             }
-            listener.stateUpdateHandler = { [weak self] state in
-                if case .failed(let error) = state {
-                    let message = error.localizedDescription
-                    MainActor.assumeIsolated { self?.lastError = message }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                MainActor.assumeIsolated {
+                    guard let self, let listener, self.listener === listener else { return }
+                    switch state {
+                    case .ready: self.recovered()
+                    case .failed(let error): self.recover(.listener, after: error)
+                    default: break
+                    }
                 }
             }
             listener.start(queue: .main)
             self.listener = listener
         } catch {
-            lastError = error.localizedDescription
+            recover(.listener, after: error)
         }
+    }
 
+    private func startBrowser() {
         let browser = NWBrowser(for: .bonjour(type: DropWire.serviceType, domain: nil), using: Self.parameters())
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             MainActor.assumeIsolated { self?.updateNearby(results) }
         }
-        browser.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .failed(let error):
-                let message = error.localizedDescription
-                MainActor.assumeIsolated { self?.lastError = message }
-            case .waiting:
-                MainActor.assumeIsolated { self?.lastError = "Allow Local Network access for this app in Settings." }
-            default:
-                break
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            MainActor.assumeIsolated {
+                guard let self, let browser, self.browser === browser else { return }
+                switch state {
+                case .ready: self.recovered()
+                case .failed(let error): self.recover(.browser, after: error)
+                case .waiting(let error):
+                    if case .dns(let code) = error, code == -65570 {   // kDNSServiceErr_PolicyDenied
+                        self.lastError = "Allow Local Network access for Grim in Settings › Privacy & Security › Local Network."
+                    }
+                default: break
+                }
             }
         }
         browser.start(queue: .main)
         self.browser = browser
     }
 
+    private enum BonjourPart { case listener, browser }
+    private var recoverAttempts = 0
+    private var recoverTasks: [BonjourPart: Task<Void, Never>] = [:]
+
+    private func recover(_ part: BonjourPart, after error: Error) {
+        switch part {
+        case .listener: listener?.cancel(); listener = nil
+        case .browser: browser?.cancel(); browser = nil
+        }
+        guard isRunning, recoverTasks[part] == nil else { return }
+        recoverAttempts += 1
+        // Only bother the person once it keeps failing; the first retries are usually enough.
+        if recoverAttempts >= 4 {
+            lastError = "Drop lost its network connection (\(Self.describe(error))). Retrying…"
+        }
+        let delay = min(pow(2, Double(min(recoverAttempts, 5))) * 0.5, 15)     // 1, 2, 4, 8, 15 s
+        recoverTasks[part] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self else { return }
+            self.recoverTasks[part] = nil
+            guard self.isRunning else { return }
+            switch part {
+            case .listener: if self.listener == nil { self.startListener() }
+            case .browser: if self.browser == nil { self.startBrowser() }
+            }
+        }
+    }
+
+    private func recovered() {
+        guard listener?.state == .ready, browser?.state == .ready else { return }
+        if recoverAttempts > 0, lastError?.hasPrefix("Drop lost its network connection") == true { lastError = nil }
+        recoverAttempts = 0
+    }
+
+    /// Rebuilds whatever failed right away (app back in front).
+    private func recoverNow() {
+        guard isRunning else { return }
+        for task in recoverTasks.values { task.cancel() }
+        recoverTasks = [:]
+        if listener == nil { startListener() }
+        if browser == nil { startBrowser() }
+    }
+
+    private nonisolated static func describe(_ error: Error) -> String {
+        if let nw = error as? NWError, case .dns(let code) = nw { return "Bonjour \(code)" }
+        return error.localizedDescription
+    }
+
     func stop() {
         guard isRunning else { return }
+        for task in recoverTasks.values { task.cancel() }
+        recoverTasks = [:]
         listener?.cancel(); listener = nil
         browser?.cancel(); browser = nil
         for link in links.values { link.cancel() }
@@ -899,6 +967,7 @@ final class DropSession: ObservableObject {
     /// App came to the foreground: start listening if clipboard sync is on.
     func appBecameActive() {
         if clipboardSync { start() }
+        recoverNow()
     }
 
     /// App went to the background: iOS suspends it anyway, so stop unless a file is still moving.
