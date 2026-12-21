@@ -24,8 +24,12 @@ final class DropMic: ObservableObject {
     @Published private(set) var state: State = .off
     /// The PC receiving the audio.
     @Published private(set) var pc: String?
-    /// 0…1, for the level meter.
-    @Published private(set) var level: Float = 0
+    /// 0…1, for the level meter. Kept out of @Published on purpose: it changes ~10×/s, and re-rendering the row that
+    /// holds Mute/Stop that often made iOS cancel their taps (ScrollView delays touches). Only DropMicMeter watches it.
+    private var level: Float {
+        get { DropMicLevel.shared.value }
+        set { DropMicLevel.shared.value = newValue }
+    }
     @Published var muted = false {
         didSet { pump?.setMuted(muted) }
     }
@@ -266,7 +270,7 @@ final class DropMicPump: @unchecked Sendable {
 
     private func reportLevel(_ chunk: ArraySlice<Int16>) {
         let now = Date()
-        guard now.timeIntervalSince(lastLevelAt) >= 0.066 else { return }
+        guard now.timeIntervalSince(lastLevelAt) >= 0.1 else { return }
         lastLevelAt = now
         if muted { onLevel(0); return }
         var sum: Float = 0
@@ -316,16 +320,22 @@ struct DropMicRow: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(mic.muted ? LibraryTheme.danger : LibraryTheme.accent)
                         .frame(width: 22)
-                    DropMicMeter(level: mic.level)
+                    DropMicMeter()
+                }
+                HStack(spacing: 8) {
                     Button { mic.muted.toggle() } label: {
-                        Text(mic.muted ? "Unmute" : "Mute").font(.system(size: 13, weight: .semibold))
+                        Label(mic.muted ? "Unmute" : "Mute", systemImage: mic.muted ? "mic.fill" : "mic.slash.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .buttonStyle(.bordered)
                     .tint(mic.muted ? LibraryTheme.danger : LibraryTheme.accent)
                     Button { Task { await mic.stop() } } label: {
-                        Text("Stop").font(.system(size: 13, weight: .semibold))
+                        Label("Stop", systemImage: "stop.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(LibraryTheme.danger)
+                    .buttonStyle(.borderedProminent).tint(LibraryTheme.danger)
                 }
                 Toggle(isOn: $mic.noiseReduction) {
                     Text("Noise reduction").font(.system(size: 13)).foregroundColor(.white)
@@ -355,8 +365,16 @@ struct DropMicRow: View {
     }
 }
 
+/// Only the meter re-renders with the level (see `DropMic.level`).
+@MainActor
+final class DropMicLevel: ObservableObject {
+    static let shared = DropMicLevel()
+    @Published var value: Float = 0
+}
+
 private struct DropMicMeter: View {
-    let level: Float
+    @ObservedObject private var meter = DropMicLevel.shared
+    private var level: Float { meter.value }
 
     var body: some View {
         GeometryReader { g in
