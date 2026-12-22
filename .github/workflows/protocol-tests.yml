@@ -1,0 +1,33 @@
+# Checks that the iPhone and Windows apps still speak the same Drop protocol.
+# The values come from alsh3la/GrimDrop (tests/protocol), which checks the Windows code against them.
+name: Protocol tests
+
+on:
+  pull_request:
+    paths:
+      - 'FileManager/DropTransfer.swift'
+      - 'Tests/Protocol/**'
+      - '.github/workflows/protocol-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'FileManager/DropTransfer.swift'
+      - 'Tests/Protocol/**'
+      - '.github/workflows/protocol-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: iPhone code
+        run: Tests/Protocol/run.sh
+      - name: Same values as GrimDrop
+        run: |
+          curl -fsSL --retry 3 -o /tmp/grimdrop.json https://raw.githubusercontent.com/alsh3la/GrimDrop/main/tests/protocol/protocol-vectors.json
+          diff Tests/Protocol/protocol-vectors.json /tmp/grimdrop.json && echo "Same file in both projects"
