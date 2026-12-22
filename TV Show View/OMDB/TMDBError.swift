@@ -1004,6 +1004,27 @@ final class TMDBStore: ObservableObject {
         return r.episodes.map { EpisodeInfo(number: $0.episode_number, still: $0.still_path, name: $0.name) }
     }
 
+    // MARK: Same show?
+
+    /// True when searching TMDB for `title` (any language) finds the show with this IMDb id.
+    /// nil when it couldn't be checked (no key, offline).
+    func search(_ title: String, finds imdbID: String) async -> Bool? {
+        guard hasKey else { return nil }
+        let apiKey = currentKey
+        return await Task.detached(priority: .utility) { () async -> Bool? in
+            do {
+                let found = try await Self.get(TMDBFindResponse.self, path: "find/\(imdbID)",
+                                               query: [.init(name: "external_source", value: "imdb_id")], apiKey: apiKey)
+                guard let id = found.tv_results.first?.id else { return false }
+                let r = try await Self.get(TMDBSearchResponse.self, path: "search/tv",
+                                           query: [.init(name: "query", value: title)], apiKey: apiKey)
+                return r.results.contains { $0.id == id }
+            } catch {
+                return nil
+            }
+        }.value
+    }
+
     // MARK: Season sizes (Season Layout › Auto)
 
     /// Episodes per season (season 1, 2, 3 …; specials left out) as TMDB lists them. Used by Season Layout › Auto.

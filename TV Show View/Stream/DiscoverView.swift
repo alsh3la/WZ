@@ -55,6 +55,7 @@ struct DiscoverView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: hub.catalogVersion) { await discover.load(force: hub.catalogVersion > 0) }
+        .task(id: hub.continueSignature) { await hub.matchContinueWatching() }   // same show twice = one card
         .sheet(isPresented: $showAPIs) { APIManagerSheet(initial: nil) }   // keys live in API Manager (OD-21)
         .sheet(isPresented: $showMetadata) { OMDBKeySheet() }
         .sheet(isPresented: $showTrakt) {

@@ -712,7 +712,7 @@ final class TraktSyncManager {
         }
 
         for item in cache.playback.prefix(10) {
-            if existing.contains(where: { $0.itemID == item.imdb && $0.addonID != Self.syntheticAddonID }) { continue }
+            if existing.contains(where: { $0.titleKey == "imdb|" + item.imdb && $0.addonID != Self.syntheticAddonID }) { continue }
             let catalog = CatalogItem(itemID: item.imdb, type: item.isMovie ? "movie" : "series", name: item.title,
                                       poster: nil, addonID: Self.syntheticAddonID, addonName: "Trakt")
             if let at = dismissed[catalog.id], at >= item.pausedAt { continue }

@@ -31,6 +31,9 @@ struct ContinueEntry: Codable, Identifiable, Hashable {
     var single: Bool     // a movie / title without episodes
     var upNext: Bool     // the previous episode is finished
     var updated: Date
+    /// The show's IMDb id when the add-on's own id isn't one (Qrmzi, Qesset). Set only once it is confirmed
+    /// (`StreamingHub.matchContinueWatching`). Optional so entries saved before it existed still decode.
+    var imdb: String? = nil
 
     var catalogItem: CatalogItem {
         CatalogItem(itemID: itemID, type: type, name: name, poster: poster, addonID: addonID, addonName: addonName)
@@ -41,7 +44,13 @@ struct ContinueEntry: Codable, Identifiable, Hashable {
 
     /// Same title across add-ons and languages: keyed by the IMDb id when the id carries one (so an Arabic-titled
     /// and an English-titled entry of one show collapse into one card), else by type + id.
-    var titleKey: String { Self.titleKey(itemID: itemID, type: type) }
+    var titleKey: String {
+        if let imdb, !hasOwnIMDb { return "imdb|" + imdb }
+        return Self.titleKey(itemID: itemID, type: type)
+    }
+
+    /// The add-on's id already carries an IMDb id.
+    var hasOwnIMDb: Bool { Self.titleKey(itemID: itemID, type: type).hasPrefix("imdb|") }
 
     static func titleKey(itemID: String, type: String) -> String {
         if let r = itemID.range(of: #"tt\d{5,}"#, options: .regularExpression) { return "imdb|" + itemID[r] }
@@ -60,9 +69,13 @@ final class ContinueStore {
     @ObservationIgnored private var tombstones: [String: Date] = [:]
     private static let tombstoneLifetime: TimeInterval = 180 * 24 * 60 * 60
     private static let maxTombstones = 300
+    /// Add-on item id -> confirmed IMDb id, so a title played again after its card is gone is still recognised.
+    @ObservationIgnored private var knownIMDb: [String: String]
+    private static let knownIMDbKey = "continue.knownIMDb"
 
     init(store: GrimStore = .shared) {
         self.store = store
+        knownIMDb = (UserDefaults.standard.dictionary(forKey: Self.knownIMDbKey) as? [String: String]) ?? [:]
         if let decoded = store.load([ContinueEntry].self, .continueWatching) {
             entries = Self.deduped(decoded)
             if entries.count != decoded.count { persist() }   // clean up old duplicates on disk too
@@ -70,7 +83,8 @@ final class ContinueStore {
         tombstones = store.load([String: Date].self, .continueRemoved) ?? [:]
     }
 
-    func record(_ entry: ContinueEntry) {
+    func record(_ new: ContinueEntry) {
+        let entry = identified(new)
         entries.removeAll { $0.id == entry.id || $0.titleKey == entry.titleKey }
         entries.insert(entry, at: 0)
         if entries.count > 20 { entries = Array(entries.prefix(20)) }
@@ -84,7 +98,8 @@ final class ContinueStore {
         var byID: [String: ContinueEntry] = [:]
         for e in entries { byID[e.id] = e }
         var tombstonesChanged = false
-        for r in remote {
+        for incoming in remote {
+            let r = identified(incoming)
             if let removedAt = tombstones[r.titleKey] {
                 if removedAt >= r.updated { continue }
                 tombstones[r.titleKey] = nil   // watched again elsewhere after the removal
@@ -125,17 +140,37 @@ final class ContinueStore {
 
     /// Removes every entry of this title, whichever add-on it was opened from.
     func removeTitle(_ itemID: String, type: String) {
-        let key = ContinueEntry.titleKey(itemID: itemID, type: type)
+        let key = knownIMDb[itemID].map { "imdb|" + $0 } ?? ContinueEntry.titleKey(itemID: itemID, type: type)
         entries.removeAll { $0.titleKey == key }
         tombstones[key] = Date()   // another device's older copy must not bring it back
         persistTombstones()
         persist()
     }
 
+    /// Remembers that this add-on title is the show with this IMDb id, and folds its duplicate card away.
+    func confirm(itemID: String, isShow imdb: String) {
+        knownIMDb[itemID] = imdb
+        UserDefaults.standard.set(knownIMDb, forKey: Self.knownIMDbKey)
+        entries = Self.deduped(entries.map(identified))
+        persist()
+    }
+
+    private func identified(_ entry: ContinueEntry) -> ContinueEntry {
+        guard !entry.hasOwnIMDb, let imdb = knownIMDb[entry.itemID] else { return entry }
+        var e = entry
+        e.imdb = imdb
+        return e
+    }
+
     /// Newest first, one entry per title (same IMDb id from two add-ons = one card).
+    /// A card built from Trakt gives way to a real one: it has no poster and no add-on of its own.
     private static func deduped(_ list: [ContinueEntry]) -> [ContinueEntry] {
+        let real = Set(list.filter { $0.addonID != TraktSyncManager.syntheticAddonID }.map(\.titleKey))
         var seen = Set<String>()
-        return list.sorted { $0.updated > $1.updated }.filter { seen.insert($0.titleKey).inserted }
+        return list.sorted { $0.updated > $1.updated }.filter { e in
+            if e.addonID == TraktSyncManager.syntheticAddonID, real.contains(e.titleKey) { return false }
+            return seen.insert(e.titleKey).inserted
+        }
     }
 
     private func persist() {
