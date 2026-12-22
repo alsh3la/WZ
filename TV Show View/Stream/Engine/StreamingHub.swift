@@ -354,3 +354,63 @@ final class StreamingHub {
         ))
     }
 }
+
+// MARK: - Continue Watching: one card per show
+
+extension StreamingHub {
+    /// Changes when the rail's titles or episodes do; Discover re-runs the matching then.
+    var continueSignature: String {
+        history.entries.map { "\($0.id)#\($0.season)x\($0.number)" }.joined(separator: ",")
+    }
+
+    /// The same show can sit in the rail twice: under an IMDb id ("The Shadow Team") and under an add-on's own id
+    /// with an Arabic title ("مسلسل المنظمة"). Finds those pairs and folds them into one card.
+    ///
+    /// Certain on their own: an IMDb id pinned by the user, or a Linked Source between the two.
+    /// A title lookup alone can hit the wrong show, so it only counts when both cards are also on the same episode.
+    func matchContinueWatching() async {
+        for entry in history.entries where !entry.hasOwnIMDb && entry.imdb == nil && entry.type.lowercased() != "movie" {
+            if let sure = TMDBStore.shared.imdbOverride(for: entry.itemID) ?? linkedIMDb(entry) {
+                history.confirm(itemID: entry.itemID, isShow: sure)
+                continue
+            }
+            let twins = history.entries.filter {
+                $0.hasOwnIMDb && $0.type.lowercased() != "movie" && $0.season == entry.season && $0.number == entry.number
+            }
+            for twin in twins {
+                guard let imdb = OMDBStore.parseIMDbID(twin.itemID) else { continue }
+                if await isSameShow(entry, as: imdb) {
+                    history.confirm(itemID: entry.itemID, isShow: imdb)
+                    break
+                }
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
+    /// IMDb id of the title this one is joined to with Linked Source, whichever side the link was made from.
+    private func linkedIMDb(_ entry: ContinueEntry) -> String? {
+        if let target = links.link(for: entry.id), let imdb = OMDBStore.parseIMDbID(target.itemID) { return imdb }
+        for r in links.snapshot() where !r.removed && r.itemID == entry.itemID && r.addonID == entry.addonID {
+            if let own = r.id.split(separator: "|").last, let imdb = OMDBStore.parseIMDbID(String(own)) { return imdb }
+        }
+        return nil
+    }
+
+    private func isSameShow(_ entry: ContinueEntry, as imdb: String) async -> Bool {
+        if await TMDBStore.shared.search(Self.bareTitle(entry.name), finds: imdb) == true { return true }
+        let tvmaze = TVMazeStore.shared
+        let q = tvmaze.query(showKey: entry.itemID, title: entry.name)
+        await tvmaze.load(q, withEpisodes: false)
+        return tvmaze.show(for: q)?.imdbID == imdb
+    }
+
+    /// "مسلسل المنظمة الموسم السابع" -> "المنظمة": the words add-ons put around a title hide it from a search.
+    private static func bareTitle(_ name: String) -> String {
+        var t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("مسلسل ") { t = String(t.dropFirst("مسلسل ".count)) }
+        if let season = t.range(of: " الموسم") { t = String(t[..<season.lowerBound]) }
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? name : t
+    }
+}
