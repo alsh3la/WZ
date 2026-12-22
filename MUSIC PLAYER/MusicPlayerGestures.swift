@@ -42,77 +42,105 @@ struct MusicScrubber: View {
         return hold.fraction
     }
 
-    var body: some View {
-        let shownTime = fraction * duration
-        let line = hold.flatMap { $0.cancelling ? nil : preview($0.fraction * duration) }
+    private var shownTime: Double { fraction * duration }
 
+    private var line: String? {
+        guard let hold, !hold.cancelling else { return nil }
+        return preview(hold.fraction * duration)
+    }
+
+    var body: some View {
         VStack(spacing: 8) {
             GeometryReader { geo in
-                let w = max(geo.size.width, 1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.18))
-                    Capsule().fill(Color.white)
-                        .frame(width: max(w * fraction, 0))
-                }
-                .frame(height: hold != nil ? 10 : 6)
-                .frame(maxHeight: .infinity)              // centred in a taller hit area
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($hold) { v, state, _ in
-                            guard duration > 0 else { return }
-                            state = holdValue(v, width: w)
-                        }
-                        .onEnded { v in
-                            guard duration > 0 else { return }
-                            let end = holdValue(v, width: w)
-                            if !end.cancelling { onSeek(end.fraction * duration) }
-                        }
-                )
-                .animation(.easeOut(duration: 0.15), value: hold != nil)
-                .overlay(alignment: .topLeading) {
-                    if let hold {
-                        bubble(time: shownTime, line: line, cancelling: hold.cancelling)
-                            .alignmentGuide(.top) { $0[.bottom] + 12 }
-                            .alignmentGuide(.leading) { d in      // over the finger, kept inside the bar
-                                -min(max(w * hold.fraction - d.width / 2, 0), max(w - d.width, 0))
-                            }
-                            .allowsHitTesting(false)
-                            .transition(reduceMotion ? .opacity
-                                        : .opacity.combined(with: .scale(scale: 0.85, anchor: .bottom)))
-                    }
-                }
-                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hold != nil)
+                bar(width: max(geo.size.width, 1))
             }
             .frame(height: 24)
 
-            HStack {
-                Text(musicTime(shownTime))
-                Spacer()
-                Text("-" + musicTime(max(duration - shownTime, 0)))
-            }
-            .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundColor(LibraryTheme.secondary)
+            timeLabels
         }
         .environment(\.layoutDirection, .leftToRight)     // time runs left to right in every language
         .onChange(of: hold != nil) { _, held in onScrubbing(held) }
-        .sensoryFeedback(trigger: line) { old, new in
+        .sensoryFeedback(trigger: line) { (old: String?, new: String?) -> SensoryFeedback? in
             old != nil && new != nil ? .selection : nil
         }
-        .sensoryFeedback(trigger: hold?.cancelling) { old, new in
+        .sensoryFeedback(trigger: hold?.cancelling) { (old: Bool?, new: Bool?) -> SensoryFeedback? in
             old != nil && new != nil ? .impact(weight: .medium) : nil
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback position")
-        .accessibilityValue("\(musicTime(shownTime)) of \(musicTime(duration))")
-        .accessibilityAdjustableAction { direction in
-            guard duration > 0 else { return }
-            switch direction {
-            case .increment: onSeek(min(time + 15, duration))
-            case .decrement: onSeek(max(time - 15, 0))
-            @unknown default: break
-            }
+        .accessibilityValue(spokenPosition)
+        .accessibilityAdjustableAction { direction in step(direction) }
+    }
+
+    private var spokenPosition: Text {
+        Text(verbatim: musicTime(shownTime) + " of " + musicTime(duration))
+    }
+
+    private func step(_ direction: AccessibilityAdjustmentDirection) {
+        guard duration > 0 else { return }
+        switch direction {
+        case .increment: onSeek(min(time + 15, duration))
+        case .decrement: onSeek(max(time - 15, 0))
+        @unknown default: break
         }
+    }
+
+    private func bar(width w: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.white.opacity(0.18))
+            Capsule().fill(Color.white)
+                .frame(width: max(w * CGFloat(fraction), 0))
+        }
+        .frame(height: hold != nil ? 10 : 6)
+        .frame(maxHeight: .infinity)              // centred in a taller hit area
+        .contentShape(Rectangle())
+        .gesture(scrubGesture(width: w))
+        .animation(.easeOut(duration: 0.15), value: hold != nil)
+        .overlay(alignment: .topLeading) { floatingBubble(width: w) }
+        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hold != nil)
+    }
+
+    private func scrubGesture(width w: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($hold) { v, state, _ in
+                guard duration > 0 else { return }
+                state = holdValue(v, width: w)
+            }
+            .onEnded { v in
+                guard duration > 0 else { return }
+                let end = holdValue(v, width: w)
+                if !end.cancelling { onSeek(end.fraction * duration) }
+            }
+    }
+
+    @ViewBuilder
+    private func floatingBubble(width w: CGFloat) -> some View {
+        if let hold {
+            let finger: CGFloat = w * CGFloat(hold.fraction)
+            bubble(time: shownTime, line: line, cancelling: hold.cancelling)
+                .alignmentGuide(.top) { d in d[.bottom] + 12 }
+                .alignmentGuide(.leading) { d in      // over the finger, kept inside the bar
+                    let farthest: CGFloat = max(w - d.width, 0)
+                    let x: CGFloat = min(max(finger - d.width / 2, 0), farthest)
+                    return -x
+                }
+                .allowsHitTesting(false)
+                .transition(bubbleTransition)
+        }
+    }
+
+    private var bubbleTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85, anchor: .bottom))
+    }
+
+    private var timeLabels: some View {
+        HStack {
+            Text(musicTime(shownTime))
+            Spacer()
+            Text("-" + musicTime(max(duration - shownTime, 0)))
+        }
+        .font(.system(size: 12, weight: .medium, design: .monospaced))
+        .foregroundColor(LibraryTheme.secondary)
     }
 
     private func holdValue(_ v: DragGesture.Value, width: CGFloat) -> Hold {
@@ -176,7 +204,8 @@ struct MusicCoverCarousel: View {
 
     private var slots: [Slot] {
         var out = [Slot(id: player.current?.url.absoluteString ?? "none", url: player.current?.url, position: 0)]
-        for (i, position) in [(player.nextIndex, 1.0), (player.previousIndex, -1.0)] {
+        let sides: [(Int?, CGFloat)] = [(player.nextIndex, 1), (player.previousIndex, -1)]
+        for (i, position) in sides {
             guard let i, player.queue.indices.contains(i) else { continue }
             let url = player.queue[i].url
             // The same song can sit on both sides (a queue of two on repeat): keep one of it.
@@ -214,7 +243,7 @@ struct MusicCoverCarousel: View {
             onChanged: { p in
                 let now = Date()
                 let dt = now.timeIntervalSince(lastMove)
-                if dt > 0.001 { speed = (p.x - lastX) / dt }
+                if dt > 0.001 { speed = (p.x - lastX) / CGFloat(dt) }
                 lastX = p.x
                 lastMove = now
                 let dx = p.x - startX
