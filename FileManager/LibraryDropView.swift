@@ -4,12 +4,9 @@
 //
 //  Created by rs on 19/10/2026.
 //
-
-
-//
-//  LibraryDropView.swift
-//  Library tab: "Mac Drop" — drop / pick files and send them to your Mac (and receive from it).
-//  Uses DropSession.swift. Received files land in Documents/Mac Drop.
+//  Library tab: "Mac Drop". One device at a time, drawn as a monitor: live status while it's on, Connect or Wake
+//  while it isn't. Below it: PC tools, sending, transfers and options.
+//  Uses DropSession (DropTransfer.swift). Received files land in Documents/Mac Drop.
 //
 
 import SwiftUI
@@ -19,17 +16,23 @@ import QuickLook
 struct LibraryDropView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var drop = DropSession.shared
+    @ObservedObject private var keepAlive = DropKeepAlive.shared
+    @ObservedObject private var mic = DropMic.shared
 
+    @State private var picked: String?              // device chosen in the switcher (nil = the best one)
+    @State private var notice: Notice?
+    @State private var showPower = false
+    @State private var showAudio = false
+    @State private var waking: String?
+    @State private var pendingPower: PendingPower?
+    @State private var shotBusy = false
+    @State private var boostBusy = false
+    @State private var browsing: PCRef?
     @State private var targeted = false
     @State private var showImporter = false
     @State private var showLocalPicker = false
+    @State private var showTips = false
     @State private var errorText: String?
-    @State private var clipStatus: String?
-    @State private var powerStatus: String?
-    @State private var pendingPower: PendingPower?
-    @State private var shotBusy: String?
-    @State private var boostBusy: String?
-    @State private var browsing: PCRef?
 
     private struct PCRef: Identifiable { let id: String }
 
@@ -38,6 +41,16 @@ struct LibraryDropView: View {
         let pc: String
         var id: String { pc + action.rawValue }
     }
+
+    /// A short message on the monitor. `cancelOn` adds a Cancel button (shutdown and restart wait 10 s on the PC).
+    private struct Notice: Equatable {
+        let id = UUID()
+        let text: String
+        var isError = false
+        var cancelOn: String?
+    }
+
+    private enum DeviceState { case connected, connecting, waking, nearby, offline }
 
     /// Where Drop saves files and what happens after one arrives. Called at launch and when this view opens.
     static func configureDrop() {
@@ -57,69 +70,55 @@ struct LibraryDropView: View {
         return d
     }
 
-    private var peers: [DropPeer] {
-        drop.nearby + drop.connected.filter { !drop.nearby.contains($0) }
+    // MARK: Devices
+
+    /// Everything nearby or connected, plus PCs that can be woken.
+    private var devices: [String] {
+        Set(drop.nearby.map(\.displayName))
+            .union(drop.connected.map(\.displayName))
+            .union(drop.wakeInfo.keys)
+            .sorted()
     }
+
+    private var device: String? {
+        let all = devices
+        if let picked, all.contains(picked) { return picked }
+        let connected = drop.connected.map(\.displayName)
+        return connected.first(where: drop.isPC) ?? connected.first
+            ?? drop.connecting.first?.displayName
+            ?? all.first { drop.wakeInfo[$0] != nil } ?? all.first
+    }
+
+    private func state(of name: String) -> DeviceState {
+        let peer = DropPeer(displayName: name)
+        if drop.connected.contains(peer) { return .connected }
+        if waking == name { return .waking }
+        if drop.connecting.contains(peer) { return .connecting }
+        return drop.nearby.contains(peer) ? .nearby : .offline
+    }
+
+    /// Where files go: the device on screen, when it's connected.
+    private var target: DropPeer? {
+        guard let device else { return nil }
+        return drop.connected.first { $0.displayName == device }
+    }
+
+    // MARK: Body
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    LibraryHeader(eyebrow: "Library · Mac", title: "Mac Drop")
-                        .padding(.bottom, 10)
-
-                    LibrarySectionLabel("Devices")
-                    devicesCard
-
-                    LibrarySectionLabel("PC").padding(.top, 10)
-                    pcCard
-
-                    LibrarySectionLabel("Send").padding(.top, 10)
-                    dropZone
-
-                    LibrarySectionLabel("Clipboard").padding(.top, 10)
-                    clipboardCard
-
-                    LibrarySectionLabel("Files").padding(.top, 10)
-                    filesCard
-
-                    LibrarySectionLabel("Background").padding(.top, 10)
-                    keepAliveCard
-
-                    if !drop.transfers.isEmpty {
-                        HStack {
-                            LibrarySectionLabel("Transfers")
-                            Button("Clear") { drop.clearFinished() }
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(LibraryTheme.accent)
-                        }
-                        .padding(.top, 10)
-                        transfersCard
-                    }
-
-                    Text("Received files are saved in Library › Mac Drop. Open “Drop” on your Mac or PC, on the same Wi-Fi.")
-                        .font(.system(size: 12))
-                        .foregroundColor(LibraryTheme.secondary)
-                        .padding(.horizontal, 4).padding(.top, 6)
-
-                    if let e = drop.lastError {
-                        Label(e, systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 13)).foregroundColor(LibraryTheme.danger)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 40)
+                content
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 40)
             }
             .libraryBackground()
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }.fontWeight(.semibold).foregroundColor(LibraryTheme.accent)
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
+            .dropDestination(for: URL.self) { urls, _ in
+                send(urls, scoped: true)
+                return true
+            } isTargeted: { targeted = $0 }
             .fileImporter(isPresented: $showImporter,
                           allowedContentTypes: [.item, .folder],
                           allowsMultipleSelection: true) { result in
@@ -139,101 +138,303 @@ struct LibraryDropView: View {
                                                 set: { if !$0 { errorText = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(errorText ?? "") }
-            .alert("Pair with “\(drop.pendingInvite?.peer.displayName ?? "device")”?",
-                   isPresented: Binding(get: { drop.pendingInvite != nil }, set: { _ in })) {
-                Button("Always Allow") {
-                    if let i = drop.pendingInvite { drop.respond(i, accept: true, remember: true) }
-                }
-                Button("Allow Once") {
-                    if let i = drop.pendingInvite { drop.respond(i, accept: true, remember: false) }
-                }
-                Button("Decline", role: .cancel) {
-                    if let i = drop.pendingInvite { drop.respond(i, accept: false, remember: false) }
-                }
-            } message: {
-                Text("Check that “\(drop.pendingInvite?.peer.displayName ?? "the other device")” shows the same code:\n\n\(drop.pendingInvite?.code ?? "")\n\nIf the codes don't match, decline.")
-            }
+            .modifier(DropPairingAlert())
         }
         .preferredColorScheme(.dark)
         .tint(LibraryTheme.accent)
         .onAppear {
             Self.configureDrop()
             drop.start()
+            if !drop.wakeInfo.isEmpty { DropNotifier.requestPermission() }
         }
         .onDisappear {
             // Keep listening while a transfer is running, or while clipboard sync is on.
             if !drop.clipboardSync && !drop.transfers.contains(where: { $0.state == .active }) { drop.stop() }
         }
-    }
-
-    // MARK: Devices
-
-    private var devicesCard: some View {
-        VStack(spacing: 0) {
-            if peers.isEmpty {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text("Looking for your devices…")
-                        .font(.system(size: 15)).foregroundColor(LibraryTheme.secondary)
-                    Spacer()
-                }
-                .padding(16)
-            } else {
-                ForEach(Array(peers.enumerated()), id: \.element) { i, peer in
-                    if i > 0 { Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 70) }
-                    Button { drop.invite(peer) } label: { deviceRow(peer) }
-                        .buttonStyle(.plain)
-                }
-            }
+        .onChange(of: drop.connected) { _, now in
+            if let waking, now.contains(DropPeer(displayName: waking)) { self.waking = nil }
+            if target == nil { showPower = false }
         }
-        .libraryCard()
-        .animation(.smooth(duration: 0.25), value: peers.count)
+        .onChange(of: drop.nearby) { old, now in
+            // The PC is back on the network: from here it's a normal connection.
+            guard let waking else { return }
+            let peer = DropPeer(displayName: waking)
+            if now.contains(peer) && !old.contains(peer) { self.waking = nil }
+        }
+        .task(id: waking) {
+            guard let name = waking else { return }
+            do { try await Task.sleep(for: .seconds(90)) } catch { return }
+            waking = nil
+            say("\(name) didn't answer. Check Wake-on-LAN in Setup tips below.", isError: true)
+        }
+        .task(id: notice?.id) {
+            guard notice != nil else { return }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            notice = nil
+        }
     }
 
-    private func deviceRow(_ peer: DropPeer) -> some View {
-        let isConnected = drop.connected.contains(peer)
-        let isConnecting = drop.connecting.contains(peer)
-        return HStack(spacing: 14) {
-            LibraryIconTile(symbol: "laptopcomputer", side: 42)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(peer.displayName).font(.system(size: 17, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                Text(isConnected ? "Connected" : isConnecting ? "Connecting…" : "Tap to connect")
-                    .font(.system(size: 14))
-                    .foregroundColor(isConnected ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            header
+
+            VStack(spacing: 18) {
+                if devices.count > 1 { switcher }
+                monitor
+                if let device, state(of: device) == .connected { tools(device) }
             }
+
+            if let e = drop.lastError { errorRow(e) }
+
+            sendSection
+            if !drop.transfers.isEmpty { transfersSection }
+            optionsCard
+            tips
+        }
+        .animation(.smooth(duration: 0.25), value: drop.connected)
+        .animation(.smooth(duration: 0.25), value: showPower)
+        .animation(.smooth(duration: 0.25), value: showAudio)
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Mac Drop")
+                .font(.system(size: 32, weight: .heavy)).foregroundColor(.white)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
-            if isConnecting { ProgressView() }
-            else if isConnected { Image(systemName: "checkmark.circle.fill").foregroundColor(LibraryTheme.accent) }
+            Button { dismiss() } label: {
+                Text("Done").font(.system(size: 17, weight: .semibold)).foregroundColor(LibraryTheme.accentSoft)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .padding(16)
-        .contentShape(Rectangle())
     }
 
-    // MARK: PC power
-
-    private var pcNames: [String] {
-        Array(Set(drop.wakeInfo.keys).union(drop.connected.map(\.displayName).filter(drop.isPC))).sorted()
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.system(size: 18, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
     }
 
-    private var pcCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if pcNames.isEmpty {
-                Text("Connect to your PC once while it's on. Grim remembers it, so you can wake it, put it to sleep, restart or shut it down from here.")
-                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+    /// Only with more than one device.
+    private var switcher: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(devices, id: \.self) { name in
+                    let selected = name == device
+                    Button {
+                        picked = name
+                        showPower = false
+                        showAudio = false
+                    } label: {
+                        HStack(spacing: 7) {
+                            Circle().fill(dotColor(state(of: name))).frame(width: 7, height: 7)
+                            Text(name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        }
+                        .foregroundColor(selected ? .white : LibraryTheme.secondary)
+                        .padding(.horizontal, 14).frame(height: 44)
+                        .background(Capsule().fill(selected ? LibraryTheme.tile : LibraryTheme.card))
+                    }
+                    .buttonStyle(DropPressStyle())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
             }
-            ForEach(pcNames, id: \.self) { name in
-                pcRow(name)
-                if name != pcNames.last { Divider().overlay(Color.white.opacity(0.08)) }
-            }
-            if let powerStatus {
-                Text(powerStatus).font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft)
-            }
-            Text("On the PC, turn on “Power control” and “Screenshots” in Drop. Wake needs Wake-on-LAN on in the BIOS and network adapter. Also in Shortcuts: “Wake PC” and “PC Power”.")
-                .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
         }
-        .padding(16)
-        .libraryCard()
-        .onAppear { if !pcNames.isEmpty { DropNotifier.requestPermission() } }
+    }
+
+    private func errorRow(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 13)).foregroundColor(LibraryTheme.danger)
+            Spacer(minLength: 0)
+            Button { drop.lastError = nil } label: {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundColor(LibraryTheme.secondary)
+                    .frame(width: 44, height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+    }
+
+    // MARK: Monitor
+
+    private var monitor: some View {
+        let on = device.map { state(of: $0) == .connected } ?? false
+        return VStack(spacing: 0) {
+            screen
+                .padding(.horizontal, 18).padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: 236, alignment: .topLeading)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    shape.fill(LibraryTheme.card)
+                        .overlay(shape.fill(LibraryTheme.tile.opacity(on ? 0.65 : 0)))
+                        .overlay(shape.strokeBorder(on ? LibraryTheme.accent.opacity(0.45) : Color.white.opacity(0.1),
+                                                    lineWidth: 1.5))
+                }
+                .contextMenu { monitorMenu }
+            Rectangle().fill(Color.white.opacity(0.07)).frame(width: 54, height: 14).accessibilityHidden(true)
+            Capsule().fill(Color.white.opacity(0.14)).frame(width: 128, height: 5).accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder private var monitorMenu: some View {
+        if let device {
+            if state(of: device) == .connected && drop.supports("power", on: device) {
+                Button("Cancel Shutdown", systemImage: "xmark.circle") { runPower(.cancel, on: device) }
+            }
+            if drop.wakeInfo[device] != nil {
+                Button("Forget Network Address", systemImage: "trash", role: .destructive) { drop.forgetWakeInfo(device) }
+            }
+        }
+    }
+
+    @ViewBuilder private var screen: some View {
+        if let device {
+            let now = state(of: device)
+            VStack(alignment: .leading, spacing: 14) {
+                screenHeader(device, now)
+                Spacer(minLength: 0)
+                switch now {
+                case .connected:
+                    if showPower { powerPanel(device) }
+                    else if drop.supports("stats", on: device) && drop.isPC(device) { PCStatsView(name: device) }
+                    else {
+                        Text("Ready for files and clipboard text.")
+                            .font(.system(size: 15)).foregroundColor(.white.opacity(0.7))
+                    }
+                case .connecting:
+                    screenText("Waiting for \(device) to answer.")
+                    if drop.wakeInfo[device] != nil { wakeButton(device, prominent: false) }
+                case .waking:
+                    screenText("Wake signal sent. It can take 10 to 30 seconds to start.")
+                    wakeButton(device, title: "Send Again", prominent: false)
+                case .nearby:
+                    HStack(spacing: 10) {
+                        screenButton("Connect", "link", prominent: true) { drop.invite(DropPeer(displayName: device)) }
+                        if drop.wakeInfo[device] != nil { wakeButton(device, prominent: false) }
+                    }
+                case .offline:
+                    screenText("Asleep or off, or not on this Wi-Fi.")
+                    wakeButton(device, prominent: true)
+                }
+                Spacer(minLength: 0)
+                if let notice { noticeRow(notice) }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Looking for your devices").font(.system(size: 20, weight: .bold)).foregroundColor(.white)
+                }
+                screenText("Open Grim on your PC or Grim Finder on your Mac, on the same Wi-Fi. After the first connection, Grim can also wake your PC from here.")
+            }
+        }
+    }
+
+    private func screenText(_ text: String) -> some View {
+        Text(text).font(.system(size: 14)).foregroundColor(.white.opacity(0.7))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func screenHeader(_ name: String, _ state: DeviceState) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.system(size: 23, weight: .bold)).foregroundColor(.white).lineLimit(1)
+                HStack(spacing: 7) {
+                    if state == .connecting || state == .waking { ProgressView().controlSize(.mini) }
+                    else { Circle().fill(dotColor(state)).frame(width: 8, height: 8) }
+                    Text(label(state)).font(.system(size: 14)).foregroundColor(.white.opacity(0.7))
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Spacer()
+            if state == .connected && drop.isPC(name) && drop.supports("power", on: name) {
+                Button { showPower.toggle() } label: {
+                    Image(systemName: showPower ? "xmark" : "power")
+                        .font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(LibraryTheme.accent.opacity(0.3)))
+                }
+                .buttonStyle(DropPressStyle())
+                .accessibilityLabel(showPower ? "Close power options" : "Power options")
+            }
+        }
+    }
+
+    private func label(_ state: DeviceState) -> String {
+        switch state {
+        case .connected: "Connected"
+        case .connecting: "Connecting"
+        case .waking: "Waking up"
+        case .nearby: "Nearby, not connected"
+        case .offline: "Offline or asleep"
+        }
+    }
+
+    private func dotColor(_ state: DeviceState) -> Color {
+        switch state {
+        case .connected: Color(hex: 0x63D297)
+        case .connecting, .waking: .orange
+        case .nearby: LibraryTheme.accentSoft
+        case .offline: LibraryTheme.secondary
+        }
+    }
+
+    private func screenButton(_ title: String, _ symbol: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 16, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                .frame(maxWidth: .infinity).frame(height: 50)
+                .background(Capsule().fill(prominent ? LibraryTheme.accent : Color.white.opacity(0.1)))
+        }
+        .buttonStyle(DropPressStyle())
+    }
+
+    private func wakeButton(_ name: String, title: String? = nil, prominent: Bool) -> some View {
+        screenButton(title ?? "Wake", "bolt.fill", prominent: prominent) { wakePC(name) }
+    }
+
+    private func noticeRow(_ notice: Notice) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            if notice.isError {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundColor(.orange)
+            }
+            Text(notice.text).font(.system(size: 13)).foregroundColor(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let pc = notice.cancelOn {
+                Button { runPower(.cancel, on: pc) } label: {
+                    Text("Cancel").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                        .padding(.horizontal, 16).frame(height: 44)
+                        .background(Capsule().fill(LibraryTheme.danger))
+                }
+                .buttonStyle(DropPressStyle())
+            }
+        }
+    }
+
+    // MARK: Power
+
+    private func powerPanel(_ name: String) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+            ForEach([DropPowerAction.lock, .sleep, .restart, .shutdown], id: \.self) { action in
+                Button {
+                    if action == .shutdown || action == .restart { pendingPower = PendingPower(action: action, pc: name) }
+                    else { runPower(action, on: name) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: action.symbol).font(.system(size: 17, weight: .semibold)).frame(width: 22)
+                        Text(action.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14).frame(height: 54)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(action == .shutdown ? LibraryTheme.danger.opacity(0.45) : LibraryTheme.accent.opacity(0.28)))
+                }
+                .buttonStyle(DropPressStyle())
+            }
+        }
         .confirmationDialog(pendingPower.map { "\($0.action.title) \($0.pc)?" } ?? "",
                             isPresented: Binding(get: { pendingPower != nil }, set: { if !$0 { pendingPower = nil } }),
                             titleVisibility: .visible,
@@ -245,355 +446,358 @@ struct LibraryDropView: View {
         }
     }
 
-    private func pcRow(_ name: String) -> some View {
-        let online = drop.connected.contains { $0.displayName == name }
-        let canWake = drop.wakeInfo[name] != nil
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "desktopcomputer").font(.system(size: 18)).foregroundColor(LibraryTheme.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
-                    Text(online ? "Connected" : "Offline or asleep")
-                        .font(.system(size: 12)).foregroundColor(online ? LibraryTheme.accentSoft : LibraryTheme.secondary)
-                }
-                Spacer()
-                if canWake && !online {
-                    Button { wakePC(name) } label: {
-                        Label("Wake", systemImage: "bolt.fill").font(.system(size: 14, weight: .semibold))
-                    }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(LibraryTheme.accent)
-                }
-            }
-            if online && drop.supports("power", on: name) {
-                HStack(spacing: 8) {
-                    ForEach([DropPowerAction.sleep, .lock, .restart, .shutdown], id: \.self) { action in
-                        Button {
-                            if action == .shutdown || action == .restart { pendingPower = PendingPower(action: action, pc: name) }
-                            else { runPower(action, on: name) }
-                        } label: {
-                            VStack(spacing: 4) {
-                                Image(systemName: action.symbol).font(.system(size: 16, weight: .semibold))
-                                Text(action.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 8)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(action == .shutdown ? LibraryTheme.danger : LibraryTheme.accent)
-                    }
-                }
-            }
-            if online && drop.supports("power", on: name) {
-                // Experimental: the PC becomes a Bluetooth speaker for this iPhone (pair it with Windows once).
-                HStack(spacing: 8) {
-                    ForEach([DropPowerAction.speaker, .speakerOff], id: \.self) { action in
-                        Button { runPower(action, on: name) } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: action.symbol)
-                                Text(action == .speaker ? "Audio to PC" : "Stop").lineLimit(1)
-                            }
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(maxWidth: action == .speaker ? .infinity : nil).padding(.vertical, 6)
-                        }
-                        .buttonStyle(.bordered).tint(LibraryTheme.accent)
-                    }
-                }
-                Text("Experimental: plays this iPhone's audio through the PC (and its headset). Pair the iPhone with Windows Bluetooth once.")
-                    .font(.system(size: 11)).foregroundColor(LibraryTheme.secondary)
-            }
-            if online && drop.micAvailable(on: name) {
-                // iPhone as the PC's microphone for Zoom/Teams (DropMic.swift).
-                DropMicRow(pc: name)
-            }
-            if online {
-                if drop.supports("stats", on: name) { PCStatsView(name: name) }
-                if drop.supports("list", on: name) {
-                Button { browsing = PCRef(id: name) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "folder")
-                        Text("Browse Files")
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                }
-                .buttonStyle(.bordered).tint(LibraryTheme.accent)
-                }
-                if drop.supports("shot", on: name) {
-                Button { takeScreenshot(name) } label: {
-                    HStack(spacing: 6) {
-                        if shotBusy == name { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "camera.viewfinder") }
-                        Text(shotBusy == name ? "Taking screenshot…" : "Screenshot")
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                }
-                .buttonStyle(.bordered).tint(LibraryTheme.accent)
-                .disabled(shotBusy != nil)
-                }
-                if drop.supports("boost", on: name) {
-                HStack(spacing: 8) {
-                    Button { runBoost("boost", on: name) } label: {
-                        HStack(spacing: 6) {
-                            if boostBusy == name + "boost" { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "bolt.fill") }
-                            Text("Game Boost")
-                        }
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent).tint(LibraryTheme.accent)
-                    Button { runBoost("reopen", on: name) } label: {
-                        HStack(spacing: 6) {
-                            if boostBusy == name + "reopen" { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "arrow.uturn.backward") }
-                            Text("Reopen Apps")
-                        }
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.bordered).tint(LibraryTheme.accent)
-                }
-                .disabled(boostBusy != nil)
-                }
-                if !["power", "stats", "list", "shot", "boost"].allSatisfy({ drop.supports($0, on: name) }) {
-                    Text("Update Grim on \(name) for more controls here.")
-                        .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
-                }
-            }
-        }
-        .contextMenu {
-            if online { Button("Cancel Shutdown", systemImage: "xmark.circle") { runPower(.cancel, on: name) } }
-            if canWake { Button("Forget Network Address", systemImage: "trash", role: .destructive) { drop.forgetWakeInfo(name) } }
-        }
+    private func say(_ text: String, isError: Bool = false, cancelOn: String? = nil) {
+        notice = Notice(text: text, isError: isError, cancelOn: cancelOn)
     }
 
     private func runPower(_ action: DropPowerAction, on name: String) {
         Task { @MainActor in
             do {
                 try await drop.sendPower(action, to: name)
-                powerStatus = "\(action.title): sent to \(name)."
+                showPower = false
+                switch action {
+                case .shutdown: say("Shutting down in 10 seconds.", cancelOn: name)
+                case .restart: say("Restarting in 10 seconds.", cancelOn: name)
+                case .cancel: say("Shutdown cancelled.")
+                default: say("\(action.title): sent to \(name).")
+                }
             } catch {
-                powerStatus = error.localizedDescription
+                say(error.localizedDescription, isError: true)
             }
-        }
-    }
-
-    private func runBoost(_ action: String, on name: String) {
-        boostBusy = name + action
-        Task { @MainActor in
-            defer { boostBusy = nil }
-            do { powerStatus = try await drop.gameBoost(action, on: name) }
-            catch { powerStatus = error.localizedDescription }
-        }
-    }
-
-    private func takeScreenshot(_ name: String) {
-        shotBusy = name
-        Task { @MainActor in
-            defer { shotBusy = nil }
-            do { try await drop.requestScreenshot(from: name) }
-            catch { powerStatus = error.localizedDescription }
         }
     }
 
     private func wakePC(_ name: String) {
         do {
             try drop.wake(name)
-            powerStatus = "Wake signal sent to \(name). It can take 10–30 seconds to start."
+            notice = nil
+            waking = name
         } catch {
-            powerStatus = error.localizedDescription
+            say(error.localizedDescription, isError: true)
         }
     }
 
-    // MARK: Background (experimental)
+    // MARK: PC tools
 
-    @ObservedObject private var keepAlive = DropKeepAlive.shared
-
-    private var keepAliveCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: $keepAlive.enabled) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("Keep running in the background").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
-                        Text("Experimental").font(.system(size: 10, weight: .semibold)).foregroundColor(.orange)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(Color.orange.opacity(0.15)))
+    @ViewBuilder private func tools(_ name: String) -> some View {
+        if drop.isPC(name) {
+            let hasAudio = drop.supports("power", on: name) || drop.micAvailable(on: name)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    if drop.supports("shot", on: name) {
+                        Button { takeScreenshot(name) } label: { tool("Screenshot", "camera.viewfinder", busy: shotBusy) }
+                            .disabled(shotBusy)
                     }
-                    Text("Stays connected to your PC until you turn this off or swipe Grim away: clipboard, status, files, and incoming calls shown on the PC. Uses a little more battery.")
+                    if drop.supports("list", on: name) {
+                        Button { browsing = PCRef(id: name) } label: { tool("PC Files", "folder") }
+                    }
+                    if drop.supports("boost", on: name) {
+                        Menu {
+                            Button("Game Boost", systemImage: "bolt.fill") { runBoost("boost", on: name) }
+                            Button("Reopen Apps", systemImage: "arrow.uturn.backward") { runBoost("reopen", on: name) }
+                        } label: { tool("Boost", "gauge.with.dots.needle.67percent", busy: boostBusy) }
+                            .disabled(boostBusy)
+                    }
+                    if hasAudio {
+                        Button { showAudio.toggle() } label: {
+                            tool("Audio", "waveform", active: showAudio || mic.isLive(on: name))
+                        }
+                    }
+                }
+                .buttonStyle(DropPressStyle())
+
+                if hasAudio && (showAudio || mic.isLive(on: name)) { audioCard(name) }
+
+                if !["power", "stats", "list", "shot", "boost"].allSatisfy({ drop.supports($0, on: name) }) {
+                    Text("Update Grim on \(name) for more controls here.")
                         .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
                 }
             }
-            .tint(LibraryTheme.accent)
-            if keepAlive.enabled {
-                Text(keepAlive.running ? "Running in the background." : "Paused (a call or another app's audio). It starts again by itself.")
-                    .font(.system(size: 12)).foregroundColor(keepAlive.running ? LibraryTheme.accentSoft : LibraryTheme.secondary)
+        }
+    }
+
+    private func tool(_ title: String, _ symbol: String, busy: Bool = false, active: Bool = false) -> some View {
+        VStack(spacing: 7) {
+            Group {
+                if busy { ProgressView().controlSize(.small) }
+                else { Image(systemName: symbol).font(.system(size: 20, weight: .medium)) }
+            }
+            .frame(height: 24)
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .foregroundColor(active ? .white : LibraryTheme.accentSoft)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity).frame(height: 72)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(active ? LibraryTheme.accent : LibraryTheme.card))
+        .contentShape(Rectangle())
+    }
+
+    /// iPhone as the PC's microphone (DropMic.swift), and the PC as this iPhone's Bluetooth speaker (experimental).
+    private func audioCard(_ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if drop.micAvailable(on: name) { DropMicRow(pc: name) }
+            if drop.supports("power", on: name) {
+                if drop.micAvailable(on: name) { Divider().overlay(Color.white.opacity(0.08)) }
+                HStack(spacing: 8) {
+                    ForEach([DropPowerAction.speaker, .speakerOff], id: \.self) { action in
+                        Button { runPower(action, on: name) } label: {
+                            Label(action == .speaker ? "Play iPhone Audio on PC" : "Stop", systemImage: action.symbol)
+                                .font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(maxWidth: action == .speaker ? .infinity : nil).padding(.vertical, 6)
+                        }
+                        .buttonStyle(.bordered).tint(LibraryTheme.accent)
+                    }
+                }
+                Text("Experimental. Pair the iPhone with Windows Bluetooth once.")
+                    .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
             }
         }
         .padding(16)
         .libraryCard()
     }
 
-    // MARK: Files (a PC browsing this iPhone)
-
-    private var filesCard: some View {
-        Toggle(isOn: $drop.allowFileBrowsing) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Let my PC browse Library").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
-                Text("Paired PCs running Grim can open Library and download files (folders as .zip). Only while Grim is open.")
-                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
-            }
+    private func runBoost(_ action: String, on name: String) {
+        boostBusy = true
+        Task { @MainActor in
+            defer { boostBusy = false }
+            do { say(try await drop.gameBoost(action, on: name)) }
+            catch { say(error.localizedDescription, isError: true) }
         }
-        .tint(LibraryTheme.accent)
-        .padding(16)
-        .libraryCard()
     }
 
-    // MARK: Clipboard
+    private func takeScreenshot(_ name: String) {
+        shotBusy = true
+        Task { @MainActor in
+            defer { shotBusy = false }
+            do { try await drop.requestScreenshot(from: name) }
+            catch { say(error.localizedDescription, isError: true) }
+        }
+    }
 
+    // MARK: Send
+
+    private var sendSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                sectionTitle(target.map { "Send to \($0.displayName)" } ?? "Send")
+                Spacer()
+                if target == nil {
+                    Text("Connect first").font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                }
+            }
+            HStack(spacing: 8) {
+                sendTile("Files", "doc.badge.arrow.up") { showImporter = true }
+                sendTile("Library", "square.grid.2x2") { showLocalPicker = true }
+            }
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LibraryTheme.accent)
+                        .overlay(Label("Drop to send", systemImage: "arrow.down.doc.fill")
+                            .font(.system(size: 17, weight: .semibold)).foregroundColor(.white))
+                        .allowsHitTesting(false)
+                }
+            }
+            clipboardCard
+        }
+        .animation(.easeOut(duration: 0.15), value: targeted)
+    }
+
+    private func sendTile(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        let ready = target != nil
+        return Button(action: action) {
+            VStack(alignment: .leading) {
+                Image(systemName: symbol).font(.system(size: 22, weight: .medium))
+                Spacer(minLength: 0)
+                Text(title).font(.system(size: 16, weight: .semibold))
+            }
+            .foregroundColor(ready ? .white : LibraryTheme.secondary)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 84)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(ready ? LibraryTheme.accent : LibraryTheme.card))
+        }
+        .buttonStyle(DropPressStyle())
+        .disabled(!ready)
+    }
+
+    /// The system Paste button, so iOS doesn't ask for permission on every tap.
     private var clipboardCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Toggle(isOn: $drop.clipboardSync) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Clipboard sync").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
-                    Text("Keeps Drop on while Grim is open, so text copied on your PC lands on this iPhone's clipboard.")
-                        .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
-                }
-            }
-            .tint(LibraryTheme.accent)
-
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
+                Text("Clipboard text").font(.system(size: 16, weight: .medium))
+                    .foregroundColor(drop.connected.isEmpty ? LibraryTheme.secondary : .white)
+                Spacer()
                 PasteButton(payloadType: String.self) { strings in
                     guard let text = strings.first, !text.isEmpty else { return }
                     Task { @MainActor in
                         let names = await drop.sendClipboard(text)
-                        clipStatus = names.isEmpty ? "Not delivered." : "Sent to \(names.joined(separator: ", "))."
+                        if names.isEmpty { say("The clipboard text wasn't delivered.", isError: true) }
+                        else { say("Clipboard sent to \(names.joined(separator: ", ")).") }
                     }
                 }
                 .buttonBorderShape(.capsule)
                 .tint(LibraryTheme.accent)
                 .disabled(drop.connected.isEmpty)
-
-                if let clipStatus {
-                    Text(clipStatus).font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft).lineLimit(1)
-                }
             }
-
             if let clip = drop.lastClip {
                 Divider().overlay(Color.white.opacity(0.08))
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("From \(clip.from) · ").font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
-                            + Text(clip.date, style: .relative).font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
-                        Spacer()
-                        Button("Copy") { UIPasteboard.general.string = clip.text }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(LibraryTheme.accent)
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        (Text("From \(clip.from), ") + Text(clip.date, style: .relative) + Text(" ago"))
+                            .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                        Text(clip.text).font(.system(size: 15)).foregroundColor(.white).lineLimit(2)
                     }
-                    Text(clip.text).font(.system(size: 15)).foregroundColor(.white).lineLimit(3)
+                    Spacer(minLength: 0)
+                    Button { UIPasteboard.general.string = clip.text } label: {
+                        Text("Copy").font(.system(size: 15, weight: .semibold)).foregroundColor(LibraryTheme.accentSoft)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-
-            Text("Send from anywhere: in Shortcuts add “Send Clipboard to PC”, then set it in Settings › Accessibility › Touch › Back Tap.")
-                .font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
         }
-        .padding(16)
-        .libraryCard()
-    }
-
-    // MARK: Drop zone
-
-    private var dropZone: some View {
-        let ready = !drop.connected.isEmpty
-        return VStack(spacing: 16) {
-            VStack(spacing: 10) {
-                Image(systemName: targeted ? "arrow.down.doc.fill" : "arrow.down.doc")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundColor(LibraryTheme.accentSoft)
-                    .symbolEffect(.bounce, value: targeted)
-                Text(ready ? "Drop files here" : "Connect to a device first")
-                    .font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
-                Text(ready ? "Drag from Files or another app, or pick below"
-                           : "Files can be sent once a device shows “Connected”")
-                    .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            HStack(spacing: 10) {
-                pill("Files", "folder") { showImporter = true }
-                pill("Library", "square.grid.2x2") { showLocalPicker = true }
-            }
-        }
-        .padding(.vertical, 26).padding(.horizontal, 18)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: LibraryTheme.corner, style: .continuous)
-                .fill(targeted ? LibraryTheme.tile : LibraryTheme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: LibraryTheme.corner, style: .continuous)
-                .strokeBorder(targeted ? LibraryTheme.accent : LibraryTheme.accent.opacity(0.35),
-                              style: StrokeStyle(lineWidth: 1.5, dash: [7, 6]))
-        )
-        .opacity(ready ? 1 : 0.6)
-        .animation(.easeOut(duration: 0.15), value: targeted)
-        .dropDestination(for: URL.self) { urls, _ in
-            send(urls, scoped: true)
-            return true
-        } isTargeted: { targeted = $0 }
-    }
-
-    private func pill(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 22).padding(.vertical, 11)
-                .background(Capsule().fill(LibraryTheme.accent))
-        }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .libraryCard(corner: 18)
     }
 
     // MARK: Transfers
 
-    private var transfersCard: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(drop.transfers.enumerated()), id: \.element.id) { i, t in
-                if i > 0 { Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 70) }
-                transferRow(t)
+    private var transfersSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                sectionTitle("Transfers")
+                Spacer()
+                if drop.transfers.contains(where: { $0.state != .active }) {
+                    Button { withAnimation { drop.clearFinished() } } label: {
+                        Text("Clear finished").font(.system(size: 15)).foregroundColor(LibraryTheme.accentSoft)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            ForEach(drop.transfers) { transferRow($0) }
         }
-        .libraryCard()
     }
 
     private func transferRow(_ t: DropTransfer) -> some View {
-        HStack(spacing: 14) {
-            LibraryIconTile(symbol: t.direction == .sending ? "arrow.up" : "arrow.down", side: 42)
+        HStack(spacing: 12) {
+            Image(systemName: transferSymbol(t))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(transferColor(t))
+                .frame(width: 40, height: 40)
+                .background(LibraryTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             VStack(alignment: .leading, spacing: 5) {
-                Text(t.name).font(.system(size: 16, weight: .medium)).foregroundColor(.white).lineLimit(1)
+                HStack(spacing: 12) {
+                    Text(t.name).font(.system(size: 15, weight: .medium)).foregroundColor(.white)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if t.state == .active {
+                        Text("\(Int((t.fraction * 100).rounded()))%")
+                            .font(.system(size: 14).monospacedDigit()).foregroundColor(LibraryTheme.secondary)
+                    }
+                }
                 switch t.state {
                 case .active:
-                    ProgressView(value: t.fraction).tint(LibraryTheme.accent)
+                    ProgressView(value: min(max(t.fraction, 0), 1)).tint(LibraryTheme.accentSoft)
                 case .done:
                     Text(t.direction == .sending ? "Sent to \(t.peer)" : "Received from \(t.peer)")
-                        .font(.system(size: 13)).foregroundColor(LibraryTheme.accentSoft)
+                        .font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
                 case .failed(let message):
                     Text(message).font(.system(size: 13)).foregroundColor(LibraryTheme.danger).lineLimit(2)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(16)
+        .frame(minHeight: 56)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func transferSymbol(_ t: DropTransfer) -> String {
+        switch t.state {
+        case .active: t.direction == .sending ? "arrow.up" : "arrow.down"
+        case .done: "checkmark"
+        case .failed: "exclamationmark"
+        }
+    }
+
+    private func transferColor(_ t: DropTransfer) -> Color {
+        switch t.state {
+        case .active: LibraryTheme.accentSoft
+        case .done: Color(hex: 0x63D297)
+        case .failed: LibraryTheme.danger
+        }
+    }
+
+    // MARK: Options
+
+    private var optionsCard: some View {
+        VStack(spacing: 0) {
+            option("Clipboard sync", "Text copied on the PC lands here while Grim is open", $drop.clipboardSync)
+            Divider().overlay(Color.white.opacity(0.08))
+            option("Let my PC browse Library", "Paired devices only, while Grim is open", $drop.allowFileBrowsing)
+            Divider().overlay(Color.white.opacity(0.08))
+            option("Keep running in background", keepAliveText, $keepAlive.enabled)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 4)
+        .libraryCard()
+    }
+
+    private var keepAliveText: String {
+        guard keepAlive.enabled else { return "Experimental. Stays connected and shows calls on the PC. Uses more battery" }
+        return keepAlive.running ? "Running until you turn this off or swipe Grim away"
+                                 : "Paused by a call or another app's audio. Restarts by itself"
+    }
+
+    private func option(_ title: String, _ detail: String, _ isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 16, weight: .medium)).foregroundColor(.white)
+                Text(detail).font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(LibraryTheme.accent)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: Setup tips
+
+    private var tips: some View {
+        DisclosureGroup(isExpanded: $showTips) {
+            VStack(alignment: .leading, spacing: 12) {
+                tip("PC controls", "In Grim on the PC, open Settings › Devices & access and turn on power control, screenshots and files. Pair with “Always Allow”.")
+                tip("Wake", "Turn on Wake-on-LAN in the BIOS and in the network adapter. Connect once while the PC is on, so Grim learns its address.")
+                tip("Shortcuts", "Use “Wake PC”, “PC Power” and “Send Clipboard to PC”. Set one in Settings › Accessibility › Touch › Back Tap to run it from anywhere.")
+                tip("Received files", "They're saved in Library › Mac Drop.")
+            }
+            .padding(.top, 10)
+        } label: {
+            Text("Setup tips").font(.system(size: 15, weight: .medium)).foregroundColor(LibraryTheme.secondary)
+                .frame(minHeight: 44)
+        }
+        .tint(LibraryTheme.secondary)
+        .padding(.horizontal, 4)
+    }
+
+    private func tip(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+            Text(text).font(.system(size: 13)).foregroundColor(LibraryTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Sending
 
     /// Files go as they are; folders are zipped first (LibraryZip) and the temp zip is removed afterwards.
     private func send(_ urls: [URL], scoped: Bool) {
-        let peers = drop.connected
-        guard !peers.isEmpty else {
-            errorText = "No device is connected. Open Drop on your Mac or PC and wait for “Connected”."
+        guard let target else {
+            errorText = "\(device ?? "Your device") isn't connected. Open Grim on it and wait for “Connected”."
             return
         }
+        let peers = [target]
         for url in urls {
             let access = scoped && url.startAccessingSecurityScopedResource()
             let release: @MainActor () -> Void = { if access { url.stopAccessingSecurityScopedResource() } }
@@ -624,41 +828,76 @@ struct LibraryDropView: View {
     }
 }
 
+/// Presses feel the same on every custom button in Mac Drop.
+private struct DropPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.65 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// The pairing question with the 6-digit code.
+private struct DropPairingAlert: ViewModifier {
+    @ObservedObject private var drop = DropSession.shared
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Pair with “\(drop.pendingInvite?.peer.displayName ?? "device")”?",
+                   isPresented: Binding(get: { drop.pendingInvite != nil }, set: { _ in })) {
+                Button("Always Allow") { answer(accept: true, remember: true) }
+                Button("Allow Once") { answer(accept: true, remember: false) }
+                Button("Decline", role: .cancel) { answer(accept: false, remember: false) }
+            } message: {
+                Text("Check that “\(drop.pendingInvite?.peer.displayName ?? "the other device")” shows the same code:\n\n\(drop.pendingInvite?.code ?? "")\n\nIf the codes don't match, decline.")
+            }
+    }
+
+    private func answer(accept: Bool, remember: Bool) {
+        if let invite = drop.pendingInvite { drop.respond(invite, accept: accept, remember: remember) }
+    }
+}
+
 // MARK: - PC monitoring
 
-/// CPU / RAM / GPU of a connected PC, refreshed every 3 s while visible.
+/// CPU / GPU / RAM / temperature of a connected PC, refreshed every 3 s while visible.
 private struct PCStatsView: View {
     let name: String
     @ObservedObject private var drop = DropSession.shared
     @State private var error: String?
 
+    private struct Metric: Identifiable {
+        let id: String
+        let value: String
+        let unit: String
+        let fraction: Double
+        var tint: Color = LibraryTheme.accentSoft
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
             if let s = drop.pcStats[name] {
-                if let cpu = s.cpu { meter("CPU", "\(Int(cpu.rounded()))%", cpu / 100) }
-                if let used = s.ram, let total = s.ramTotal, total > 0 {
-                    meter("RAM", "\(gb(used)) / \(gb(total)) GB", Double(used) / Double(total))
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(metrics(s)) { column($0) }
                 }
-                if let gpu = s.gpu {
-                    meter(s.gpuName.map(short) ?? "GPU", gpuDetail(s, gpu), gpu / 100, tint: tempColor(s.gpuTemp))
+                VStack(alignment: .leading, spacing: 3) {
+                    let line = detail(s)
+                    if !line.isEmpty { Text(line) }
+                    if let up = s.uptime { Text("On for \(uptime(up))") }
                 }
-                if let used = s.vram, let total = s.vramTotal, total > 0 {
-                    meter("VRAM", "\(gb(used)) / \(gb(total)) GB", Double(used) / Double(total))
-                }
-                if let up = s.uptime {
-                    Text("Up \(uptime(up))").font(.system(size: 11)).foregroundColor(LibraryTheme.secondary)
-                }
+                .font(.system(size: 13).monospacedDigit())
+                .foregroundColor(.white.opacity(0.7))
+                .lineLimit(1).minimumScaleFactor(0.75)
             } else if let error {
-                Text(error).font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                Text(error).font(.system(size: 14)).foregroundColor(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Loading status…").font(.system(size: 12)).foregroundColor(LibraryTheme.secondary)
+                    Text("Loading status").font(.system(size: 14)).foregroundColor(.white.opacity(0.7))
                 }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.04)))
         .task(id: name) {
             while !Task.isCancelled {
                 do {
@@ -672,28 +911,44 @@ private struct PCStatsView: View {
         }
     }
 
-    private func meter(_ title: String, _ value: String, _ fraction: Double, tint: Color = LibraryTheme.accent) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                Spacer()
-                Text(value).font(.system(size: 12, design: .rounded).monospacedDigit()).foregroundColor(LibraryTheme.secondary)
-            }
-            ProgressView(value: min(max(fraction, 0), 1)).tint(tint)
+    private func column(_ m: Metric) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(m.id).font(.system(size: 13)).foregroundColor(.white.opacity(0.7))
+            (Text(m.value).font(.system(size: 25, weight: .semibold).monospacedDigit()).foregroundColor(.white)
+                + Text(m.unit).font(.system(size: 13, weight: .medium)).foregroundColor(.white.opacity(0.7)))
+            ProgressView(value: min(max(m.fraction, 0), 1)).tint(m.tint)
         }
+        .lineLimit(1).minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
-    private func gpuDetail(_ s: DropPCStats, _ gpu: Double) -> String {
-        var parts = ["\(Int(gpu.rounded()))%"]
-        if let t = s.gpuTemp { parts.append("\(Int(t.rounded()))°C") }
+    /// Only what the PC reports (no NVIDIA GPU → no GPU columns).
+    private func metrics(_ s: DropPCStats) -> [Metric] {
+        var out: [Metric] = []
+        if let cpu = s.cpu { out.append(Metric(id: "CPU", value: "\(Int(cpu.rounded()))", unit: "%", fraction: cpu / 100)) }
+        if let gpu = s.gpu { out.append(Metric(id: "GPU", value: "\(Int(gpu.rounded()))", unit: "%", fraction: gpu / 100)) }
+        if let used = s.ram, let total = s.ramTotal, total > 0 {
+            out.append(Metric(id: "RAM", value: gb(used), unit: " GB", fraction: Double(used) / Double(total)))
+        }
+        if let temp = s.gpuTemp {
+            out.append(Metric(id: "GPU temp", value: "\(Int(temp.rounded()))", unit: "°C", fraction: temp / 100, tint: tempColor(temp)))
+        }
+        return out
+    }
+
+    /// "RTX 3060 · 120 W · Fan 45% · VRAM 8.2/12 GB"
+    private func detail(_ s: DropPCStats) -> String {
+        var parts: [String] = []
+        if let gpu = s.gpuName { parts.append(short(gpu)) }
         if let w = s.gpuPower { parts.append("\(Int(w.rounded())) W") }
-        if let f = s.fan { parts.append("fan \(Int(f.rounded()))%") }
+        if let f = s.fan { parts.append("Fan \(Int(f.rounded()))%") }
+        if let used = s.vram, let total = s.vramTotal, total > 0 { parts.append("VRAM \(gb(used))/\(gb(total)) GB") }
         return parts.joined(separator: " · ")
     }
 
-    private func tempColor(_ temp: Double?) -> Color {
-        guard let temp else { return LibraryTheme.accent }
-        return temp >= 85 ? LibraryTheme.danger : temp >= 75 ? .orange : LibraryTheme.accent
+    private func tempColor(_ temp: Double) -> Color {
+        temp >= 85 ? LibraryTheme.danger : temp >= 75 ? .orange : LibraryTheme.accentSoft
     }
 
     /// "NVIDIA GeForce RTX 3060" → "RTX 3060"
@@ -707,7 +962,7 @@ private struct PCStatsView: View {
 
     private func uptime(_ seconds: Int64) -> String {
         let h = seconds / 3600, m = seconds % 3600 / 60
-        return h >= 24 ? "\(h / 24)d \(h % 24)h" : h > 0 ? "\(h)h \(m)m" : "\(m)m"
+        return h >= 24 ? "\(h / 24) d \(h % 24) h" : h > 0 ? "\(h) h \(m) min" : "\(m) min"
     }
 }
 
