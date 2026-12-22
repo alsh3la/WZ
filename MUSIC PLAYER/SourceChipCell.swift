@@ -850,6 +850,7 @@ struct EngineNowPlayingView: View {
 
                     EngineSeekBar(state: state) { MediaEnginePlaybackRegistry.shared.seek(to: $0) }
                         .padding(.top, 22)
+                        .zIndex(1)          // its bubble floats over the title
 
                     if let error = state.errorMessage {
                         Text(error)
@@ -981,52 +982,12 @@ struct EngineNowPlayingView: View {
     }
 }
 
-/// Same capsule scrubber as `MusicSeekBar`, driven by `EnginePlayerState`.
+/// The same seek bar as the library player, driven by `EnginePlayerState`.
 private struct EngineSeekBar: View {
     @ObservedObject var state: EnginePlayerState
     let onSeek: (Double) -> Void
-    @State private var scrub: Double?
-
-    private var fraction: Double {
-        if let scrub { return scrub }
-        return state.duration > 0 ? min(max(state.currentTime / state.duration, 0), 1) : 0
-    }
 
     var body: some View {
-        let dragging = scrub != nil
-        let shownTime = fraction * state.duration
-
-        VStack(spacing: 8) {
-            GeometryReader { geo in
-                let w = max(geo.size.width, 1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.18))
-                    Capsule().fill(Color.white)
-                        .frame(width: max(w * fraction, 0))
-                }
-                .frame(height: dragging ? 10 : 6)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { v in scrub = min(max(v.location.x / w, 0), 1) }
-                        .onEnded { v in
-                            let f = min(max(v.location.x / w, 0), 1)
-                            onSeek(f * state.duration)
-                            scrub = nil
-                        }
-                )
-                .animation(.easeOut(duration: 0.15), value: dragging)
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(musicTime(shownTime))
-                Spacer()
-                Text("-" + musicTime(max(state.duration - shownTime, 0)))
-            }
-            .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundColor(LibraryTheme.secondary)
-        }
+        MusicScrubber(time: state.currentTime, duration: state.duration, onSeek: onSeek)
     }
 }
