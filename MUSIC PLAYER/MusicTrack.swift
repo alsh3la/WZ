@@ -408,6 +408,16 @@ final class MusicPlayerEngine: ObservableObject {
     /// Position of the playing song inside `queue` (Up Next shows what follows it).
     var currentIndex: Int { index }
 
+    /// Songs on either side of the playing one, following Repeat; nil at the ends.
+    var nextIndex: Int? {
+        if index + 1 < queue.count { return index + 1 }
+        return repeatMode == .all && queue.count > 1 ? 0 : nil
+    }
+    var previousIndex: Int? {
+        if index > 0, index - 1 < queue.count { return index - 1 }
+        return repeatMode == .all && queue.count > 1 ? queue.count - 1 : nil
+    }
+
     func play(_ track: MusicTrack, in list: [MusicTrack]) {
         source = list
         rebuildQueue(startWith: track)

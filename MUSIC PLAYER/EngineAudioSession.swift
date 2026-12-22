@@ -1420,6 +1420,7 @@ final class MediaEnginePlaybackRegistry {
     func seek(to seconds: Double) {
         guard let id = self.activeSourceId else { return }
         self.engines[id]?.seek(to: seconds)
+        EnginePlayerState.shared.currentTime = seconds   // don't jump back until the page reports in
     }
 
     func stop() {

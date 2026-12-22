@@ -233,6 +233,7 @@
 		73065C42E2C3E8F850FC4C03 /* BrowserDownloadDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE573F874F40074FED1883AB /* BrowserDownloadDelegate.swift */; };
 		76DFC895B1B36A2B5C105078 /* WeaponRosterStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30ADBA94DCEE13CA05C2ACD3 /* WeaponRosterStore.swift */; };
 		7FBE4C21731EA72C213CD12B /* MusicPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A4F5939E24B1A4A09C5DD7 /* MusicPlayer.swift */; };
+		A7C1E05D93B24F6E8D10C2A2 /* MusicPlayerGestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C1E05D93B24F6E8D10C2A1 /* MusicPlayerGestures.swift */; };
 		816337BB8E267AA8104E3ADF /* LyricsCorrectorHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6339344AC2A289FE83975EF0 /* LyricsCorrectorHostView.swift */; };
 		8174EEE7E39A2095457DEBEC /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE8B91D2498292780D7C352 /* BrowserTab.swift */; };
 		8732BEBD1EBCB187D3348610 /* VLCPlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DB76E4D2C12EC6433F7BBDE /* VLCPlayerViewController.swift */; };
@@ -337,6 +338,7 @@
 		3FA8C39422856C08C53CB68C /* PerkTierListService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerkTierListService.swift; sourceTree = "<group>"; };
 		44BA47F353A0DB63F656B46A /* SubDLCoverResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubDLCoverResult.swift; sourceTree = "<group>"; };
 		46A4F5939E24B1A4A09C5DD7 /* MusicPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlayer.swift; sourceTree = "<group>"; };
+		A7C1E05D93B24F6E8D10C2A1 /* MusicPlayerGestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlayerGestures.swift; sourceTree = "<group>"; };
 		4CCB02BF8DCE8F5457D77DA4 /* GrimApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrimApp.swift; sourceTree = "<group>"; };
 		4E5F9B161A125BC792D39D43 /* DS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DS.swift; sourceTree = "<group>"; };
 		4F3C8083439D818C2911F561 /* Pods_Grim.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Grim.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1148,6 +1150,7 @@
 				283CF3FAFC04FA5C261B20C3 /* EngineAudioSession.swift */,
 				86614D355AB2E938D8C1B639 /* EngineSourceConfig.swift */,
 				46A4F5939E24B1A4A09C5DD7 /* MusicPlayer.swift */,
+				A7C1E05D93B24F6E8D10C2A1 /* MusicPlayerGestures.swift */,
 			);
 			path = "MUSIC PLAYER";
 			sourceTree = "<group>";
@@ -1686,6 +1689,7 @@
 				538FC01E308268E4005AFCAB /* DriveMusicFolder.swift in Sources */,
 				C3A0AB682DA059FB5C439928 /* MultipartDownload.swift in Sources */,
 				7FBE4C21731EA72C213CD12B /* MusicPlayer.swift in Sources */,
+				A7C1E05D93B24F6E8D10C2A2 /* MusicPlayerGestures.swift in Sources */,
 				5320CD0D30ABE0F200D693AA /* DownloadResumeHelper.swift in Sources */,
 				F8404E7356E4AAC3F8349B2A /* NextEpisodeOverlayView.swift in Sources */,
 				87FFB3A2435C5529ACD810AA /* PerkPackage.swift in Sources */,

@@ -19,6 +19,12 @@ struct TrackLyrics: Identifiable, Sendable {
     let id = UUID()
     let lines: [MusicLyricLine]
     let synced: Bool
+
+    /// The line sung at a moment of the song; nil before the first one or without timing.
+    func line(at t: Double) -> String? {
+        guard synced, let l = lines.last(where: { ($0.time ?? .infinity) <= t }) else { return nil }
+        return l.text.isEmpty ? "♪" : l.text
+    }
 }
 
 // MARK: - Parser (plain text or LRC, also LRC found inside an embedded USLT frame)
@@ -211,6 +217,7 @@ final class MusicLyricsModel: ObservableObject {
     enum State { case loading, none, ready(TrackLyrics) }
     @Published private(set) var state: State = .none
 
+    var current: TrackLyrics? { if case .ready(let l) = state { return l } else { return nil } }
     var hasLyrics: Bool { if case .ready = state { return true } else { return false } }
 
     func load(for url: URL?) async {

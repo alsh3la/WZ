@@ -1600,10 +1600,10 @@ struct MusicView: View {
     // MARK: Mini player
 
     /// Floating player: solid theme-colour card, play button wrapped in a progress ring.
-    /// Tap = Now Playing · swipe ← / → = next / previous · swipe down (or long-press → Stop) = close.
+    /// Tap or swipe up = Now Playing · swipe ← / → = next / previous · swipe down (or long-press → Stop) = close.
     private var miniPlayer: some View {
         let dx = max(min(miniDrag.width, 80), -80)
-        let dy = max(miniDrag.height, 0)
+        let dy = miniDrag.height > 0 ? miniDrag.height : max(miniDrag.height * 0.3, -16)
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         return HStack(spacing: 12) {
             MusicArtworkView(url: player.current?.url, side: 50, corner: 14)
@@ -1666,7 +1666,7 @@ struct MusicView: View {
         .contentShape(shape)
         .onTapGesture { showNowPlaying = true }
         .offset(x: dx * 0.5, y: dy)
-        .opacity(1 - Double(dy) / 220)
+        .opacity(1 - Double(max(dy, 0)) / 220)
         .gesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { miniDrag = $0.translation }
@@ -1675,6 +1675,8 @@ struct MusicView: View {
                     if h > 60, h > abs(w) {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         player.stop()
+                    } else if h < -40, -h > abs(w) {
+                        showNowPlaying = true
                     } else if abs(w) > 70, abs(w) > abs(h) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         if w < 0 { player.next() } else { player.previous() }
@@ -1792,6 +1794,7 @@ struct MusicNowPlayingView: View {
     @State private var showLyrics = false
     @State private var showTagEditor = false
     @State private var showQueue = false
+    @State private var scrubbing = false      // finger on the seek bar: dim the rest
     @Namespace private var artNS
 
     var body: some View {
@@ -1816,19 +1819,25 @@ struct MusicNowPlayingView: View {
                                         onEditLyrics: editLyricsAction)
                             .frame(maxHeight: .infinity)
                             .padding(.top, 6)
+                            .opacity(scrubbing ? 0.25 : 1)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     } else {
                         Spacer(minLength: 12)
 
-                        artwork(side: artSide)
+                        artwork(side: artSide, screenWidth: geo.size.width)
+                            .opacity(scrubbing ? 0.35 : 1)
 
                         Spacer(minLength: 22)
 
                         titleBlock
+                            .opacity(scrubbing ? 0.15 : 1)
                     }
 
-                    MusicSeekBar(progress: player.progress) { player.seek(to: $0) }
+                    MusicSeekBar(progress: player.progress, lyrics: lyrics.current,
+                                 onScrubbing: { scrubbing = $0 },
+                                 onSeek: { player.seek(to: $0) })
                         .padding(.top, showLyrics ? 8 : 20)
+                        .zIndex(1)          // its bubble floats over the title
 
                     controls
                         .padding(.top, 10)
@@ -1840,6 +1849,7 @@ struct MusicNowPlayingView: View {
                 }
                 .padding(.horizontal, 28)
                 .animation(.spring(response: 0.5, dampingFraction: 0.85), value: showLyrics)
+                .animation(.easeOut(duration: 0.2), value: scrubbing)
             }
         }
         .task(id: player.current?.id) {
@@ -1963,16 +1973,8 @@ struct MusicNowPlayingView: View {
         }
     }
 
-    private func artwork(side: CGFloat) -> some View {
-        MusicArtworkView(url: player.current?.url, side: side, corner: 28, iconSize: 80)
-            .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .stroke(Color.white.opacity(0.1), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.55), radius: 28, y: 16)
-            // Cover "breathes": full size while playing, slightly smaller paused.
-            .scaleEffect(player.isPlaying ? 1 : 0.9)
-            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
+    private func artwork(side: CGFloat, screenWidth: CGFloat) -> some View {
+        MusicCoverCarousel(player: player, side: side, screenWidth: screenWidth)
             .matchedGeometryEffect(id: "art", in: artNS)
             .frame(maxWidth: .infinity)
     }
@@ -2110,52 +2112,16 @@ struct MusicPressStyle: ButtonStyle {
     }
 }
 
-/// Thin capsule scrubber: grows while dragging, seeks on release.
+/// The library player's seek bar (its own view, so the ticking time only redraws this).
 struct MusicSeekBar: View {
     @ObservedObject var progress: MusicProgress
+    var lyrics: TrackLyrics? = nil
+    var onScrubbing: (Bool) -> Void = { _ in }
     let onSeek: (Double) -> Void
-    @State private var scrub: Double?   // 0...1 while dragging
-
-    private var fraction: Double {
-        if let scrub { return scrub }
-        return progress.duration > 0 ? min(max(progress.time / progress.duration, 0), 1) : 0
-    }
 
     var body: some View {
-        let dragging = scrub != nil
-        let shownTime = fraction * progress.duration
-
-        VStack(spacing: 8) {
-            GeometryReader { geo in
-                let w = max(geo.size.width, 1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.18))
-                    Capsule().fill(Color.white)
-                        .frame(width: max(w * fraction, 0))
-                }
-                .frame(height: dragging ? 10 : 6)
-                .frame(maxHeight: .infinity)              // centred in a taller hit area
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { v in scrub = min(max(v.location.x / w, 0), 1) }
-                        .onEnded { v in
-                            let f = min(max(v.location.x / w, 0), 1)
-                            onSeek(f * progress.duration)
-                            scrub = nil
-                        }
-                )
-                .animation(.easeOut(duration: 0.15), value: dragging)
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(musicTime(shownTime))
-                Spacer()
-                Text("-" + musicTime(max(progress.duration - shownTime, 0)))
-            }
-            .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundColor(LibraryTheme.secondary)
-        }
+        MusicScrubber(time: progress.time, duration: progress.duration,
+                      preview: { lyrics?.line(at: $0) },
+                      onScrubbing: onScrubbing, onSeek: onSeek)
     }
 }
