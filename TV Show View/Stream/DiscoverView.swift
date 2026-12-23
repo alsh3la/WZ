@@ -23,6 +23,7 @@ struct DiscoverView: View {
     @State private var showMetadata = false
     @State private var showTrakt = false   // Trakt settings sheet
     @State private var showStorage = false
+    @State private var searchOpen = false   // the field slides open from the header's search button
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -31,7 +32,7 @@ struct DiscoverView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     header
-                    searchField
+                    if searchOpen { searchField }
                     if search.isActive {
                         SearchResultsView(model: search)
                     } else {
@@ -65,7 +66,7 @@ struct DiscoverView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 0) {   // four buttons fit next to the full-size title
             VStack(alignment: .leading, spacing: 4) {
                 AppHeaderTheme.eyebrowText("STREAMING")
                 Text("Discover")
@@ -75,7 +76,11 @@ struct DiscoverView: View {
                     .minimumScaleFactor(0.5)
             }
             Spacer()
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Button { toggleSearch() } label: { headerIcon("magnifyingglass", tinted: searchOpen) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(searchOpen ? "Close search" : "Search")
+
                 NavigationLink(value: LibraryRoute()) {
                     headerIcon("heart.fill", tinted: !hub.favorites.entries.isEmpty)
                 }
@@ -101,6 +106,18 @@ struct DiscoverView: View {
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    /// Opens the field with the keyboard up; closing it also clears the search.
+    private func toggleSearch() {
+        if searchOpen {
+            search.query = ""
+            searchFocused = false
+            withAnimation(.easeOut(duration: 0.2)) { searchOpen = false }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { searchOpen = true }
+            searchFocused = true
+        }
     }
 
     /// Round header button; the library heart picks up the accent color once it has titles.
