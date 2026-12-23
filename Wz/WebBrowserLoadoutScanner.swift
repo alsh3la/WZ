@@ -10,11 +10,11 @@
 //  WebBrowserLoadoutScanner.swift
 //  Grim
 //
-//  Opens the live Resurgence meta page in an off-screen WKWebView, reads
-//  the first 10 "/best-loadouts/{slug}" links in DOM order (== current
-//  rank order on that page), then navigates the same WKWebView to each
-//  of those 10 pages in turn and scans the rendered text for the
-//  Resurgence "Recommended" attachment block.
+//  Opens each mode's live meta page (Resurgence, Multiplayer) in an
+//  off-screen WKWebView, reads the first 10 "/best-loadouts/{slug}" links
+//  in DOM order (== current rank order on that page), then reads each of
+//  those weapons' pages once: by plain HTTP, or in the same WKWebView if
+//  that doesn't work. Both modes' loadouts are on the one page.
 //
 //  Text parsing itself is shared with WarzoneMetaScraper — this file only
 //  owns getting a rendered page's text out of a WKWebView. See that file
@@ -38,10 +38,9 @@ final class WebBrowserLoadoutScanner: NSObject {
         case timedOut(URL)
     }
 
-    private let metaURL = URL(string: "https://wzstats.gg/warzone/meta/resurgence")!
     private let topN = 10
     private let navigationTimeout: TimeInterval = 20
-    private let politeDelayNanoseconds: UInt64 = 500_000_000 // 0.5s between page loads
+    private let politeDelayNanoseconds: UInt64 = 300_000_000 // 0.3s between page loads
 
     private lazy var webView: WKWebView = {
         let config = WKWebViewConfiguration()
@@ -53,78 +52,134 @@ final class WebBrowserLoadoutScanner: NSObject {
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var timeoutTask: Task<Void, Never>?
 
-    /// Result of a full scan: `order` is the live top-10 slugs in DOM/rank
-    /// order exactly as discovered on the meta page (independent of which
-    /// individual weapon pages successfully parsed); `attachments` is
-    /// whatever loadout data was successfully scraped for those slugs.
+    /// Result of a full scan. `order` is each mode's live top-10 slugs, in
+    /// rank order exactly as discovered on its meta page (independent of
+    /// which weapon pages parsed). A mode whose meta page couldn't be read
+    /// is missing from it.
     struct ScanResult {
-        let order: [String]
-        let attachments: [String: [WeaponAttachment]]
+        var order: [MetaMode: [String]] = [:]
+        /// How many loadouts this scan read, per mode.
+        var parsed: [MetaMode: Int] = [:]
+        /// slug -> "ar", "smg"... where the meta page said it.
+        var classes: [String: String] = [:]
         /// e.g. "Season 1", read from the weapon pages' Resurgence header.
         /// nil if no page yielded one.
-        let season: String?
-    }
-
-    /// Runs the full scan: discover top-10 slugs from the live meta page,
-    /// then visit each and parse its Resurgence recommended loadout.
-    /// Returns whatever succeeded — one page failing (timeout, markup
-    /// change, offline mid-scan) doesn't drop the rest of the batch, and
-    /// doesn't drop that slug from `order` either — a failed parse still
-    /// occupies its real rank position, just with no attachment data.
-    func scanTopTen() async -> ScanResult {
-        let slugs: [String]
-        do {
-            slugs = try await discoverTopSlugs()
-        } catch {
-            return ScanResult(order: [], attachments: [:], season: nil)
-        }
-
-        var results: [String: [WeaponAttachment]] = [:]
         var season: String?
-        for (index, slug) in slugs.enumerated() {
-            if index > 0 {
-                try? await Task.sleep(nanoseconds: politeDelayNanoseconds)
-            }
-            guard let url = URL(string: "https://wzstats.gg/best-loadouts/\(slug)") else { continue }
-            do {
-                try await navigate(to: url)
-                let html = try await pageHTML()
-                if season == nil { season = WarzoneMetaScraper.parseSeasonLabel(fromHTML: html) }
-                let attachments = try WarzoneMetaScraper.parseResurgenceLoadout(fromHTML: html, gunName: slug)
-                results[slug] = attachments
-            } catch {
-                // Skip this weapon this round; keep whatever's cached for it.
-                continue
-            }
-        }
-        return ScanResult(order: slugs, attachments: results, season: season)
     }
 
-    // MARK: - Step 1: discover top-10 slugs from the meta page
+    /// Discovers each mode's top 10, then visits every weapon in either list
+    /// once. `found` is called after each weapon page, so what was read is
+    /// already saved if iOS stops the app half way. `lastScanned` puts the
+    /// weapons read longest ago first, so scans cut short still get round to
+    /// all of them. One page failing doesn't drop the rest, nor that slug
+    /// from `order`.
+    func scan(
+        lastScanned: [String: Date],
+        found: @escaping @Sendable (_ slug: String, _ loadouts: [MetaMode: [WeaponAttachment]]) async -> Void
+    ) async -> ScanResult {
+        var result = ScanResult()
+        for mode in MetaMode.allCases {
+            guard let top = try? await discoverTopSlugs(mode), !top.isEmpty else { continue }
+            result.order[mode] = top.map(\.slug)
+            for weapon in top { result.classes[weapon.slug] = weapon.category }
+        }
 
-    private func discoverTopSlugs() async throws -> [String] {
-        try await navigate(to: metaURL)
-        let script = """
-        (function() {
-            var seen = {};
-            var out = [];
-            var anchors = document.querySelectorAll('a[href*="/best-loadouts/"]');
-            for (var i = 0; i < anchors.length && out.length < \(topN); i++) {
-                var href = anchors[i].getAttribute('href') || '';
-                var m = href.match(/\\/best-loadouts\\/([^\\/?#]+)/);
-                if (m && !seen[m[1]]) {
-                    seen[m[1]] = true;
-                    out.push(m[1]);
+        var slugs: [String] = []
+        for slug in MetaMode.allCases.flatMap({ result.order[$0] ?? [] }) where !slugs.contains(slug) {
+            slugs.append(slug)
+        }
+        // Longest ago first; Swift's sort keeps equals in rank order.
+        slugs.sort { (lastScanned[$0] ?? .distantPast) < (lastScanned[$1] ?? .distantPast) }
+
+        // Plain HTTP first: many times faster than rendering the page. The
+        // web view reads what that can't, and all the rest after two misses
+        // (one can be a weapon with no loadout yet).
+        var misses = 0
+        for (index, slug) in slugs.enumerated() {
+            if index > 0 { try? await Task.sleep(nanoseconds: politeDelayNanoseconds) }
+
+            var html: String?
+            var loadouts: [MetaMode: [WeaponAttachment]] = [:]
+            if misses < 2 {
+                html = try? await WarzoneMetaScraper.shared.pageHTML(slug: slug)
+                if let html { loadouts = WarzoneMetaScraper.parseLoadouts(fromHTML: html, slug: slug) }
+                if loadouts.isEmpty { misses += 1 }
+            }
+            if loadouts.isEmpty, let url = URL(string: "https://wzstats.gg/best-loadouts/\(slug)") {
+                do {
+                    try await navigate(to: url)
+                    let rendered = try await pageHTML()
+                    html = rendered
+                    loadouts = WarzoneMetaScraper.parseLoadouts(fromHTML: rendered, slug: slug)
+                } catch {
+                    continue   // keep whatever's cached for it
                 }
             }
-            return out.join(',');
+            guard !loadouts.isEmpty else { continue }
+            if result.season == nil, let html { result.season = WarzoneMetaScraper.parseSeasonLabel(fromHTML: html) }
+            // Only the lists the weapon is in: its loadout elsewhere isn't news.
+            let wanted = loadouts.filter { result.order[$0.key]?.contains(slug) == true }
+            for mode in wanted.keys { result.parsed[mode, default: 0] += 1 }
+            await found(slug, wanted)
+        }
+        return result
+    }
+
+    // MARK: - Step 1: discover top-10 slugs from a meta page
+
+    private struct TopWeapon: Decodable {
+        let slug: String
+        let label: String
+
+        var category: String? {
+            switch label {
+            case "Assault Rifle": return "ar"
+            case "SMG":           return "smg"
+            case "LMG":           return "lmg"
+            case "Shotgun":       return "shotgun"
+            case "Sniper", "Sniper Rifle", "Marksman", "Marksman Rifle": return "sniper"
+            case "Pistol":        return "pistol"
+            case "Melee":         return "melee"
+            default:              return nil
+            }
+        }
+    }
+
+    private func discoverTopSlugs(_ mode: MetaMode) async throws -> [TopWeapon] {
+        try await navigate(to: mode.metaURL)
+        // The class is the label nearest to the link, looked for only as far
+        // up as the element that still holds this one weapon.
+        let script = """
+        (function() {
+            var kinds = /(Assault Rifle|Marksman Rifle|Sniper Rifle|Marksman|Sniper|Shotgun|SMG|LMG|Pistol|Melee)/;
+            var slugOf = function(a) {
+                var m = (a.getAttribute('href') || '').match(/\\/best-loadouts\\/([^\\/?#]+)/);
+                return m ? m[1] : null;
+            };
+            var seen = {}, out = [];
+            var anchors = document.querySelectorAll('a[href*="/best-loadouts/"]');
+            for (var i = 0; i < anchors.length && out.length < \(topN); i++) {
+                var slug = slugOf(anchors[i]);
+                if (!slug || seen[slug]) { continue; }
+                seen[slug] = true;
+                var label = '';
+                for (var e = anchors[i], up = 0; e && up < 6 && !label; e = e.parentElement, up++) {
+                    var others = Array.prototype.some.call(e.querySelectorAll('a[href*="/best-loadouts/"]'), function(a) {
+                        return slugOf(a) !== slug;
+                    });
+                    if (others) { break; }
+                    var m = (e.textContent || '').match(kinds);
+                    if (m) { label = m[1]; }
+                }
+                out.push({ slug: slug, label: label });
+            }
+            return JSON.stringify(out);
         })();
         """
-        let raw = try await evaluate(script)
-        guard let csv = raw as? String, !csv.isEmpty else {
-            throw ScanError.scriptFailed("no slugs found on meta page")
+        guard let json = try await evaluate(script) as? String else {
+            throw ScanError.scriptFailed("no slugs found on \(mode.rawValue) meta page")
         }
-        return csv.split(separator: ",").map(String.init)
+        return try JSONDecoder().decode([TopWeapon].self, from: Data(json.utf8))
     }
 
     // MARK: - Step 2: per-weapon page text

@@ -15,16 +15,14 @@
 //       on-disk cache if present, else the bundled snapshot. NEVER hits
 //       the network itself, so opening the app is instant regardless of
 //       connectivity.
-//    2. refreshInBackground() — does the actual work: drives
-//       WebBrowserLoadoutScanner (WKWebView) to rescan the live top-10
-//       from wzstats.gg, and on success overwrites the disk cache. Called
-//       from two places (see BackgroundRefreshScheduler.swift):
+//    2. scanNow() — does the actual work: drives WebBrowserLoadoutScanner
+//       to rescan both modes' live top 10 from wzstats.gg, saving each
+//       weapon as it's read. Called from three places, all through
+//       BackgroundRefreshScheduler.swift:
 //         a. the BGAppRefreshTask handler, opportunistically, iOS-scheduled
-//         b. once per foreground/launch, as a not-guaranteed-but-likely
-//            top-up since (a) alone isn't reliable enough to depend on
-//    Whichever finishes first updates the cache; the view doesn't need to
-//    know which path produced it, it just re-reads currentLoadouts() (or
-//    you can push the new dict in directly — see the note at the bottom).
+//         b. whenever Grim opens or comes back to the front (6h apart),
+//            since (a) alone isn't reliable enough to depend on
+//         c. "Rescan Now" on the weapons page
 //
 
 import Foundation
@@ -32,19 +30,29 @@ import Foundation
 actor WeaponLoadoutService {
     static let shared = WeaponLoadoutService()
 
-    private let diskCacheURL: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return caches.appendingPathComponent("loadouts_scanned.json")
-    }()
+    private static func cacheFile(_ name: String) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+    }
+
+    /// Resurgence keeps the names it had before there was a second mode.
+    private func loadoutsURL(_ mode: MetaMode) -> URL {
+        Self.cacheFile(mode == .resurgence ? "loadouts_scanned.json" : "loadouts_scanned_\(mode.rawValue).json")
+    }
 
     /// Live top-10 slugs in rank order, as last discovered by a scan.
-    /// Kept separate from `diskCacheURL` since it's replaced wholesale on
+    /// Kept separate from the loadouts since it's replaced wholesale on
     /// every successful scan (unlike attachments, which merge), and has
     /// nothing to do with weapons outside the current top 10.
-    private let orderCacheURL: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return caches.appendingPathComponent("loadouts_rank_order.json")
-    }()
+    private func orderURL(_ mode: MetaMode) -> URL {
+        Self.cacheFile(mode == .resurgence ? "loadouts_rank_order.json" : "loadouts_rank_order_\(mode.rawValue).json")
+    }
+
+    /// slug -> weapon class, and slug -> when its page was last read.
+    private let classesURL = WeaponLoadoutService.cacheFile("loadouts_classes.json")
+    private let scanDatesURL = WeaponLoadoutService.cacheFile("loadouts_scan_dates.json")
+
+    /// The scan that's running, so a second request joins it.
+    private var running: Task<ScanOutcome, Never>?
 
     /// Current season label ("Season 1") as last read by a scan.
     private let seasonCacheURL: URL = {
@@ -64,85 +72,92 @@ actor WeaponLoadoutService {
     /// `currentRankOrder()` returns nil until the next successful scan.
     /// Use to recover from bad data persisted by an earlier parser bug.
     func clearCache() {
-        try? FileManager.default.removeItem(at: diskCacheURL)
-        try? FileManager.default.removeItem(at: orderCacheURL)
-        try? FileManager.default.removeItem(at: seasonCacheURL)
+        let files = MetaMode.allCases.flatMap { [loadoutsURL($0), orderURL($0)] } + [seasonCacheURL, classesURL, scanDatesURL]
+        for file in files { try? FileManager.default.removeItem(at: file) }
     }
 
     // MARK: - Fast path (no network)
 
     /// Best available attachment data, keyed by weapon slug (matches
     /// `WeaponMeta.imageUrl`). Disk cache if a scan has ever succeeded,
-    /// otherwise the bundled fallback. Safe to call on every launch.
-    func currentLoadouts() -> [String: [WeaponAttachment]] {
-        loadFromDisk() ?? Self.bundledFallback
+    /// otherwise the bundled fallback (Resurgence only). Safe to call on
+    /// every launch.
+    func currentLoadouts(_ mode: MetaMode) -> [String: [WeaponAttachment]] {
+        loadFromDisk(mode) ?? Self.fallback(mode)
     }
 
     /// Live top-10 slugs in rank order, as of the last successful scan.
     /// `nil` if no scan has ever completed on-device — callers should
     /// fall back to whatever static ordering they already have (e.g. the
     /// bundled `metaWeapons` order) rather than treating `nil` as "empty".
-    func currentRankOrder() -> [String]? {
-        loadOrderFromDisk()
+    func currentRankOrder(_ mode: MetaMode) -> [String]? {
+        readJSON([String].self, from: orderURL(mode))
+    }
+
+    /// slug -> "ar", "smg"... for weapons whose meta page said it.
+    func currentClasses() -> [String: String] {
+        readJSON([String: String].self, from: classesURL) ?? [:]
     }
 
     // MARK: - Slow path (does the actual scanning)
 
-    /// Runs the WKWebView scan and persists whatever it finds. Merges
-    /// into the existing cache rather than replacing it wholesale, so a
-    /// partial scan (some weapon pages failed/timed out this round)
-    /// doesn't regress weapons that scanned fine last time.
-    @discardableResult
-    func refreshInBackground() async -> [String: [WeaponAttachment]] {
-        await scanNow().loadouts
+    /// What a scan produced: the modes whose list and at least one loadout
+    /// were read. Empty when the scan found nothing at all (offline, wzstats
+    /// down, markup broke discovery) — callers should NOT stamp the 6h
+    /// throttle in that case, or a failed scan would block retries for hours.
+    struct ScanOutcome: Sendable {
+        let modes: Set<MetaMode>
+        var succeeded: Bool { !modes.isEmpty }
     }
 
-    /// What a scan produced. `succeeded` is false when the scan found
-    /// nothing at all (offline, wzstats down, markup broke discovery) —
-    /// callers should NOT stamp the 6h throttle in that case, or a failed
-    /// scan would block retries for hours.
-    struct ScanOutcome {
-        let loadouts: [String: [WeaponAttachment]]
-        let succeeded: Bool
-    }
-
-    /// Same work as `refreshInBackground()`, but reports whether the scan
-    /// actually succeeded.
+    /// Runs a full scan, or joins the one already running. Each weapon is
+    /// saved as soon as it's read, merged into the existing cache rather than
+    /// replacing it, so a partial scan doesn't lose anything.
     func scanNow() async -> ScanOutcome {
+        if let running { return await running.value }
+        let task = Task { await self.runScan() }
+        running = task
+        let outcome = await task.value
+        running = nil
+        return outcome
+    }
+
+    private func runScan() async -> ScanOutcome {
         let scanner = await WebBrowserLoadoutScanner()
-        let scanResult = await scanner.scanTopTen()
-        if let season = scanResult.season {
+        let dates = readJSON([String: Date].self, from: scanDatesURL) ?? [:]
+        let result = await scanner.scan(lastScanned: dates) { slug, loadouts in
+            await self.store(loadouts, for: slug)
+        }
+
+        if let season = result.season {
             try? season.write(to: seasonCacheURL, atomically: true, encoding: .utf8)
         }
-        guard !scanResult.attachments.isEmpty else {
-            // Total failure — keep whatever's already cached, order included.
-            return ScanOutcome(loadouts: loadFromDisk() ?? Self.bundledFallback, succeeded: false)
+        if !result.classes.isEmpty {
+            writeJSON(currentClasses().merging(result.classes) { $1 }, to: classesURL)
         }
+        // A mode counts only if its loadouts parsed too. Order is replaced
+        // wholesale, not merged — it's a full rediscovery of "what's in the
+        // top 10 right now", not a per-slug update.
+        let modes = Set(result.order.keys.filter { (result.parsed[$0] ?? 0) > 0 })
+        for mode in modes { writeJSON(result.order[mode] ?? [], to: orderURL(mode)) }
+        return ScanOutcome(modes: modes)
+    }
 
-        var merged = loadFromDisk() ?? [:]
-        for (slug, attachments) in scanResult.attachments {
+    private func store(_ loadouts: [MetaMode: [WeaponAttachment]], for slug: String) {
+        for (mode, attachments) in loadouts {
+            var merged = loadFromDisk(mode) ?? [:]
             // Sanity check: a parse with fewer attachments than what we
             // already have (cached, or bundled if never scanned) is almost
             // certainly a partial/garbled parse — don't let it overwrite
             // good data. Clear Cache resets this if a loadout really did
             // shrink.
-            if let known = merged[slug] ?? Self.bundledFallback[slug],
-               attachments.count < known.count {
-                continue
-            }
+            if let known = merged[slug] ?? Self.fallback(mode)[slug], attachments.count < known.count { continue }
             merged[slug] = attachments
+            saveToDisk(merged, mode)
         }
-        // Never persist an empty dict: loadFromDisk() would return [:]
-        // instead of nil and mask the bundled fallback.
-        if !merged.isEmpty {
-            saveToDisk(merged)
-        }
-        // Order is replaced wholesale, not merged — it's a full rediscovery
-        // of "what's in the top 10 right now", not a per-slug update.
-        if !scanResult.order.isEmpty {
-            saveOrderToDisk(scanResult.order)
-        }
-        return ScanOutcome(loadouts: merged.isEmpty ? Self.bundledFallback : merged, succeeded: true)
+        var dates = readJSON([String: Date].self, from: scanDatesURL) ?? [:]
+        dates[slug] = Date()
+        writeJSON(dates, to: scanDatesURL)
     }
 
     // MARK: - Disk cache (Codable DTO, since WeaponAttachment itself isn't)
@@ -174,31 +189,29 @@ actor WeaponLoadoutService {
         }
     }
 
-    private func loadFromDisk() -> [String: [WeaponAttachment]]? {
-        guard let data = try? Data(contentsOf: diskCacheURL) else { return nil }
-        guard let decoded = try? JSONDecoder().decode([String: [CachedAttachment]].self, from: data) else {
-            return nil
-        }
-        return decoded.mapValues { $0.map { $0.resolved } }
+    private func readJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 
-    private func saveToDisk(_ loadouts: [String: [WeaponAttachment]]) {
-        let encodable = loadouts.mapValues { $0.map(CachedAttachment.init) }
-        guard let data = try? JSONEncoder().encode(encodable) else { return }
-        try? data.write(to: diskCacheURL, options: .atomic)
+    private func writeJSON<T: Encodable>(_ value: T, to url: URL) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 
-    private func loadOrderFromDisk() -> [String]? {
-        guard let data = try? Data(contentsOf: orderCacheURL) else { return nil }
-        return try? JSONDecoder().decode([String].self, from: data)
+    private func loadFromDisk(_ mode: MetaMode) -> [String: [WeaponAttachment]]? {
+        readJSON([String: [CachedAttachment]].self, from: loadoutsURL(mode))?.mapValues { $0.map(\.resolved) }
     }
 
-    private func saveOrderToDisk(_ order: [String]) {
-        guard let data = try? JSONEncoder().encode(order) else { return }
-        try? data.write(to: orderCacheURL, options: .atomic)
+    private func saveToDisk(_ loadouts: [String: [WeaponAttachment]], _ mode: MetaMode) {
+        writeJSON(loadouts.mapValues { $0.map(CachedAttachment.init) }, to: loadoutsURL(mode))
     }
 
     // MARK: - Bundled fallback
+
+    private static func fallback(_ mode: MetaMode) -> [String: [WeaponAttachment]] {
+        mode == .resurgence ? bundledFallback : [:]
+    }
 
     /// Snapshot of the real Resurgence recommended loadouts as of Jul 25,
     /// 2026 (hand-verified against wzstats.gg). Shown only until the

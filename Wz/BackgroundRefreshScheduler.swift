@@ -10,7 +10,7 @@
 //  BackgroundRefreshScheduler.swift
 //  Grim
 //
-//  Wires WeaponLoadoutService.refreshInBackground() to iOS's background
+//  Wires WeaponLoadoutService.scanNow() to iOS's background
 //  task scheduler, plus a foreground top-up on every launch/foreground
 //  since BGAppRefreshTask execution is opportunistic — iOS decides if and
 //  when it actually runs, based on usage patterns, battery, etc. Don't
@@ -91,25 +91,15 @@ final class BackgroundRefreshScheduler {
         scheduleNextRefresh()
 
         let work = Task { @MainActor in
-            markAttempted()
-            let outcome = await WeaponLoadoutService.shared.scanNow()
-            if outcome.succeeded {
-                let order = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-                // This is the one path that runs while the app is genuinely
-                // closed, not just backgrounded momentarily — the exact case
-                // the local notification in LoadoutChangeMonitor exists for.
-                LoadoutChangeMonitor.shared.check(current: outcome.loadouts, weapons: metaWeapons)
-                LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
-            }
-            await WeaponRosterStore.shared.refresh()
-            // After expiry iOS has already been told we're done: don't stamp the
-            // refresh as complete, start more work, or complete the task twice.
+            // What was read before iOS cuts this short is already saved, and
+            // the weapons it didn't reach come first next time.
+            let succeeded = await scan()
+            // After expiry iOS has already been told we're done: don't start
+            // more work, or complete the task twice.
             guard !Task.isCancelled else { return }
-            // A failed scan must not start the 6h throttle.
-            if outcome.succeeded { markRefreshed() }
             // Google Drive auto sync (self-gated: toggle on, signed in, 24 h elapsed).
             await DriveSyncEngine.shared.autoSyncIfDue()
-            if !Task.isCancelled { task.setTaskCompleted(success: outcome.succeeded) }
+            if !Task.isCancelled { task.setTaskCompleted(success: succeeded) }
         }
 
         task.expirationHandler = {
@@ -118,15 +108,44 @@ final class BackgroundRefreshScheduler {
         }
     }
 
-    // MARK: - Foreground top-up
+    // MARK: - Scanning
 
-    /// Call from your root view's `.task` (or scenePhase == .active).
-    /// Skips the network entirely if a scan already ran recently — this
-    /// is a top-up for when the background task hasn't fired yet (e.g.
-    /// right after install), not a full refresh on every single open.
+    /// The one way to scan: reads wzstats, refreshes what the app shows, and
+    /// tells LoadoutChangeMonitor about each mode that was read. Joins a scan
+    /// that's already running. → whether it read anything.
+    @discardableResult
+    func scan() async -> Bool {
+        if let running { return await running.value }
+        let task = Task { @MainActor in await self.runScan() }
+        running = task
+        let succeeded = await task.value
+        running = nil
+        return succeeded
+    }
+
+    private var running: Task<Bool, Never>?
+
+    private func runScan() async -> Bool {
+        UserDefaults.standard.set(Date(), forKey: lastAttemptDefaultsKey)
+        let service = WeaponLoadoutService.shared, roster = WeaponRosterStore.shared
+        let outcome = await service.scanNow()
+        await roster.refresh()
+        for mode in MetaMode.allCases where outcome.modes.contains(mode) {
+            let weapons = roster.weapons(for: mode)
+            LoadoutChangeMonitor.shared.check(mode, current: await service.currentLoadouts(mode), weapons: weapons)
+            LoadoutChangeMonitor.shared.checkRankChanges(mode, current: roster.order[mode] ?? [], weapons: weapons)
+        }
+        // A failed scan must not start the 6h throttle.
+        if outcome.succeeded { UserDefaults.standard.set(Date(), forKey: lastRefreshDefaultsKey) }
+        return outcome.succeeded
+    }
+
+    /// Called whenever Grim becomes active, and by the weapons page. Skips
+    /// the network entirely if a scan already ran recently; if one is
+    /// running, waits for it.
     func refreshOnForegroundIfNeeded() async {
-        if let last = UserDefaults.standard.object(forKey: lastRefreshDefaultsKey) as? Date,
-           Date().timeIntervalSince(last) < minimumRefreshInterval {
+        if let running { _ = await running.value; return }
+        if let last = lastRefreshDate, Date().timeIntervalSince(last) < minimumRefreshInterval {
             return
         }
         // Last scan failed (or never succeeded): back off briefly instead of
@@ -135,42 +154,15 @@ final class BackgroundRefreshScheduler {
            Date().timeIntervalSince(attempt) < failureRetryInterval {
             return
         }
-        markAttempted()
-        let outcome = await WeaponLoadoutService.shared.scanNow()
-        if outcome.succeeded {
-            let order = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-            LoadoutChangeMonitor.shared.check(current: outcome.loadouts, weapons: metaWeapons)
-            LoadoutChangeMonitor.shared.checkRankChanges(current: order, weapons: metaWeapons)
-        }
-        await WeaponRosterStore.shared.refresh()
-        // Only a successful scan starts the 6h throttle.
-        if outcome.succeeded { markRefreshed() }
-    }
-
-    private func markRefreshed() {
-        UserDefaults.standard.set(Date(), forKey: lastRefreshDefaultsKey)
-    }
-
-    private func markAttempted() {
-        UserDefaults.standard.set(Date(), forKey: lastAttemptDefaultsKey)
+        await scan()
     }
 
     // MARK: - Last-refresh timestamp (for UI display)
 
-    /// When any scan — background task, foreground top-up, or a manual
-    /// unthrottled scan via `markManualRefresh()` — last completed on this
-    /// device. `nil` if that has never happened, which callers should show
-    /// distinctly (e.g. "Never") rather than defaulting to "just now".
+    /// When any scan — background, foreground or manual — last succeeded on
+    /// this device. `nil` if that has never happened, which callers should
+    /// show distinctly rather than defaulting to "just now".
     var lastRefreshDate: Date? {
         UserDefaults.standard.object(forKey: lastRefreshDefaultsKey) as? Date
-    }
-
-    /// Call after a manual scan that bypassed `refreshOnForegroundIfNeeded()`
-    /// (e.g. the UI's unthrottled "rescan now" button), so `lastRefreshDate`
-    /// and the 6h throttle both reflect that a scan just happened — without
-    /// this, the very next foreground open would immediately rescan again.
-    func markManualRefresh() {
-        Task { await WeaponRosterStore.shared.refresh() }
-        markRefreshed()
     }
 }

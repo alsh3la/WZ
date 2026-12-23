@@ -85,6 +85,11 @@ struct Wz: App {
                 // Bookmarks saved from the share sheet while Grim was closed.
                 Task { @MainActor in BookmarkStore.shared.importPending() }
                 DropSession.shared.appBecameActive()
+                // Weapon loadouts: at most every 6 h, and a moment after opening.
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    await BackgroundRefreshScheduler.shared.refreshOnForegroundIfNeeded()
+                }
             }
             if newPhase == .background {
                 // BGTaskScheduler only holds one pending request per
