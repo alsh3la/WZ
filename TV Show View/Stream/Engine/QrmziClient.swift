@@ -269,6 +269,9 @@ public actor QrmziClient {
         persist()
     }
 
+    /// `link` = the add-on id used in stored keys (its manifest link).
+    public func isInstalled(_ link: String) -> Bool { saved.contains { $0.url.absoluteString == link } }
+
     public func setEnabled(_ enabled: Bool, manifestURL: URL) {
         guard let i = saved.firstIndex(where: { $0.url == manifestURL }) else { return }
         saved[i].enabled = enabled

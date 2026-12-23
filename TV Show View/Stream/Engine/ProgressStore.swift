@@ -12,6 +12,11 @@ public final class ProgressStore: @unchecked Sendable {
         /// Set by `markUnwatched`: a "reset" record that beats an older watched copy on another device.
         /// nil for normal entries (and for files written before this existed).
         public var reset: Bool? = nil
+        /// Watched before and being watched again: keeps its watched mark but has a position to resume.
+        public var rewatching: Bool? = nil
+
+        /// Part-way through (for the first time or again).
+        public var canResume: Bool { position >= 10 && (!watched || rewatching == true) }
     }
 
     private let store: GrimStore
@@ -40,9 +45,9 @@ public final class ProgressStore: @unchecked Sendable {
         return entries[episodeID]
     }
 
-    /// 0 when unseen, already watched, or only a few seconds in.
+    /// 0 when unseen, finished, or only a few seconds in.
     public func resumePosition(for episodeID: String) -> TimeInterval {
-        guard let e = entry(for: episodeID), !e.watched, e.position >= 10 else { return 0 }
+        guard let e = entry(for: episodeID), e.canResume else { return 0 }
         return e.position
     }
 
@@ -55,9 +60,11 @@ public final class ProgressStore: @unchecked Sendable {
         guard position.isFinite, duration.isFinite, duration > 0 else { return }
         lock.lock()
         let old = entries[id]
+        let atEnd = position / duration >= 0.92 || duration - position <= 10
         let watched = position / duration >= 0.92 || (old?.watched ?? false)
         entries[id] = Entry(position: position, duration: duration, watched: watched, updated: Date(),
-                            reset: watched ? nil : old?.reset)
+                            reset: watched ? nil : old?.reset,
+                            rewatching: watched && !atEnd ? true : nil)
         persistLocked()
         lock.unlock()
     }
@@ -94,6 +101,7 @@ public final class ProgressStore: @unchecked Sendable {
         var e = entries[id] ?? Entry(position: 0, duration: 0, watched: true, updated: Date())
         e.watched = true
         e.reset = nil   // a new watch replaces the "unwatched" tombstone
+        e.rewatching = nil
         e.updated = Date()
         entries[id] = e
         persistLocked()
@@ -115,6 +123,7 @@ public final class ProgressStore: @unchecked Sendable {
             var e = entries[id] ?? Entry(position: 0, duration: 0, watched: true, updated: now)
             e.watched = true
             e.reset = nil
+            e.rewatching = nil
             e.updated = now
             entries[id] = e
         }
@@ -132,6 +141,27 @@ public final class ProgressStore: @unchecked Sendable {
         }
         persistLocked()
         lock.unlock()
+    }
+
+    /// The add-on's link changed: its records follow (the newer one wins if both links have one).
+    func moveAddon(from old: String, to new: String) {
+        lock.lock(); defer { lock.unlock() }
+        var changed = false
+        for (k, value) in entries {
+            guard let moved = AddonMove.key(k, from: old, to: new) else { continue }
+            changed = true
+            entries[k] = nil
+            guard var there = entries[moved] else { entries[moved] = value; continue }
+            if value.updated > there.updated {
+                let seen = there.watched && value.reset != true
+                there = value
+                there.watched = there.watched || seen
+            } else if value.watched, there.reset != true {
+                there.watched = true
+            }
+            entries[moved] = there
+        }
+        if changed { persistLocked() }
     }
 
     public func clear(_ id: String) {

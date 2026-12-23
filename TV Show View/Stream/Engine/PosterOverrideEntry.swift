@@ -70,6 +70,13 @@ final class PosterOverrideStore {
         changed()
     }
 
+    /// The add-on's link changed: keep its records under the new one.
+    func moveAddon(from old: String, to new: String) {
+        guard let moved = AddonMove.records(records, from: old, to: new, id: \.id, updated: \.updated) else { return }
+        records = moved
+        persist()
+    }
+
     // MARK: Sync
 
     /// Copy of every record (resets included), for Drive sync.

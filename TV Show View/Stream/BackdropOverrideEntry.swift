@@ -57,6 +57,13 @@ final class BackdropOverrideStore {
         NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
     }
 
+    /// The add-on's link changed: keep its records under the new one.
+    func moveAddon(from old: String, to new: String) {
+        guard let moved = AddonMove.records(records, from: old, to: new, id: \.id, updated: \.updated) else { return }
+        records = moved
+        persist()
+    }
+
     func snapshot() -> [BackdropOverrideEntry] { Array(records.values) }
 
     func merge(_ remote: [BackdropOverrideEntry]) {

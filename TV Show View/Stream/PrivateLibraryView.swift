@@ -132,6 +132,18 @@ final class FavoritesStore {
         NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
     }
 
+    /// The add-on's link changed: keep its titles under the new one.
+    func moveAddon(from old: String, to new: String) {
+        let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.updated >= b.updated ? a : b })
+        guard let moved = AddonMove.records(byID, from: old, to: new, id: \.id, updated: \.updated) else { return }
+        records = moved.values.map { e in
+            var e = e
+            if e.addonID == old { e.addonID = new }
+            return e
+        }
+        persist()
+    }
+
     /// Copy of every record (removals included), for Drive sync.
     func snapshot() -> [FavoriteEntry] { records }
 
@@ -270,6 +282,20 @@ final class CollectionsStore {
 
     func toggle(_ itemID: String, in id: String) {
         if contains(itemID, in: id) { remove(itemID, from: id) } else { add(itemID, to: id) }
+    }
+
+    /// The add-on's link changed: point at the moved favorites.
+    func moveAddon(from old: String, to new: String) {
+        var changed = false
+        for i in records.indices where records[i].itemIDs.contains(where: { $0.hasPrefix(old + "|") }) {
+            var seen = Set<String>()
+            records[i].itemIDs = records[i].itemIDs
+                .map { AddonMove.key($0, from: old, to: new) ?? $0 }
+                .filter { seen.insert($0).inserted }
+            records[i].updated = Date()
+            changed = true
+        }
+        if changed { persist() }
     }
 
     // MARK: Sync

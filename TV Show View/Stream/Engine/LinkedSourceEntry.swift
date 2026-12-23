@@ -83,6 +83,20 @@ final class LinkedSourceStore {
         changed()
     }
 
+    /// The add-on's link changed: titles opened from it, and titles that borrow from it, follow.
+    func moveAddon(from old: String, to new: String) {
+        let moved = AddonMove.records(records, from: old, to: new, id: \.id, updated: \.updated)
+        var out = moved ?? records
+        var changed = moved != nil
+        for (k, r) in out where r.addonID == old {
+            out[k]?.addonID = new
+            changed = true
+        }
+        guard changed else { return }
+        records = out
+        persist()
+    }
+
     func snapshot() -> [LinkedSourceEntry] { Array(records.values) }
 
     func merge(_ remote: [LinkedSourceEntry]) {
