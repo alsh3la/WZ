@@ -247,7 +247,7 @@ private struct ContinueCard: View {
 
         VStack(alignment: .leading, spacing: 8) {
             // PosterImage shows the first letter of the title when the URL is nil or fails to load.
-            PosterImage(url: hub.posters.url(for: entry.id) ?? entry.cardImage, title: entry.name)
+            PosterImage(url: hub.posters.url(for: entry.id) ?? entry.cardImage, title: entry.name, item: entry.catalogItem)
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .overlay(alignment: .bottom) {
                     if ratio > 0 {

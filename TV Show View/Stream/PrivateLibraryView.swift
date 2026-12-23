@@ -761,6 +761,7 @@ private struct UnwatchedBadge: View {
             if let hit = LibraryDetailCache.details[item.id] { detail = hit; return }
             guard let loaded = try? await hub.client.detail(for: item) else { return }
             LibraryDetailCache.details[item.id] = loaded
+            PosterFinder.shared.learn(loaded.poster, for: item.id)
             detail = loaded
         }
     }
