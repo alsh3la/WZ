@@ -23,29 +23,18 @@ struct DiscoverView: View {
     @State private var showMetadata = false
     @State private var showTrakt = false   // Trakt settings sheet
     @State private var showStorage = false
+    @State private var searchOpen = false   // the field slides open from the header's search button
     @FocusState private var searchFocused: Bool
-
-    // Trial designs (DiscoverDesigns.swift). `.current` is the screen as it always was.
-    @AppStorage(DiscoverDesign.storageKey) private var design = DiscoverDesign.current
-    @State private var starter = ContinueStarter()
-    @State private var searchOpen = false
-    @State private var selectedRow: String?
-    @State private var stageDeck: String?
-    @State private var stageCentered: String?
-    @State private var screenHeight: CGFloat = 700
 
     var body: some View {
         ZStack {
             AppHeaderTheme.backgroundView()
-            if design == .stage, !search.isActive { stageBackdrop }
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if design == .current { header } else { trialHeader }
-                    if design == .current || searchOpen || search.isActive { searchField }
+                    header
+                    if searchOpen { searchField }
                     if search.isActive {
                         SearchResultsView(model: search)
-                    } else if design != .current {
-                        trialContent
                     } else {
                         if !hub.history.entries.isEmpty { ContinueRail(entries: hub.history.entries) }
                         TVCalUpcomingRail()   // favorites airing in the next 7 days (Trakt / TVMaze); hidden when empty
@@ -53,9 +42,8 @@ struct DiscoverView: View {
                     }
                 }
                 .padding(.top, 12)
-                .padding(.bottom, 40 + bottomInset + (showsDock ? ContinueDock.height : 0))   // last rail scrolls clear of the tab bar
+                .padding(.bottom, 40 + bottomInset)   // last rail scrolls clear of the tab bar
             }
-            .id(design)
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .refreshable {   // pull down: reload rails now; manifests re-check in the background
@@ -65,22 +53,6 @@ struct DiscoverView: View {
                 }
                 await discover.refresh()   // returns when the first rail has content, not when the slowest add-on answers
             }
-            if showsDock {
-                VStack {
-                    Spacer()
-                    ContinueDock(entries: hub.history.entries, starter: starter)
-                        .padding(.bottom, 10 + bottomInset)
-                }
-                .ignoresSafeArea(.keyboard)
-            }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
-        .onDisappear { starter.cancel() }
-        .alert("Couldn't start \(starter.failedName ?? "this title")",
-               isPresented: Binding(get: { starter.failedName != nil }, set: { if !$0 { starter.failedName = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Its add-on didn't answer. Tap the poster to open the title and try from there.")
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: hub.catalogVersion) { await discover.load(force: hub.catalogVersion > 0) }
@@ -94,7 +66,7 @@ struct DiscoverView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 0) {   // four buttons fit next to the full-size title
             VStack(alignment: .leading, spacing: 4) {
                 AppHeaderTheme.eyebrowText("STREAMING")
                 Text("Discover")
@@ -104,7 +76,11 @@ struct DiscoverView: View {
                     .minimumScaleFactor(0.5)
             }
             Spacer()
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Button { toggleSearch() } label: { headerIcon("magnifyingglass", tinted: searchOpen) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(searchOpen ? "Close search" : "Search")
+
                 NavigationLink(value: LibraryRoute()) {
                     headerIcon("heart.fill", tinted: !hub.favorites.entries.isEmpty)
                 }
@@ -119,7 +95,10 @@ struct DiscoverView: View {
 
                 // Trakt and API keys share one menu. Tinted once a Trakt account is connected.
                 Menu {
-                    settingsItems
+                    Button { showTrakt = true } label: { Label("Trakt", systemImage: "arrow.triangle.2.circlepath") }
+                    Button { showAPIs = true } label: { Label("API Keys", systemImage: "key.fill") }
+                    Button { showMetadata = true } label: { Label("Metadata", systemImage: "film") }
+                    Button { showStorage = true } label: { Label("Storage", systemImage: "internaldrive") }
                 } label: {
                     headerIcon("gearshape.fill", tinted: TraktAuthManager.shared.isConnected)
                 }
@@ -129,59 +108,9 @@ struct DiscoverView: View {
         .padding(.horizontal, 16)
     }
 
-    @ViewBuilder private var settingsItems: some View {
-        Button { showTrakt = true } label: { Label("Trakt", systemImage: "arrow.triangle.2.circlepath") }
-        Button { showAPIs = true } label: { Label("API Keys", systemImage: "key.fill") }
-        Button { showMetadata = true } label: { Label("Metadata", systemImage: "film") }
-        Button { showStorage = true } label: { Label("Storage", systemImage: "internaldrive") }
-        Divider()
-        Picker(selection: $design) {
-            ForEach(DiscoverDesign.allCases) { d in Label(d.title, systemImage: d.symbol).tag(d) }
-        } label: {
-            Label("Discover Design", systemImage: "paintbrush")
-        }
-        .pickerStyle(.menu)
-    }
-
-    // MARK: Trial designs
-
-    private var showsDock: Bool { design == .wall && !search.isActive && !searchFocused && !hub.history.entries.isEmpty }
-
-    /// Search is an icon, and the add-ons button moves into the settings menu.
-    private var trialHeader: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                AppHeaderTheme.eyebrowText("STREAMING")
-                Text("Discover")
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-            }
-            Spacer()
-            HStack(spacing: 8) {
-                Button { toggleSearch() } label: { headerIcon("magnifyingglass", tinted: searchOpen || search.isActive) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Search")
-                NavigationLink(value: LibraryRoute()) {
-                    headerIcon("heart.fill", tinted: !hub.favorites.entries.isEmpty)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("My Private Library")
-                Menu {
-                    Button { showAddons = true } label: { Label("Add-ons", systemImage: "puzzlepiece.extension") }
-                    settingsItems
-                } label: {
-                    headerIcon("ellipsis", tinted: TraktAuthManager.shared.isConnected)
-                }
-                .accessibilityLabel("Add-ons and settings")
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-
+    /// Opens the field with the keyboard up; closing it also clears the search.
     private func toggleSearch() {
-        if searchOpen || search.isActive {
+        if searchOpen {
             search.query = ""
             searchFocused = false
             withAnimation(.easeOut(duration: 0.2)) { searchOpen = false }
@@ -189,60 +118,6 @@ struct DiscoverView: View {
             withAnimation(.easeOut(duration: 0.2)) { searchOpen = true }
             searchFocused = true
         }
-    }
-
-    @ViewBuilder private var trialContent: some View {
-        let entries = hub.history.entries
-        if design == .stage {
-            if !entries.isEmpty || discover.rows.contains(where: { !$0.items.isEmpty }) {
-                StageView(entries: entries, rows: discover.rows, starter: starter, deckID: $stageDeck,
-                          centered: $stageCentered, posterWidth: stagePosterWidth)
-            } else {
-                rails
-            }
-        } else {
-            if design == .resume, !entries.isEmpty { ResumeHero(entries: entries, starter: starter) }
-            TVCalUpcomingRail()
-            if discover.rows.isEmpty {
-                rails   // loading, or no add-ons yet
-            } else {
-                if !discover.unreachable.isEmpty { offlineBanner }
-                CatalogChips(rows: discover.rows, selected: $selectedRow)
-                trialCatalogs
-            }
-        }
-    }
-
-    @ViewBuilder private var trialCatalogs: some View {
-        if let row = discover.rows.first(where: { $0.id == selectedRow }) {
-            if row.items.isEmpty {
-                CatalogRail(row: row) { Task { await discover.retry(row.id) } }   // its loading / error states
-            } else {
-                PosterGrid(items: row.items, more: row.ref)
-            }
-        } else if design == .wall, discover.rows.contains(where: { !$0.items.isEmpty }) {
-            PosterGrid(items: PosterGrid.merged(discover.rows))
-        } else {
-            ForEach(discover.rows) { row in
-                CatalogRail(row: row, shortTitle: DiscoverText.label(row, among: discover.rows)) {
-                    Task { await discover.retry(row.id) }
-                }
-            }
-        }
-    }
-
-    /// As big as fits above the title, the button and the tab bar.
-    private var stagePosterWidth: CGFloat { min(max((screenHeight - bottomInset - 330) / 1.5, 170), 270) }
-
-    private var stageBackdrop: some View {
-        let deck = StageView.deck(stageDeck, entries: hub.history.entries, rows: discover.rows)
-        let current = deck.first { $0.id == stageCentered } ?? deck.first
-        let url = current.flatMap { hub.posters.url(for: $0.id) ?? $0.poster }
-        return BlurredPoster(url: url, title: "", radius: 46, dim: 0.6)
-            .id(url)
-            .transition(.opacity)
-            .animation(.easeInOut(duration: 0.35), value: url)
-            .ignoresSafeArea()
     }
 
     /// Round header button; the library heart picks up the accent color once it has titles.
