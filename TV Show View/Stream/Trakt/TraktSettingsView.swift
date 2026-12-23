@@ -217,7 +217,7 @@ struct TraktSettingsView: View {
             VStack(spacing: 0) {
                 toggleRow("Sync Watch History", "Watched movies and episodes", $prefs.syncHistory)
                 divider
-                toggleRow("Sync Watchlist", "Two-way with Favorites", $prefs.syncWatchlist)
+                toggleRow("Sync Watchlist", "Adds both ways, never removes a favorite", $prefs.syncWatchlist)
                 divider
                 toggleRow("Sync Playback Progress", "Continue Watching and resume points", $prefs.syncProgress)
                 divider

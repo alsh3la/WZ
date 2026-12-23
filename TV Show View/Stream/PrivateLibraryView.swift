@@ -89,6 +89,11 @@ final class FavoritesStore {
         records.filter { !$0.removed }.sorted { $0.added > $1.added }
     }
 
+    /// Titles that left the Library in the last 180 days, latest first.
+    var removedEntries: [FavoriteEntry] {
+        records.filter(\.removed).sorted { $0.updated > $1.updated }
+    }
+
     @ObservationIgnored private let store: GrimStore
 
     init(store: GrimStore = .shared) {
@@ -377,10 +382,13 @@ struct PrivateLibraryView: View {
     @State private var editor: NameEditor?
     @State private var draftName = ""
     @State private var deleteTarget: LibraryCollection?
+    /// "Clear List" hides older removals here; their records stay, since sync needs them.
+    @AppStorage("library.removed.hiddenBefore") private var removedHiddenBefore = 0.0
 
     enum Filter: Hashable {
         case all, shows, movies
         case collection(String)   // LibraryCollection.id
+        case removed              // recently removed titles, to bring back
     }
 
     /// The name dialog: a new collection (optionally adding one title to it) or a rename.
@@ -394,7 +402,12 @@ struct PrivateLibraryView: View {
     /// A deleted collection can't stay selected.
     private var activeFilter: Filter {
         if case .collection(let id) = filter, hub.collections.collection(id) == nil { return .all }
+        if filter == .removed, recentlyRemoved.isEmpty { return .all }
         return filter
+    }
+
+    private var recentlyRemoved: [FavoriteEntry] {
+        hub.favorites.removedEntries.filter { $0.updated.timeIntervalSince1970 > removedHiddenBefore }
     }
 
     private var visible: [FavoriteEntry] {
@@ -406,6 +419,7 @@ struct PrivateLibraryView: View {
         case .collection(let id):
             let ids = Set(hub.collections.collection(id)?.itemIDs ?? [])
             return all.filter { ids.contains($0.id) }
+        case .removed: return recentlyRemoved
         }
     }
 
@@ -425,7 +439,7 @@ struct PrivateLibraryView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(BS.tertiary)
                     .padding(.horizontal, 4)
-                grid
+                if activeFilter == .removed { removedGrid } else { grid }
             }
             Color.clear.frame(height: bottomInset)   // last row scrolls clear of the tab bar
         }
@@ -465,6 +479,7 @@ struct PrivateLibraryView: View {
         case .shows: return "No favorite TV shows yet."
         case .movies: return "No favorite movies yet."
         case .collection: return "Nothing in this collection yet. Press and hold a title and choose Add to Collection."
+        case .removed: return "Nothing was removed."
         }
     }
 
@@ -566,6 +581,10 @@ struct PrivateLibraryView: View {
                     }
                 }
                 ChipButton(title: "+ New", isSelected: false) { draftName = ""; editor = .create(adding: nil) }
+                let gone = recentlyRemoved.count
+                if gone > 0 {
+                    ChipButton(title: "Removed · \(gone)", isSelected: activeFilter == .removed) { filter = .removed }
+                }
             }
         }
     }
@@ -593,6 +612,40 @@ struct PrivateLibraryView: View {
             filter = .collection(c.id)
         case .rename(let id):
             hub.collections.rename(id, to: draftName)
+        }
+    }
+
+    // MARK: Recently removed
+
+    private var removedGrid: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Button { withAnimation { removedHiddenBefore = Date().timeIntervalSince1970 } } label: {
+                Text("Clear List")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BS.link)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(.plain)
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(visible) { entry in
+                    VStack(spacing: 8) {
+                        PosterCard(item: entry.catalogItem, menu: false).opacity(0.6)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation { hub.favorites.add(entry.catalogItem) }
+                        } label: {
+                            Text("Restore")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(Capsule().fill(BS.toggleTint))
+                        }
+                        .buttonStyle(CardPressStyle())
+                        .accessibilityLabel("Restore \(entry.name)")
+                    }
+                }
+            }
         }
     }
 

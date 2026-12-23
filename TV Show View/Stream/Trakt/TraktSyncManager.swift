@@ -307,15 +307,15 @@ final class TraktSyncManager {
             }
         }
 
+        // A favorite is never removed because Trakt's watchlist no longer has it: Trakt takes a show off the
+        // watchlist by itself as soon as one episode is watched (and may not accept a title at all), so "gone
+        // there" doesn't mean the user removed it. It is remembered, so it isn't pushed again on every sync.
         var addRemote: [(imdb: String, kind: TraktMediaKind)] = []
-        var removeLocal: [FavoriteEntry] = []
+        var goneThere = Set<String>()
         for (key, item) in live where remote[key] == nil {
-            // Gone from Trakt, untouched since the last sync, AND Trakt is known to have had it: removed there.
-            // Anything else (newer than the last sync, or merged in from another device via Drive and never
-            // seen on Trakt) is a local addition to push, never a deletion.
             if let last = lastSync, item.entry.updated <= last,
                cache.watchlistKeys?.contains(key) == true {
-                removeLocal.append(item.entry)
+                goneThere.insert(key)
             } else {
                 addRemote.append((item.imdb, item.kind))
             }
@@ -331,12 +331,11 @@ final class TraktSyncManager {
                 addonName: "Trakt"
             ))
         }
-        for entry in removeLocal { hub.favorites.remove(entry.id) }
 
         try await pushWatchlist(addRemote, remove: false)
         try await pushWatchlist(removeRemote, remove: true)
 
-        var known = Set(remote.keys)
+        var known = Set(remote.keys).union(goneThere)
         for a in addRemote { known.insert("\(a.kind.rawValue)|\(a.imdb)") }
         for r in removeRemote { known.remove("\(r.kind.rawValue)|\(r.imdb)") }
         cache.watchlistKeys = known
