@@ -80,8 +80,14 @@ enum DownloadFiles {
 
     static var directory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent(folderName, isDirectory: true)
+        var dir = docs.appendingPathComponent(folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Videos can be downloaded again: keep gigabytes of them out of the iCloud / computer backup.
+        if (try? dir.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup != true {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? dir.setResourceValues(values)
+        }
         return dir
     }
 
@@ -177,6 +183,12 @@ final class DownloadManager {
     @ObservationIgnored private var session: URLSession!
     @ObservationIgnored private let delegate = DownloadSessionDelegate()
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
+    /// Paused tasks still handing over their resume data: record id -> task identifier.
+    @ObservationIgnored private var stopping: [String: Int] = [:]
+    /// Resume was pressed before that data arrived: start as soon as it does, not from zero.
+    @ObservationIgnored private var resumeWhenStopped: Set<String> = []
+    /// Record ids renamed this session (add-on link changed): a callback already on its way may carry the old one.
+    @ObservationIgnored private var renamed: [String: String] = [:]
     @ObservationIgnored private var lastProgressSave = Date.distantPast
     @ObservationIgnored private var backgroundCompletion: (() -> Void)?
     /// Keep this much free space (bytes) after a download.
@@ -245,6 +257,7 @@ final class DownloadManager {
             case .paused, .failed:
                 if r.sourceURL == source.url { resume(id); return }
                 cancelTask(id)   // a different server than before: start over with it
+                forgetStop(id)   // its resume data belongs to the old server
             }
         }
         let record = DownloadRecord(
@@ -265,28 +278,51 @@ final class DownloadManager {
         r.state = .paused
         records[id] = r
         save()
+        resumeWhenStopped.remove(id)
         guard let task = tasks.removeValue(forKey: id) else { return }
+        let taskID = task.taskIdentifier
+        stopping[id] = taskID
         task.cancel(byProducingResumeData: { data in
-            guard let data else { return }
-            try? data.write(to: DownloadFiles.resumeURL(id: id), options: .atomic)
+            Task { @MainActor in DownloadManager.shared.didStop(id: id, taskID: taskID, resumeData: data) }
         })
+    }
+
+    /// A paused task handed over its resume data (or has none).
+    private func didStop(id original: String, taskID: Int, resumeData: Data?) {
+        let id = renamed[original] ?? original
+        guard stopping[id] == taskID else { return }   // deleted, or started over with another server
+        stopping[id] = nil
+        if let resumeData { try? resumeData.write(to: DownloadFiles.resumeURL(id: id), options: .atomic) }
+        guard resumeWhenStopped.remove(id) != nil, let r = records[id], r.state == .downloading else { return }
+        launchFromSavedData(r)
+    }
+
+    private func forgetStop(_ id: String) {
+        stopping[id] = nil
+        resumeWhenStopped.remove(id)
     }
 
     func resume(_ id: String) {
         guard var r = records[id], r.state == .paused || r.state == .failed else { return }
-        let resumeURL = DownloadFiles.resumeURL(id: id)
-        let data = try? Data(contentsOf: resumeURL)
-        try? FileManager.default.removeItem(at: resumeURL)
         r.state = .downloading
         r.error = nil
         records[id] = r
         save()
+        if stopping[id] != nil { resumeWhenStopped.insert(id); return }   // the pause is still finishing
+        launchFromSavedData(r)
+    }
+
+    private func launchFromSavedData(_ r: DownloadRecord) {
+        let resumeURL = DownloadFiles.resumeURL(id: r.id)
+        let data = try? Data(contentsOf: resumeURL)
+        try? FileManager.default.removeItem(at: resumeURL)
         launch(r, resumeData: data)
     }
 
     /// Removes the record and its file (or stops the download).
     func delete(_ id: String) {
         cancelTask(id)
+        forgetStop(id)
         if let name = records[id]?.fileName { try? FileManager.default.removeItem(at: DownloadFiles.url(name)) }
         try? FileManager.default.removeItem(at: DownloadFiles.resumeURL(id: id))
         records[id] = nil
@@ -295,6 +331,29 @@ final class DownloadManager {
 
     func deleteAllFinished() {
         for r in records.values where r.state == .done { delete(r.id) }
+    }
+
+    /// The add-on's link changed: its downloads follow, running ones included.
+    func moveAddon(from old: String, to new: String) {
+        var changed = false
+        for (id, record) in records {
+            guard let moved = AddonMove.key(id, from: old, to: new), records[moved] == nil else { continue }
+            var r = record
+            r.id = moved
+            r.addonID = new
+            records[id] = nil
+            records[moved] = r
+            renamed[id] = moved
+            changed = true
+            if let task = tasks.removeValue(forKey: id) {
+                task.taskDescription = DownloadSessionDelegate.describe(id: moved, niceName: niceName(r))
+                tasks[moved] = task
+            }
+            if let taskID = stopping.removeValue(forKey: id) { stopping[moved] = taskID }
+            if resumeWhenStopped.remove(id) != nil { resumeWhenStopped.insert(moved) }
+            try? FileManager.default.moveItem(at: DownloadFiles.resumeURL(id: id), to: DownloadFiles.resumeURL(id: moved))
+        }
+        if changed { save() }
     }
 
     // MARK: Internals
@@ -339,7 +398,7 @@ final class DownloadManager {
                 var changed = false
                 for (id, task) in live { if self.records[id] != nil { self.tasks[id] = task } else { task.cancel() } }
                 for (id, r) in self.records {
-                    if r.state == .downloading, self.tasks[id] == nil {
+                    if r.state == .downloading, self.tasks[id] == nil, !self.resumeWhenStopped.contains(id) {
                         self.records[id]?.state = .paused
                         changed = true
                     }
@@ -358,7 +417,9 @@ final class DownloadManager {
 
     // MARK: Delegate callbacks (main actor)
 
-    fileprivate func didProgress(id: String, written: Int64, expected: Int64) {
+    fileprivate func didProgress(id original: String, taskID: Int, written: Int64, expected: Int64) {
+        let id = renamed[original] ?? original
+        if let current = tasks[id], current.taskIdentifier != taskID { return }   // an older task of this download
         guard var r = records[id], r.state == .downloading else { return }
         r.bytes = written
         if expected > 0 { r.total = expected }
@@ -378,8 +439,14 @@ final class DownloadManager {
         }
     }
 
-    fileprivate func didFinish(id: String, fileName: String?, size: Int64, error: String?) {
+    fileprivate func didFinish(id original: String, taskID: Int, fileName: String?, size: Int64, error: String?) {
+        let id = renamed[original] ?? original
+        if let current = tasks[id], current.taskIdentifier != taskID {
+            guard fileName != nil else { return }   // an older task failed: the current one goes on
+            current.cancel()                        // it made it to the end after all: nothing left to fetch
+        }
         tasks[id] = nil
+        forgetStop(id)
         guard var r = records[id] else {
             if let fileName { try? FileManager.default.removeItem(at: DownloadFiles.url(fileName)) }
             return
@@ -398,11 +465,13 @@ final class DownloadManager {
         save()
     }
 
-    fileprivate func didFail(id: String, message: String, resumeData: Data?, cancelled: Bool) {
+    fileprivate func didFail(id original: String, taskID: Int, message: String, resumeData: Data?, cancelled: Bool) {
+        let id = renamed[original] ?? original
+        if let current = tasks[id], current.taskIdentifier != taskID { return }   // an older task of this download
+        if stopping[id] == taskID { return }                                      // paused by us: `didStop` handles it
         tasks[id] = nil
-        guard var r = records[id] else { return }
+        guard var r = records[id], r.state == .downloading else { return }        // paused / failed by us: already handled
         if let resumeData { try? resumeData.write(to: DownloadFiles.resumeURL(id: id), options: .atomic) }
-        guard r.state == .downloading else { return }   // paused / failed by us: already handled
         if cancelled { r.state = .paused } else {
             r.state = .failed
             r.error = message
@@ -442,9 +511,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         if due { lastReport[downloadTask.taskIdentifier] = now }
         lock.unlock()
         guard due else { return }
-        let id = info.id
+        let id = info.id, taskID = downloadTask.taskIdentifier
         Task { @MainActor in
-            DownloadManager.shared.didProgress(id: id, written: totalBytesWritten, expected: totalBytesExpectedToWrite)
+            DownloadManager.shared.didProgress(id: id, taskID: taskID, written: totalBytesWritten, expected: totalBytesExpectedToWrite)
         }
     }
 
@@ -476,9 +545,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             }
         }
         lock.lock(); lastReport[downloadTask.taskIdentifier] = nil; lock.unlock()
-        let finalName = fileName, finalSize = size, finalError = failure
+        let finalName = fileName, finalSize = size, finalError = failure, taskID = downloadTask.taskIdentifier
         Task { @MainActor in
-            DownloadManager.shared.didFinish(id: id, fileName: finalName, size: finalSize, error: finalError)
+            DownloadManager.shared.didFinish(id: id, taskID: taskID, fileName: finalName, size: finalSize, error: finalError)
         }
     }
 
@@ -496,10 +565,10 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         default:
             message = ns.localizedDescription
         }
-        let id = info.id
+        let id = info.id, taskID = task.taskIdentifier
         lock.lock(); lastReport[task.taskIdentifier] = nil; lock.unlock()
         Task { @MainActor in
-            DownloadManager.shared.didFail(id: id, message: message, resumeData: resume, cancelled: cancelled)
+            DownloadManager.shared.didFail(id: id, taskID: taskID, message: message, resumeData: resume, cancelled: cancelled)
         }
     }
 

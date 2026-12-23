@@ -350,6 +350,7 @@ enum StreamDriveSync {
 
     static func finishMerge() {
         StreamingHub.shared.didSync(addons: false)
+        Task { await StreamingHub.shared.reapplyAddonMoves() }   // the other device may still use an add-on's old link
     }
 
     // MARK: Push (own files only)

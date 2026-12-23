@@ -157,6 +157,8 @@ final class AddonsModel {
             needsCatalogReload = true
             await load()
             let new = (try? QrmziClient.normalize(link.absoluteString)) ?? link
+            // Progress, favorites, posters… are stored under the link: take them along.
+            StreamingHub.shared.moveAddon(from: old.absoluteString, to: new.absoluteString)
             flash("Configured", for: new)
             return true
         } catch {

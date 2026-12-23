@@ -145,7 +145,7 @@ public actor AddonClient {
     private func loadCatalog(path: String, type: String, id: String, manifest m: AddonManifest, persist: Bool) async throws -> [CatalogItem] {
         let dto: CatalogDTO = try await fetch(url(path), timeout: requestTimeout, retries: 1)
         let catalogName = m.catalogs?.first { $0.type == type && $0.id == id }?.name
-        let items = (dto.metas ?? []).compactMap { m2 -> CatalogItem? in
+        let items = (dto.metas ?? []).compactMap(\.value).compactMap { m2 -> CatalogItem? in
             guard let name = m2.name, !name.isEmpty else { return nil }
             return CatalogItem(itemID: m2.id, type: m2.type ?? type, name: name,
                                poster: .lenient(m2.poster), addonID: manifestURL.absoluteString, addonName: m.name,
@@ -172,11 +172,12 @@ public actor AddonClient {
         guard let meta = dto.meta else { throw AddonError.notFound }
         let mediaType = meta.type ?? type
 
-        let listed = (meta.videos ?? []).enumerated().map { index, v in
-            Episode(
+        let listed = (meta.videos ?? []).compactMap(\.value).enumerated().map { index, v -> Episode in
+            let number = v.episode?.value ?? index + 1
+            return Episode(
                 id: v.id, mediaID: meta.id, type: mediaType,
-                title: v.title ?? v.name ?? "Episode \(v.episode ?? index + 1)",
-                season: v.season ?? 1, number: v.episode ?? index + 1,
+                title: v.title ?? v.name ?? "Episode \(number)",
+                season: v.season?.value ?? 1, number: number,
                 thumbnail: .lenient(v.thumbnail), overview: v.overview
             )
         }
@@ -212,7 +213,7 @@ public actor AddonClient {
         let detail = MediaDetail(
             itemID: meta.id, type: mediaType, name: meta.name ?? "",
             overview: meta.description ?? "", poster: .lenient(meta.poster), background: .lenient(meta.background),
-            genres: meta.genres ?? [], releaseInfo: meta.releaseInfo, episodes: episodes, addonID: manifestURL.absoluteString
+            genres: meta.genres?.value ?? [], releaseInfo: meta.releaseInfo?.value, episodes: episodes, addonID: manifestURL.absoluteString
         )
         detailCache.set(key, detail)
         return detail
@@ -366,7 +367,7 @@ struct CatalogDTO: Decodable {
         let name: String?
         let poster: String?
     }
-    let metas: [Meta]?
+    let metas: [Lossy<Meta>]?
 }
 
 struct MetaDTO: Decodable {
@@ -374,8 +375,8 @@ struct MetaDTO: Decodable {
         let id: String
         let title: String?
         let name: String?
-        let season: Int?
-        let episode: Int?
+        let season: FlexInt?
+        let episode: FlexInt?
         let thumbnail: String?
         let overview: String?
     }
@@ -386,17 +387,37 @@ struct MetaDTO: Decodable {
         let poster: String?
         let background: String?
         let description: String?
-        let genres: [String]?
-        let releaseInfo: String?
-        let videos: [Video]?
+        let genres: Lossy<[String]>?
+        let releaseInfo: FlexString?
+        let videos: [Lossy<Video>]?
     }
     let meta: Meta?
 }
 
-/// Decodes to nil instead of failing, so one odd stream entry can't discard the whole list.
+/// Decodes to nil instead of failing, so one odd entry can't discard the whole list.
 struct Lossy<T: Decodable>: Decodable {
     let value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+/// A whole number an add-on may send as 3, 3.0 or "3". Anything else is nil, not an error.
+struct FlexInt: Decodable {
+    let value: Int?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let i = try? c.decode(Int.self) { value = i }
+        else if let s = try? c.decode(String.self) { value = Int(s.trimmingCharacters(in: .whitespaces)) }
+        else { value = (try? c.decode(Double.self)).flatMap { Int(exactly: $0.rounded()) } }
+    }
+}
+
+/// Text an add-on may send as "2021" or 2021.
+struct FlexString: Decodable {
+    let value: String?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) { value = s } else { value = (try? c.decode(Int.self)).map(String.init) }
+    }
 }
 
 struct StreamDTO: Decodable {

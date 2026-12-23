@@ -36,17 +36,33 @@ final class TraktPreferences: ObservableObject {
 
 // MARK: - ID resolution
 
-/// Maps Grim media to an IMDb id. Never matches by title: the title is only passed to
-/// TVMaze's existing lookup (the same chain PlaybackEngine uses for SkipDB).
-/// Order: the user's pinned IMDb id, the add-on's own id, then TVMaze (series only).
+/// Maps Grim media to an IMDb id, only when it is certain: what comes out is written to the user's Trakt account.
+/// Order: the user's pinned IMDb id, the add-on's own id, a title already confirmed as that show, then TVMaze
+/// (series only), and TVMaze only if the user picked the match or the name is the same. TVMaze's search falls
+/// back to its first hit, which for an Arabic title can be another show entirely.
 @MainActor
 struct TraktMediaResolver {
     func imdbID(itemID: String, title: String, isSeries: Bool) -> String? {
         if let pinned = TMDBStore.shared.imdbOverride(for: itemID) { return pinned }
         if let own = OMDBStore.parseIMDbID(itemID) { return own }
         guard isSeries else { return nil }
+        if let confirmed = StreamingHub.shared.history.confirmedIMDb(for: itemID) { return confirmed }
         let tvmaze = TVMazeStore.shared
-        return tvmaze.show(for: tvmaze.query(showKey: itemID, title: title))?.imdbID
+        let query = tvmaze.query(showKey: itemID, title: title)
+        guard let bundle = tvmaze.bundle(for: query) else { return nil }
+        guard tvmaze.isPinned(for: query) || Self.sameName(title, [bundle.show.name] + bundle.akas.map(\.name)) else { return nil }
+        return bundle.show.imdbID
+    }
+
+    /// Same letters and digits, ignoring case, accents, punctuation and the "مسلسل … الموسم" around Arabic titles.
+    static func sameName(_ title: String, _ names: [String]) -> Bool {
+        func fold(_ s: String) -> String {
+            StreamingHub.bareTitle(s)
+                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .filter { $0.isLetter || $0.isNumber }
+        }
+        let wanted = fold(title)
+        return !wanted.isEmpty && names.contains { fold($0) == wanted }
     }
 
     static func isIMDbID(_ text: String) -> Bool {
