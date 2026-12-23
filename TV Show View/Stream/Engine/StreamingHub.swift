@@ -282,6 +282,9 @@ final class StreamingHub {
         NotificationCenter.default.post(name: .streamSyncDirty, object: nil)   // Drive backup
     }
 
+    /// Rows and rails re-read progress; nothing new to upload.
+    func progressVersionChanged() { progressVersion += 1 }
+
     /// Called after Drive sync merged data in, so rails and rows refresh.
     func didSync(addons: Bool) {
         progressVersion += 1
@@ -295,7 +298,7 @@ final class StreamingHub {
         let real = detail.episodes.filter { !$0.isFiller }
         let list = real.isEmpty ? detail.episodes : real
         let started = list.compactMap { ep -> (Episode, Date)? in
-            guard let e = store.entry(for: ProgressStore.key(detail.addonID, ep.id)), !e.watched, e.position >= 10 else { return nil }
+            guard let e = store.entry(for: ProgressStore.key(detail.addonID, ep.id)), e.canResume else { return nil }
             return (ep, e.updated)
         }
         if let latest = started.max(by: { $0.1 < $1.1 }) { return (latest.0, true) }
@@ -316,7 +319,7 @@ final class StreamingHub {
         // Make sure the latest position is on disk before reading it back.
         engine.progress.save(id: ProgressStore.key(detail.addonID, ep.id), position: engine.position, duration: engine.duration)
         let entry = engine.progress.entry(for: ProgressStore.key(detail.addonID, ep.id))
-        let finished = entry?.watched ?? false
+        let finished = (entry?.watched ?? false) && entry?.rewatching != true   // half-way through a rewatch isn't finished
         // Library file: progress is saved above (resume works), but no Continue Watching tile.
         guard detail.addonID != LocalMediaPlayback.scope else { return }
 
@@ -406,7 +409,7 @@ extension StreamingHub {
     }
 
     /// "مسلسل المنظمة الموسم السابع" -> "المنظمة": the words add-ons put around a title hide it from a search.
-    private static func bareTitle(_ name: String) -> String {
+    static func bareTitle(_ name: String) -> String {
         var t = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.hasPrefix("مسلسل ") { t = String(t.dropFirst("مسلسل ".count)) }
         if let season = t.range(of: " الموسم") { t = String(t[..<season.lowerBound]) }

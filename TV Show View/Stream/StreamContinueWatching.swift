@@ -147,6 +147,22 @@ final class ContinueStore {
         persist()
     }
 
+    /// The add-on's link changed: its cards follow.
+    func moveAddon(from old: String, to new: String) {
+        guard entries.contains(where: { $0.addonID == old }) else { return }
+        entries = Self.deduped(entries.map { e in
+            guard e.addonID == old else { return e }
+            var e = e
+            e.addonID = new
+            e.id = AddonMove.key(e.id, from: old, to: new) ?? e.id
+            return e
+        })
+        persist()
+    }
+
+    /// IMDb id this add-on title was confirmed to be, if any.
+    func confirmedIMDb(for itemID: String) -> String? { knownIMDb[itemID] }
+
     /// Remembers that this add-on title is the show with this IMDb id, and folds its duplicate card away.
     func confirm(itemID: String, isShow imdb: String) {
         knownIMDb[itemID] = imdb

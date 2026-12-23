@@ -37,6 +37,13 @@ final class UpcomingStore {
         if on { off.remove(id) } else { off.insert(id) }
         GrimStore.shared.save(off.sorted(), .upcomingOff)
     }
+
+    func moveAddon(from old: String, to new: String) {
+        let moved = Set(off.map { AddonMove.key($0, from: old, to: new) ?? $0 })
+        guard moved != off else { return }
+        off = moved
+        GrimStore.shared.save(off.sorted(), .upcomingOff)
+    }
 }
 
 enum UpcomingEpisodes {

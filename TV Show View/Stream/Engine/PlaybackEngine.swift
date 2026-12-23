@@ -464,12 +464,9 @@ public final class PlaybackEngine {
         skipLookupDone = false
     }
 
-    /// The show's IMDb id: pinned id, else the add-on's own, else TVMaze's.
+    /// The show's IMDb id, only when it is certain (another show's intro times would skip the wrong part).
     private func skipIMDbID(for ep: Episode) -> String? {
-        if let pinned = TMDBStore.shared.imdbOverride(for: ep.mediaID) { return pinned }
-        if let own = OMDBStore.parseIMDbID(ep.mediaID) { return own }
-        let tvmaze = TVMazeStore.shared
-        return tvmaze.show(for: tvmaze.query(showKey: ep.mediaID, title: titleHint))?.imdbID
+        TraktMediaResolver().imdbID(itemID: ep.mediaID, title: titleHint, isSeries: true)
     }
 
     /// Once per episode, as soon as the stream length is known. No result means the manual button takes over.
@@ -538,6 +535,13 @@ public final class PlaybackEngine {
     private func rememberSource(_ s: StreamSource) {
         preferredSourceKey = s.healthKey
         UserDefaults.standard.set(s.healthKey, forKey: Self.preferredSourceDefaultsKey)
+    }
+
+    /// The add-on's link changed: the remembered server (add-on + site) follows.
+    func moveAddon(from old: String, to new: String) {
+        guard let key = preferredSourceKey, let moved = AddonMove.key(key, from: old, to: new) else { return }
+        preferredSourceKey = moved
+        UserDefaults.standard.set(moved, forKey: Self.preferredSourceDefaultsKey)
     }
 
     public func clearPreferredSource() {
