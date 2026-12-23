@@ -623,71 +623,51 @@
 		};
 		5310F0B23080CF050038990C /* Password Manager */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "Password Manager";
 			sourceTree = "<group>";
 		};
 		532B948E308001D700EB43D5 /* Inspector */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = Inspector;
 			sourceTree = "<group>";
 		};
 		532B949F308004E000EB43D5 /* RSExtension */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = RSExtension;
 			sourceTree = "<group>";
 		};
 		534CAB9C3096BE760027DA51 /* Beta AI */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "Beta AI";
 			sourceTree = "<group>";
 		};
 		534CABCE309C87C50027DA51 /* GameBrain */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = GameBrain;
 			sourceTree = "<group>";
 		};
 		5377B8FD30831F9100F2DE8B /* UserScript */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = UserScript;
 			sourceTree = "<group>";
 		};
 		537DBD41307E62510024134B /* TV Show View */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "TV Show View";
 			sourceTree = "<group>";
 		};
 		538FBF9A30820AF9005AFCAB /* TitleBar */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = TitleBar;
 			sourceTree = "<group>";
 		};
 		539CE26D30BA1FC000C9C109 /* BrowserViewModel */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = BrowserViewModel;
 			sourceTree = "<group>";
 		};
 		53A0C898308C8D13005E3AAE /* IDK */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = IDK;
 			sourceTree = "<group>";
 		};
@@ -709,29 +689,21 @@
 		};
 		53F4D05F3085D2E00019CA91 /* RS TODO */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "RS TODO";
 			sourceTree = "<group>";
 		};
 		53F4D06A3085DA360019CA91 /* Core */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = Core;
 			sourceTree = "<group>";
 		};
 		53F7670A308AE1C500624479 /* Build-in text Editor */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "Build-in text Editor";
 			sourceTree = "<group>";
 		};
 		53FB577E309EEE3700830974 /* RSS Feed */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "RSS Feed";
 			sourceTree = "<group>";
 		};
@@ -1511,9 +1483,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-Grim/Pods-Grim-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-Grim/Pods-Grim-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -1842,7 +1818,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 5.2;
+				MARKETING_VERSION = 5.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2022,7 +1998,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 5.2;
+				MARKETING_VERSION = 5.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.RS.Grim;
 				PRODUCT_NAME = Grim;
 				PROVISIONING_PROFILE_SPECIFIER = "";
