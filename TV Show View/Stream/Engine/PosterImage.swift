@@ -27,15 +27,26 @@ enum PosterMemory {
 struct PosterImage: View {
     let url: URL?
     let title: String
+    /// Given for a title's own poster: when `url` is missing or dead, the add-on's current one is used instead.
+    let item: CatalogItem?
 
     @State private var image: UIImage?
     @State private var failed = false
+    /// The `url` that `image` was loaded for (it may show the add-on's newer poster).
+    @State private var loadedFor: URL?
 
-    init(url: URL?, title: String) {
+    init(url: URL?, title: String, item: CatalogItem? = nil) {
         self.url = url
         self.title = title
-        _image = State(initialValue: url.flatMap { PosterMemory.image(for: $0) })
+        self.item = item
+        let ready = url.flatMap { PosterMemory.image(for: $0) }
+        _image = State(initialValue: ready)
+        _loadedFor = State(initialValue: ready == nil ? nil : url)
     }
+
+    private struct LoadKey: Equatable { let url: URL?; let fresh: URL? }
+    /// Changes when the title page learns a poster, so a bare card behind it fills in.
+    private var loadKey: LoadKey { LoadKey(url: url, fresh: item.flatMap { PosterFinder.shared.known($0.id) }) }
 
     var body: some View {
         Rectangle()
@@ -44,7 +55,7 @@ struct PosterImage: View {
             .clipped()
             .contentShape(Rectangle())
             .accessibilityHidden(true)   // decorative; the title text next to it is what VoiceOver reads
-            .task(id: url) { await load() }
+            .task(id: loadKey) { await load() }
     }
 
     @ViewBuilder private var content: some View {
@@ -57,20 +68,35 @@ struct PosterImage: View {
         }
     }
 
-    /// Memory first (instant), then PosterLoader (disk, then network).
+    /// The card's own link, then the one the title page last saw, then the add-on is asked.
     private func load() async {
-        guard let url else { image = nil; failed = false; return }
-        if let hit = PosterMemory.image(for: url) { image = hit; failed = false; return }
+        if image != nil, loadedFor == url { return }   // already showing this title's poster
         image = nil
         failed = false
-        let loaded = await PosterLoader.load(url.absoluteString)
+        if let url, await show(url) { return }
         guard !Task.isCancelled else { return }
-        if let loaded {
-            PosterMemory.store(loaded, for: url)
-            withAnimation(.easeOut(duration: 0.25)) { image = loaded }
-        } else {
-            failed = true
+        failed = true                                  // the letter, until something better is found
+        guard let item else { return }
+        let known = PosterFinder.shared.known(item.id)
+        if let known, known != url, await show(known) { return }
+        guard !Task.isCancelled else { return }
+        if let found = await PosterFinder.shared.find(item), found != url, found != known, !Task.isCancelled {
+            _ = await show(found)
         }
+    }
+
+    /// Memory first (instant), then PosterLoader (disk, then network). False when the picture can't be loaded.
+    private func show(_ link: URL) async -> Bool {
+        if let hit = PosterMemory.image(for: link) {
+            image = hit; failed = false; loadedFor = url
+            return true
+        }
+        let loaded = await PosterLoader.load(link.absoluteString)
+        guard !Task.isCancelled, let loaded else { return false }
+        PosterMemory.store(loaded, for: link)
+        loadedFor = url
+        withAnimation(.easeOut(duration: 0.25)) { image = loaded; failed = false }
+        return true
     }
 
     private var placeholder: some View {
@@ -93,7 +119,7 @@ struct PosterCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PosterImage(url: hub.posters.url(for: item.id) ?? item.poster, title: item.name)
+            PosterImage(url: hub.posters.url(for: item.id) ?? item.poster, title: item.name, item: item)
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .overlay(alignment: .bottomTrailing) { cornerOverlay }   // before the clip, so the poster rounds its corner
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))

@@ -14,24 +14,20 @@ import SwiftUI
 
 struct CatalogRail: View {
     let row: DiscoverModel.Row
-    /// Trial designs: a short title of its own, without the add-on line under it.
-    var shortTitle: String? = nil
     var onRetry: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(shortTitle ?? row.ref.title)
+                    Text(row.ref.title)
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    if shortTitle == nil {
-                        Text("\(row.ref.addonName) · \(row.ref.type.capitalized)")
-                            .font(.system(size: 12))
-                            .foregroundColor(BS.tertiary)
-                            .lineLimit(1)
-                    }
+                    Text("\(row.ref.addonName) · \(row.ref.type.capitalized)")
+                        .font(.system(size: 12))
+                        .foregroundColor(BS.tertiary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 if row.error != nil, !row.items.isEmpty {   // showing the saved copy
@@ -87,7 +83,7 @@ struct CatalogRail: View {
                         }
                     }
                     ForEach(row.items) { item in
-                        NavigationLink(value: item) { PosterCard(item: shortTitle == nil ? item : item.displayCopy, width: 118) }
+                        NavigationLink(value: item) { PosterCard(item: item, width: 118) }
                             .buttonStyle(CardPressStyle())
                     }
                 }

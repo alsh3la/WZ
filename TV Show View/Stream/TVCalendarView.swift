@@ -496,7 +496,7 @@ struct TVCalendarView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .frame(width: 66)
-                PosterImage(url: hub.posters.url(for: e.item.id) ?? e.item.poster, title: e.showName)
+                PosterImage(url: hub.posters.url(for: e.item.id) ?? e.item.poster, title: e.showName, item: e.item)
                     .frame(width: 40, height: 60)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
@@ -650,7 +650,7 @@ struct TVCalUpcomingRail: View {
     private func card(_ e: TVCalEntry) -> some View {
         NavigationLink(value: e.item) {
             VStack(alignment: .leading, spacing: 4) {
-                PosterImage(url: hub.posters.url(for: e.item.id) ?? e.item.poster, title: e.showName)
+                PosterImage(url: hub.posters.url(for: e.item.id) ?? e.item.poster, title: e.showName, item: e.item)
                     .frame(width: 104, height: 156)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(BS.cardStroke, lineWidth: 1))
