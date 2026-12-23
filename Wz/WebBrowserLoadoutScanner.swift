@@ -84,29 +84,26 @@ final class WebBrowserLoadoutScanner: NSObject {
             for weapon in top { result.classes[weapon.slug] = weapon.category }
         }
 
-        var seen = Set<String>()
-        let slugs = MetaMode.allCases
-            .flatMap { result.order[$0] ?? [] }
-            .filter { seen.insert($0).inserted }
-            .enumerated()
-            .sorted { a, b in
-                let x = lastScanned[a.element] ?? .distantPast, y = lastScanned[b.element] ?? .distantPast
-                return x != y ? x < y : a.offset < b.offset
-            }
-            .map(\.element)
+        var slugs: [String] = []
+        for slug in MetaMode.allCases.flatMap({ result.order[$0] ?? [] }) where !slugs.contains(slug) {
+            slugs.append(slug)
+        }
+        // Longest ago first; Swift's sort keeps equals in rank order.
+        slugs.sort { (lastScanned[$0] ?? .distantPast) < (lastScanned[$1] ?? .distantPast) }
 
         // Plain HTTP first: many times faster than rendering the page. The
-        // web view takes over for good the first time that doesn't work.
-        var plainWorks = true
+        // web view reads what that can't, and all the rest after two misses
+        // (one can be a weapon with no loadout yet).
+        var misses = 0
         for (index, slug) in slugs.enumerated() {
             if index > 0 { try? await Task.sleep(nanoseconds: politeDelayNanoseconds) }
 
             var html: String?
             var loadouts: [MetaMode: [WeaponAttachment]] = [:]
-            if plainWorks {
+            if misses < 2 {
                 html = try? await WarzoneMetaScraper.shared.pageHTML(slug: slug)
                 if let html { loadouts = WarzoneMetaScraper.parseLoadouts(fromHTML: html, slug: slug) }
-                if loadouts.isEmpty { plainWorks = false }
+                if loadouts.isEmpty { misses += 1 }
             }
             if loadouts.isEmpty, let url = URL(string: "https://wzstats.gg/best-loadouts/\(slug)") {
                 do {
