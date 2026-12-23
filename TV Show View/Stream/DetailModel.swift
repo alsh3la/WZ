@@ -143,6 +143,7 @@ struct MediaDetailView: View {
             await model.load(item, client: hub.client)
             if let d = detail { TraktSyncManager.shared.applyRemoteWatched(to: d) }   // watched state from Trakt
             if let d = detail, selectedSeason == nil { selectedSeason = hub.target(for: d).episode.season }
+            if let d = rawDetail { PosterFinder.shared.learn(d.poster, for: item.id) }   // cards of this title use it too
             if let d = rawDetail { hub.prefetchBackdrop(for: d) }   // backdrop ready before Play is tapped
             if let d = rawDetail, d.episodes.count > 1 {   // upcoming episodes come from TVMaze and / or Trakt
                 if TVCalSource.effective(for: d.itemID) != .tvmaze {
