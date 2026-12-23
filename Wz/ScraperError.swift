@@ -30,6 +30,41 @@
 
 import Foundation
 
+// MARK: - Mode
+
+/// The playlists Grim follows. A weapon page on wzstats carries the loadouts
+/// of both, one under the other, so one page load serves the two.
+enum MetaMode: String, CaseIterable, Identifiable, Sendable {
+    case resurgence, multiplayer
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .resurgence:  return "Resurgence"
+        case .multiplayer: return "Multiplayer"
+        }
+    }
+
+    /// The page that ranks this playlist's weapons.
+    var metaURL: URL {
+        switch self {
+        case .resurgence:  return URL(string: "https://wzstats.gg/warzone/meta/resurgence")!
+        case .multiplayer: return URL(string: "https://wzstats.gg/mw4/meta")!
+        }
+    }
+
+    /// Whether `text` is this playlist's section header on a weapon page:
+    /// "Best X Loadout for Warzone Resurgence in Season 1",
+    /// "Best X Loadout for Modern Warfare 4 Multiplayer in Season 1".
+    func isHeader(_ text: String) -> Bool {
+        switch self {
+        case .resurgence:  return text.contains("for Warzone Resurgence in Season")
+        case .multiplayer: return text.contains("Loadout for ") && text.contains(" Multiplayer in Season")
+        }
+    }
+}
+
 // MARK: - Errors
 
 enum ScraperError: Error {
@@ -142,14 +177,32 @@ actor WarzoneMetaScraper {
             .filter { !$0.isEmpty }
     }
 
-    /// Entry point for scanners that have the page's HTML. Parses by tokens
-    /// (name = the token right before its slot token), and only falls back
-    /// to the flat-text regex parser if the token parse finds nothing.
-    static func parseResurgenceLoadout(fromHTML html: String, gunName: String) throws -> [WeaponAttachment] {
-        if let parsed = parseFromTokens(htmlToTokens(html)), !parsed.isEmpty {
-            return parsed
+    /// A weapon page's raw HTML by plain HTTP. The loadouts are in the
+    /// server's own answer, so this is much faster than a web view.
+    func pageHTML(slug: String) async throws -> String {
+        guard let url = URL(string: "https://wzstats.gg/best-loadouts/\(slug)") else {
+            throw ScraperError.badResponse
         }
-        return try parseResurgenceRecommended(from: htmlToText(html), gunName: gunName)
+        let (data, response) = try await session.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) else {
+            throw ScraperError.badResponse
+        }
+        return html
+    }
+
+    /// Every mode's recommended loadout found on one weapon page. A mode the
+    /// page has no loadout for is simply missing.
+    static func parseLoadouts(fromHTML html: String, slug: String) -> [MetaMode: [WeaponAttachment]] {
+        let tokens = htmlToTokens(html)
+        var found: [MetaMode: [WeaponAttachment]] = [:]
+        for mode in MetaMode.allCases {
+            if let parsed = parseFromTokens(tokens, mode: mode), !parsed.isEmpty { found[mode] = parsed }
+        }
+        if found[.resurgence] == nil {
+            found[.resurgence] = try? parseResurgenceRecommended(from: htmlToText(html), gunName: slug)
+        }
+        return found
     }
 
     /// "Season N" read from the Resurgence section header
@@ -182,8 +235,8 @@ actor WarzoneMetaScraper {
     ///   "Up to date for Season N"
     /// The first loadout is the recommended one; a repeated slot means the
     /// alternate loadout started.
-    private static func parseFromTokens(_ tokens: [String]) -> [WeaponAttachment]? {
-        guard let headerIndex = tokens.firstIndex(where: { $0.contains("for Warzone Resurgence in Season") }) else {
+    private static func parseFromTokens(_ tokens: [String], mode: MetaMode) -> [WeaponAttachment]? {
+        guard let headerIndex = tokens.firstIndex(where: { mode.isHeader($0) }) else {
             return nil
         }
 

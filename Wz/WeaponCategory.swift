@@ -414,19 +414,13 @@ struct WarzoneResurgenceMetaView: View {
     @State private var showSortMenu: Bool = false
     @State private var sortBy: SortOption = .pickRate
     @State private var isLoading: Bool = true
-    @State private var lastUpdated: Date = Date()
-    /// Loadouts fetched from WeaponLoadoutService, keyed by the weapon's
-    /// imageUrl/slug. Not used to build `filteredWeapons` anymore —
-    /// `rosterStore.weapons` already carries these overlaid — this is kept
-    /// only as the `current:` payload for LoadoutChangeMonitor, which wants
-    /// a plain `[String: [WeaponAttachment]]`, not `[WeaponMeta]`.
-    @State private var remoteAttachments: [String: [WeaponAttachment]] = [:]
-    /// Live top-10 slugs in rank order (WebBrowserLoadoutScanner's DOM
-    /// discovery order), as of the last successful scan. Empty until then
-    /// — used as a sort-order override in `filteredWeapons` since
-    /// `rosterStore.weapons` keeps each *static* weapon's original
-    /// hardcoded rank, not its live position.
-    @State private var remoteRankOrder: [String] = []
+    @State private var lastUpdated: Date? = BackgroundRefreshScheduler.shared.lastRefreshDate
+    @AppStorage("WeaponMeta.mode") private var mode: MetaMode = .resurgence
+
+    /// This mode's live top-10 slugs in rank order. Empty until a scan has
+    /// succeeded — a sort-order override in `filteredWeapons`, since the
+    /// roster keeps each *static* weapon's original hardcoded rank.
+    private var liveOrder: [String] { rosterStore.order[mode] ?? [] }
     @State private var isManuallyScanning: Bool = false
     @State private var showClearCacheConfirm: Bool = false
 
@@ -445,9 +439,8 @@ struct WarzoneResurgenceMetaView: View {
         // equal sort-key values could visibly swap places on screen from
         // an attachment-only refresh. rosterStore.weapons already has
         // fresh attachments overlaid (static + any live-only weapon like
-        // MPC-25 that metaWeapons alone wouldn't know about), so no manual
-        // remoteAttachments merge is needed here.
-        var indexed = rosterStore.weapons.enumerated().map { index, weapon -> (index: Int, weapon: WeaponMeta) in
+        // MPC-25 that metaWeapons alone wouldn't know about).
+        var indexed = rosterStore.weapons(for: mode).enumerated().map { index, weapon -> (index: Int, weapon: WeaponMeta) in
             (index, weapon)
         }
 
@@ -468,8 +461,8 @@ struct WarzoneResurgenceMetaView: View {
             // shifts. Weapons outside the live top 10 (or before any scan
             // has ever completed) fall back to metaWeapons' own order.
             indexed.sort { a, b in
-                let aRank = remoteRankOrder.firstIndex(of: a.weapon.imageUrl)
-                let bRank = remoteRankOrder.firstIndex(of: b.weapon.imageUrl)
+                let aRank = liveOrder.firstIndex(of: a.weapon.imageUrl)
+                let bRank = liveOrder.firstIndex(of: b.weapon.imageUrl)
                 switch (aRank, bRank) {
                 case let (ar?, br?): return ar < br
                 case (.some, nil): return true
@@ -525,20 +518,12 @@ struct WarzoneResurgenceMetaView: View {
             Text("Deletes saved loadout data and runs a fresh scan.")
         }
         .task {
-            // Fast, cache-only — never blocks on network.
-            remoteAttachments = await WeaponLoadoutService.shared.currentLoadouts()
-            remoteRankOrder = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-            // Opportunistic top-up: no-ops if a scan already ran within
-            // the last 6h (see BackgroundRefreshScheduler). Re-reads the
-            // cache afterward so a fresh scan reflects on screen this
-            // session instead of waiting for the next launch. If that
-            // top-up actually ran, refreshOnForegroundIfNeeded() itself
-            // already routed the result through LoadoutChangeMonitor —
-            // no need to duplicate that here.
+            // The roster already shows what's saved. This waits for the scan
+            // Grim starts on opening, or starts one if none ran in 6h.
             await BackgroundRefreshScheduler.shared.refreshOnForegroundIfNeeded()
-            remoteAttachments = await WeaponLoadoutService.shared.currentLoadouts()
-            remoteRankOrder = await WeaponLoadoutService.shared.currentRankOrder() ?? []
+            lastUpdated = BackgroundRefreshScheduler.shared.lastRefreshDate
         }
+        .onChange(of: mode) { selectedCategory = weaponCategories[0] }
     }
 
     // MARK: - Header
@@ -551,41 +536,23 @@ struct WarzoneResurgenceMetaView: View {
         isManuallyScanning = true
         Task {
             await WeaponLoadoutService.shared.clearCache()
+            // Re-established silently by the scan, so clearing files no alerts.
             LoadoutChangeMonitor.shared.resetBaselines()
-            remoteAttachments = [:]
-            remoteRankOrder = []
             await rosterStore.refresh()   // drops stale synthesized entries immediately
-
-            let outcome = await WeaponLoadoutService.shared.scanNow()
-            remoteAttachments = outcome.loadouts
-            remoteRankOrder = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-            await rosterStore.refresh()
+            await BackgroundRefreshScheduler.shared.scan()
+            lastUpdated = BackgroundRefreshScheduler.shared.lastRefreshDate
             isManuallyScanning = false
-            // A failed scan must not stamp the throttle or the "updated" time.
-            guard outcome.succeeded else { return }
-            BackgroundRefreshScheduler.shared.markManualRefresh()
-            lastUpdated = Date()
-            // Baselines were reset, so these just re-establish them silently.
-            LoadoutChangeMonitor.shared.check(current: remoteAttachments, weapons: rosterStore.weapons)
-            LoadoutChangeMonitor.shared.checkRankChanges(current: remoteRankOrder, weapons: rosterStore.weapons)
         }
     }
 
+    /// Unthrottled: scans right away, whenever the last one was.
     private func triggerManualScan() {
         guard !isManuallyScanning else { return }
         isManuallyScanning = true
         Task {
-            // Unthrottled — bypasses the 6h floor in
-            // refreshOnForegroundIfNeeded(), so this always hits the
-            // network and runs the full WKWebView scan immediately. This
-            // bypasses the scheduler entirely, so it's still on us to
-            // route the result through the monitor.
-            remoteAttachments = await WeaponLoadoutService.shared.refreshInBackground()
-            remoteRankOrder = await WeaponLoadoutService.shared.currentRankOrder() ?? []
-            await rosterStore.refresh()
-            lastUpdated = Date()
+            await BackgroundRefreshScheduler.shared.scan()
+            lastUpdated = BackgroundRefreshScheduler.shared.lastRefreshDate
             isManuallyScanning = false
-            await LoadoutChangeMonitor.shared.check(current: remoteAttachments, weapons: rosterStore.weapons)
         }
     }
 
@@ -597,7 +564,7 @@ struct WarzoneResurgenceMetaView: View {
                         Image(systemName: "flame.fill")
                             .font(.subheadline)
                             .foregroundStyle(.orange)
-                        Text("RESURGENCE META")
+                        Text("\(mode.title.uppercased()) META")
                             .font(.system(size: 12, weight: .black, design: .rounded))
                             .tracking(2)
                             .foregroundColor(.orange)
@@ -612,13 +579,18 @@ struct WarzoneResurgenceMetaView: View {
                 actionsMenu
             }
 
+            Picker("Mode", selection: $mode) {
+                ForEach(MetaMode.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    infoChip(icon: "clock", text: "Updated \(timeAgo(from: lastUpdated))")
+                    infoChip(icon: "clock", text: lastUpdated.map { "Updated \(timeAgo(from: $0))" } ?? "Not scanned yet")
                     if let season = rosterStore.season {
                         infoChip(icon: "calendar", text: season)
                     }
-                    infoChip(icon: "scope", text: "\(rosterStore.weapons.count) weapons")
+                    infoChip(icon: "scope", text: "\(rosterStore.weapons(for: mode).count) weapons")
                 }
             }
         }
@@ -673,7 +645,7 @@ struct WarzoneResurgenceMetaView: View {
     /// "Other" (uncategorised, live-scan-only weapons) only appears when
     /// at least one such weapon exists.
     private var visibleCategories: [WeaponCategory] {
-        let hasOther = rosterStore.weapons.contains { $0.category == "unknown" }
+        let hasOther = rosterStore.weapons(for: mode).contains { $0.category == "unknown" }
         return weaponCategories.filter { $0.id != "unknown" || hasOther }
     }
     
@@ -740,6 +712,23 @@ struct WarzoneResurgenceMetaView: View {
     }
     
     // MARK: - Weapon List
+
+    /// A mode with nothing saved yet: Multiplayer before its first scan.
+    private var notScannedView: some View {
+        VStack(spacing: 10) {
+            if isManuallyScanning {
+                ProgressView().tint(.orange)
+                Text("Scanning \(mode.title)…")
+            } else {
+                Text("No \(mode.title) loadouts yet.")
+                Button("Scan Now") { triggerManualScan() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .font(.subheadline)
+        .foregroundColor(.gray)
+        .padding(.vertical, 40)
+    }
     
     var weaponListView: some View {
         ScrollView {
@@ -756,7 +745,9 @@ struct WarzoneResurgenceMetaView: View {
                             .transition(.opacity.combined(with: .move(edge: .trailing)))
                     }
 
-                    if filteredWeapons.isEmpty {
+                    if rosterStore.weapons(for: mode).isEmpty {
+                        notScannedView
+                    } else if filteredWeapons.isEmpty {
                         EmptyStateView(searchText: searchText)
                     }
                 } header: {
@@ -1471,7 +1462,7 @@ struct WeaponDetailView: View {
                     .tracking(1.5)
                     .foregroundColor(.gray)
                 
-                Text("The \(weapon.name) stands out in Resurgence due to its excellent TTK at medium range, manageable recoil, and strong attachment options. Its high pick rate reflects its dominance in the current meta.")
+                Text("The \(weapon.name) stands out due to its excellent TTK at medium range, manageable recoil, and strong attachment options. Its high pick rate reflects its dominance in the current meta.")
                     .font(.system(size: 14, weight: .regular))
                     .foregroundColor(.white.opacity(0.8))
                     .lineSpacing(4)
@@ -1905,7 +1896,7 @@ struct LoadingView: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.gray)
             
-            Text("Fetching latest Resurgence stats")
+            Text("Fetching latest stats")
                 .font(.system(size: 12))
                 .foregroundColor(.gray.opacity(0.6))
         }

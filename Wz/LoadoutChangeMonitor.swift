@@ -9,10 +9,10 @@
 //  changed, so a meta shift caught by a background/foreground scan
 //  doesn't just silently update the UI unnoticed.
 //
-//  Usage: call `check(current:weapons:)` any time fresh loadout data is
-//  available — after `WeaponLoadoutService.currentLoadouts()` and again
-//  after `refreshInBackground()`. It's cheap and safe to call repeatedly;
-//  a call where nothing changed since last time is a no-op.
+//  This compares; it never scans. BackgroundRefreshScheduler calls it
+//  after every successful scan, once for each mode the scan read. It's
+//  cheap and safe to call repeatedly; a call where nothing changed since
+//  last time is a no-op.
 //
 //  Design notes:
 //    • `WeaponAttachment` isn't `Codable` (see WeaponLoadoutService's own
@@ -41,10 +41,16 @@ final class LoadoutChangeMonitor {
     static let shared = LoadoutChangeMonitor()
 
     private let defaults = UserDefaults.standard
-    private let baselineKey = "LoadoutChangeMonitor.baseline.v1"
-    private let baselineEstablishedKey = "LoadoutChangeMonitor.baselineEstablished.v1"
-    private let rankBaselineKey = "LoadoutChangeMonitor.rankBaseline.v1"
-    private let rankBaselineEstablishedKey = "LoadoutChangeMonitor.rankBaselineEstablished.v1"
+    private func baselineKey(_ mode: MetaMode) -> String { Self.key("LoadoutChangeMonitor.baseline.v1", mode) }
+    private func baselineEstablishedKey(_ mode: MetaMode) -> String { Self.key("LoadoutChangeMonitor.baselineEstablished.v1", mode) }
+    private func rankBaselineKey(_ mode: MetaMode) -> String { Self.key("LoadoutChangeMonitor.rankBaseline.v1", mode) }
+    private func rankBaselineEstablishedKey(_ mode: MetaMode) -> String { Self.key("LoadoutChangeMonitor.rankBaselineEstablished.v1", mode) }
+
+    /// Resurgence keeps the keys it had before there was a second mode.
+    private static func key(_ name: String, _ mode: MetaMode) -> String {
+        mode == .resurgence ? name : "\(name).\(mode.rawValue)"
+    }
+
     private var hasRequestedNotificationPermission = false
 
     private init() {}
@@ -70,17 +76,16 @@ final class LoadoutChangeMonitor {
     ///
     /// - Parameters:
     ///   - current: latest loadouts, keyed by weapon slug (matches
-    ///     `WeaponMeta.imageUrl`) — typically `WeaponLoadoutService`'s
-    ///     `currentLoadouts()` or `refreshInBackground()` result.
+    ///     `WeaponMeta.imageUrl`), from `WeaponLoadoutService.currentLoadouts`.
     ///   - weapons: used only to resolve a slug back to a display name and
     ///     tier for the alert text. Pass whatever list the slugs came from
     ///     (e.g. `metaWeapons`); a slug with no match still alerts, just
     ///     with the raw slug as its name.
-    func check(current: [String: [WeaponAttachment]], weapons: [WeaponMeta]) {
+    func check(_ mode: MetaMode, current: [String: [WeaponAttachment]], weapons: [WeaponMeta]) {
         let currentFingerprint = Self.fingerprint(of: current)
 
-        guard let baseline = loadBaseline() else {
-            saveBaseline(currentFingerprint)
+        guard let baseline = loadBaseline(mode) else {
+            saveBaseline(currentFingerprint, mode)
             return
         }
 
@@ -99,13 +104,13 @@ final class LoadoutChangeMonitor {
             if baseline[slug] == nil {
                 changes.append((
                     title: "New Loadout: \(displayName)",
-                    message: "A recommended build is now available for \(displayName)."
+                    message: "A recommended \(mode.title) build is now available for \(displayName)."
                 ))
             } else {
                 let tierNote = weapon.map { " · \($0.tier.rawValue)-Tier" } ?? ""
                 changes.append((
                     title: "Meta Update: \(displayName)",
-                    message: "The recommended loadout for \(displayName) just changed\(tierNote)."
+                    message: "The recommended \(mode.title) loadout for \(displayName) just changed\(tierNote)."
                 ))
             }
         }
@@ -115,7 +120,7 @@ final class LoadoutChangeMonitor {
         }
 
         notifyIfAuthorized(changes: changes)
-        saveBaseline(currentFingerprint)
+        saveBaseline(currentFingerprint, mode)
     }
 
     // MARK: - Reset
@@ -126,10 +131,11 @@ final class LoadoutChangeMonitor {
     /// against the old (possibly garbled) data and file a burst of
     /// "Meta Update" alerts.
     func resetBaselines() {
-        defaults.removeObject(forKey: baselineKey)
-        defaults.removeObject(forKey: baselineEstablishedKey)
-        defaults.removeObject(forKey: rankBaselineKey)
-        defaults.removeObject(forKey: rankBaselineEstablishedKey)
+        for mode in MetaMode.allCases {
+            for key in [baselineKey(mode), baselineEstablishedKey(mode), rankBaselineKey(mode), rankBaselineEstablishedKey(mode)] {
+                defaults.removeObject(forKey: key)
+            }
+        }
     }
 
     // MARK: - Rank order changes
@@ -146,11 +152,11 @@ final class LoadoutChangeMonitor {
     ///     scan) is treated as "no signal" and ignored rather than as
     ///     everything dropping out.
     ///   - weapons: used only to resolve a slug back to a display name.
-    func checkRankChanges(current: [String], weapons: [WeaponMeta]) {
+    func checkRankChanges(_ mode: MetaMode, current: [String], weapons: [WeaponMeta]) {
         guard !current.isEmpty else { return }
 
-        guard let baseline = loadRankBaseline() else {
-            saveRankBaseline(current)
+        guard let baseline = loadRankBaseline(mode) else {
+            saveRankBaseline(current, mode)
             return
         }
 
@@ -168,7 +174,7 @@ final class LoadoutChangeMonitor {
             guard let previousIndex = baselinePositions[slug] else {
                 changes.append((
                     title: "New in Top 10: \(displayName)",
-                    message: "\(displayName) just entered the Resurgence top 10 at #\(index + 1)."
+                    message: "\(displayName) just entered the \(mode.title) top 10 at #\(index + 1)."
                 ))
                 continue
             }
@@ -177,7 +183,7 @@ final class LoadoutChangeMonitor {
                 let direction = index < previousIndex ? "up" : "down"
                 changes.append((
                     title: "Rank Change: \(displayName)",
-                    message: "\(displayName) moved \(direction) to #\(index + 1) (was #\(previousIndex + 1))."
+                    message: "\(displayName) moved \(direction) to #\(index + 1) in \(mode.title) (was #\(previousIndex + 1))."
                 ))
             }
         }
@@ -187,7 +193,7 @@ final class LoadoutChangeMonitor {
             let displayName = nameLookup[slug]?.name ?? slug
             changes.append((
                 title: "Dropped From Top 10: \(displayName)",
-                message: "\(displayName) fell out of the Resurgence top 10."
+                message: "\(displayName) fell out of the \(mode.title) top 10."
             ))
         }
 
@@ -196,7 +202,7 @@ final class LoadoutChangeMonitor {
         }
 
         notifyIfAuthorized(changes: changes)
-        saveRankBaseline(current)
+        saveRankBaseline(current, mode)
     }
 
     // MARK: - Local notification
@@ -223,7 +229,7 @@ final class LoadoutChangeMonitor {
                 content.body = only.message
             } else {
                 content.title = "Meta Update"
-                content.body = "\(changes.count) loadouts changed — check the Inbox for details."
+                content.body = "\(changes.count) weapon changes — check the Inbox for details."
             }
             content.sound = .default
 
@@ -248,10 +254,10 @@ final class LoadoutChangeMonitor {
 
     // MARK: - Baseline persistence
 
-    private func loadBaseline() -> [String: [String]]? {
+    private func loadBaseline(_ mode: MetaMode) -> [String: [String]]? {
         guard
-            defaults.bool(forKey: baselineEstablishedKey),
-            let data = defaults.data(forKey: baselineKey),
+            defaults.bool(forKey: baselineEstablishedKey(mode)),
+            let data = defaults.data(forKey: baselineKey(mode)),
             let decoded = try? JSONDecoder().decode([String: [String]].self, from: data)
         else {
             // Covers both "never run before" and "stored data is somehow
@@ -262,16 +268,16 @@ final class LoadoutChangeMonitor {
         return decoded
     }
 
-    private func saveBaseline(_ fingerprint: [String: [String]]) {
+    private func saveBaseline(_ fingerprint: [String: [String]], _ mode: MetaMode) {
         guard let data = try? JSONEncoder().encode(fingerprint) else { return }
-        defaults.set(data, forKey: baselineKey)
-        defaults.set(true, forKey: baselineEstablishedKey)
+        defaults.set(data, forKey: baselineKey(mode))
+        defaults.set(true, forKey: baselineEstablishedKey(mode))
     }
 
-    private func loadRankBaseline() -> [String]? {
+    private func loadRankBaseline(_ mode: MetaMode) -> [String]? {
         guard
-            defaults.bool(forKey: rankBaselineEstablishedKey),
-            let data = defaults.data(forKey: rankBaselineKey),
+            defaults.bool(forKey: rankBaselineEstablishedKey(mode)),
+            let data = defaults.data(forKey: rankBaselineKey(mode)),
             let decoded = try? JSONDecoder().decode([String].self, from: data)
         else {
             return nil
@@ -279,9 +285,9 @@ final class LoadoutChangeMonitor {
         return decoded
     }
 
-    private func saveRankBaseline(_ order: [String]) {
+    private func saveRankBaseline(_ order: [String], _ mode: MetaMode) {
         guard let data = try? JSONEncoder().encode(order) else { return }
-        defaults.set(data, forKey: rankBaselineKey)
-        defaults.set(true, forKey: rankBaselineEstablishedKey)
+        defaults.set(data, forKey: rankBaselineKey(mode))
+        defaults.set(true, forKey: rankBaselineEstablishedKey(mode))
     }
 }

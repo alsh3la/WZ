@@ -42,7 +42,7 @@ enum GameHubSection: String, CaseIterable, Identifiable, Hashable, Codable {
     var subtitle: String {
         switch self {
         case .perksTool:   return "Tier list & loadout perks"
-        case .warzoneTool: return "Resurgence weapon meta"
+        case .warzoneTool: return "Resurgence & Multiplayer meta"
         case .newsTool:    return "Headlines from your sources"
         case .gameBrainTool: return "News for the games you follow"
         }

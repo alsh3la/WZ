@@ -32,7 +32,19 @@ import Foundation
 final class WeaponRosterStore: ObservableObject {
     static let shared = WeaponRosterStore()
 
+    /// Resurgence: the static snapshot with the live scan on top.
     @Published private(set) var weapons: [WeaponMeta] = metaWeapons
+
+    /// Multiplayer: only what the live scan found, in rank order. Empty
+    /// until the first scan.
+    @Published private(set) var multiplayerWeapons: [WeaponMeta] = []
+
+    /// Each mode's live top-10 slugs in rank order; missing until a scan.
+    @Published private(set) var order: [MetaMode: [String]] = [:]
+
+    func weapons(for mode: MetaMode) -> [WeaponMeta] {
+        mode == .resurgence ? weapons : multiplayerWeapons
+    }
 
     /// "Season N" as read from wzstats by the last scan; nil until a scan
     /// has found one (or right after the cache is cleared).
@@ -51,15 +63,27 @@ final class WeaponRosterStore: ObservableObject {
     /// background handler, its foreground top-up, and the UI's manual
     /// "rescan now") so the roster reflects the latest cache immediately.
     func refresh() async {
-        let loadouts = await WeaponLoadoutService.shared.currentLoadouts()
-        let order = await WeaponLoadoutService.shared.currentRankOrder()
-        season = await WeaponLoadoutService.shared.currentSeason()
-        rebuild(loadouts: loadouts, order: order)
+        let service = WeaponLoadoutService.shared
+        let loadouts = await service.currentLoadouts(.resurgence)
+        let resurgence = await service.currentRankOrder(.resurgence)
+        let multiplayerLoadouts = await service.currentLoadouts(.multiplayer)
+        let multiplayer = await service.currentRankOrder(.multiplayer)
+        let classes = await service.currentClasses()
+        season = await service.currentSeason()
+
+        var orders: [MetaMode: [String]] = [:]
+        orders[.resurgence] = resurgence
+        orders[.multiplayer] = multiplayer
+        order = orders
+        rebuild(loadouts: loadouts, order: resurgence, classes: classes)
+        multiplayerWeapons = (multiplayer ?? []).enumerated().map { index, slug in
+            Self.synthesize(slug: slug, attachments: multiplayerLoadouts[slug] ?? [], rank: index + 1, category: classes[slug])
+        }
     }
 
     // MARK: - Merge
 
-    private func rebuild(loadouts: [String: [WeaponAttachment]], order: [String]?) {
+    private func rebuild(loadouts: [String: [WeaponAttachment]], order: [String]?, classes: [String: String]) {
         var bySlug = Dictionary(uniqueKeysWithValues: metaWeapons.map { ($0.imageUrl, $0) })
 
         // Slugs the live scan knows about that the static snapshot never
@@ -71,7 +95,7 @@ final class WeaponRosterStore: ObservableObject {
         let liveSlugs = order.map(Set.init) ?? Set(loadouts.keys)
         for slug in liveSlugs where bySlug[slug] == nil {
             let rank = (order?.firstIndex(of: slug)).map { $0 + 1 } ?? (bySlug.count + 1)
-            bySlug[slug] = Self.synthesize(slug: slug, attachments: loadouts[slug] ?? [], rank: rank)
+            bySlug[slug] = Self.synthesize(slug: slug, attachments: loadouts[slug] ?? [], rank: rank, category: classes[slug])
         }
 
         // Overlay freshest scraped attachments onto every entry that has
@@ -91,7 +115,9 @@ final class WeaponRosterStore: ObservableObject {
     /// a model code and fully uppercased; other segments are title-cased.
     /// Segments are rejoined with "-" when either side of the join is a
     /// bare number (mirrors "REV-46"/"MPC-25"), space otherwise.
-    private static func displayName(forSlug slug: String) -> String {
+    private static func displayName(forSlug fullSlug: String) -> String {
+        // The game a weapon comes from ("axion-mw4") isn't part of its name.
+        let slug = fullSlug.replacingOccurrences(of: "-(mw|bo)[0-9]+$", with: "", options: .regularExpression)
         let rawSegments = slug.split(separator: "-").map(String.init)
         guard !rawSegments.isEmpty else { return slug }
 
@@ -114,16 +140,16 @@ final class WeaponRosterStore: ObservableObject {
     }
 
     /// Best-effort WeaponMeta for a slug we only know from the live scan —
-    /// no pick rate/K-D/win rate/category exist for it yet, so those are
-    /// left at 0/"unknown" rather than guessed. `isNew` is forced true so
+    /// no pick rate/K-D/win rate exist for it, so those are left at 0
+    /// rather than guessed, as is a class the meta page didn't say. `isNew` is forced true so
     /// UI that badges new entries picks it up without extra plumbing.
-    private static func synthesize(slug: String, attachments: [WeaponAttachment], rank: Int) -> WeaponMeta {
+    private static func synthesize(slug: String, attachments: [WeaponAttachment], rank: Int, category: String?) -> WeaponMeta {
         let name = Self.displayName(forSlug: slug)
 
         return WeaponMeta(
             rank: rank,
             name: name,
-            category: "unknown",
+            category: category ?? "unknown",
             imageUrl: slug,
             pickRate: 0,
             kd: 0,
