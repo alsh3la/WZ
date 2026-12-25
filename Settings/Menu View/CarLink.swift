@@ -347,6 +347,14 @@ final class CarLink: ObservableObject {
         return status == .connected
     }
 
+    /// Like `reachable()`, but for something the person just asked for, so it always searches.
+    private func connect() async -> Bool {
+        if let host, await answers(host) { return true }
+        lastSearch = Date()
+        await find()
+        return status == .connected
+    }
+
     /// The car answers when the person moves the song there, or with nothing after a while.
     private func takeOrders(_ song: Playing?) async {
         var query = song?.query ?? [:]
@@ -588,22 +596,28 @@ final class CarLink: ObservableObject {
         }
     }
 
-    func open(_ link: String) async {
+    @discardableResult
+    func open(_ link: String) async -> Bool {
         var text = link.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.contains("://") { text = "https://" + text }
         guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else {
             message = "That isn't a web link."
-            return
+            return false
         }
         do {
             _ = try await send("POST", "/open", ["url": url.absoluteString])
             message = "Opened on the car."
+            return true
         } catch let r as Refused {
-            if r.status == 401 { return unpaired() }
-            message = r.status == 501 ? "The car has no browser." : r.status == 404 ? "Update Bluetooth+ on the car first." : "The car refused this link."
+            if r.status == 401 {
+                unpaired()
+            } else {
+                message = r.status == 501 ? "The car has no browser." : r.status == 404 ? "Update Bluetooth+ on the car first." : "The car refused this link."
+            }
         } catch {
             lost(error)
         }
+        return false
     }
 
     // MARK: Navigation
@@ -639,13 +653,48 @@ final class CarLink: ObservableObject {
         }
     }
 
+    /// The place behind a map link. The car reads links from Google Maps itself, but not those from Apple Maps.
+    func place(from link: URL) async -> Place {
+        let unread = Place(name: "", to: link.absoluteString)
+        guard let host = link.host?.lowercased(), ["maps.apple.com", "maps.apple"].contains(host) else { return unread }
+        if let place = Self.applePlace(link) { return place }
+        // A short link leads to the long one.
+        guard let (_, response) = try? await session.data(for: URLRequest(url: link, timeoutInterval: 8)),
+              let long = response.url else { return unread }
+        return Self.applePlace(long) ?? unread
+    }
+
+    private static func applePlace(_ link: URL) -> Place? {
+        let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ key: String) -> String? {
+            let v = items.first { $0.name == key }?.value?
+                .replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            return v?.isEmpty == false ? v : nil
+        }
+        guard let to = value("daddr") ?? value("destination") ?? value("coordinate") ?? value("ll") ?? value("address") ?? value("q")
+        else { return nil }
+        return Place(name: value("name") ?? value("q") ?? "", to: to)
+    }
+
+    /// Sends a link from the share menu: a place goes to the car's map, anything else to its browser.
+    func deliver(_ link: URL) async -> (sent: Bool, message: String) {
+        message = nil
+        guard await connect() else {
+            return (false, message ?? (isPaired ? "The car didn't answer. Check that it's on this iPhone's hotspot." : "Connect to the car in Menu › Car first."))
+        }
+        let sent = SharedInbox.isMapLink(link) ? await navigate(to: await place(from: link)) : await open(link.absoluteString)
+        return (sent, message ?? (sent ? "Sent to the car." : "The car didn't take this link."))
+    }
+
     /// Starts the way there on the car, or saves the place as home or work.
-    func navigate(to place: Place, saveAs: Destination? = nil) async {
+    @discardableResult
+    func navigate(to place: Place, saveAs: Destination? = nil) async -> Bool {
         var query = ["to": place.to, "name": place.name]
         query["as"] = saveAs?.rawValue
         do {
             _ = try await send("POST", "/navigate", query)
             message = saveAs == nil ? "Sent to the car's map." : "Saved as \(saveAs == .home ? "home" : "work") on the car."
+            return true
         } catch let r as Refused {
             switch r.status {
             case 401: unpaired()
@@ -656,6 +705,7 @@ final class CarLink: ObservableObject {
         } catch {
             lost(error)
         }
+        return false
     }
 
     private func shareLocation() {
@@ -1073,7 +1123,7 @@ struct CarLinkView: View {
         let text = destination.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if let url = CarLink.link(in: text) {
-            await go(CarLink.Place(name: "", to: url.absoluteString))
+            await go(await link.place(from: url))
             return
         }
         findingPlaces = true

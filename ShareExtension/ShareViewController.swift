@@ -196,7 +196,9 @@ final class ShareViewController: UIViewController {
                 $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
                     && !$0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
             }
-            if hasURLAttachment || text == nil || isOnlyLink(text ?? "", link) {
+            // Map apps share the name and address of a place together with its link.
+            let isPlace = SharedInbox.isMapLink(link) && (text ?? "").count < 400
+            if hasURLAttachment || text == nil || isPlace || isOnlyLink(text ?? "", link) {
                 if Self.askBeforeOpeningLinks {
                     showLinkChoices(link)
                 } else {
