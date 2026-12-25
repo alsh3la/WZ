@@ -22,6 +22,8 @@
 //    PUT  /movies?name=….mp4      a video to watch, and DELETE /movies?id=… removes one that came from an iPhone
 //    POST /watch?id=…             plays one, once; do=toggle, stop, back or ahead steers it
 //    GET  /watch                  -> {"now":{"id":"…","name":"…","at":ms,"length":ms,"playing":true}} or {}
+//    GET  /files?at=drive/folder, GET, PUT and DELETE /file, POST /folder, POST /rename
+//                                 the files on the car's USB stick (CarFiles.swift)
 //    POST /open?url=…             opens a web page on the car
 //    POST /navigate?to=…&name=…   shows the way to an address, "latitude,longitude" or a map link;
 //                                 as=home or as=work saves the place there instead
@@ -85,7 +87,7 @@ final class CarLink: ObservableObject {
     }
 
     /// An answer from the car that isn't "OK".
-    private struct Refused: Error { let status: Int }
+    struct Refused: Error { let status: Int }
 
     nonisolated static let port = 8787
     nonisolated static let serviceType = "_btplus._tcp"
@@ -640,6 +642,73 @@ final class CarLink: ObservableObject {
     // MARK: Videos and links
 
     /// Sends a video for the idle screen, made small enough for the car's processor.
+    // MARK: Files on the car's USB
+
+    /// Sends files into a folder on the car. The names that are already there have been asked about before.
+    func sendFiles(_ files: [URL], to folder: String, replacing: Bool) {
+        guard sendTask == nil, !files.isEmpty else { return }
+        message = nil
+        sending = Sending(title: files[0].lastPathComponent, number: 1, count: files.count, fraction: 0)
+        sendTask = Task { [weak self] in
+            UIApplication.shared.isIdleTimerDisabled = true
+            await self?.sendEach(files, to: folder, replacing: replacing)
+            self?.sending = nil
+            self?.sendTask = nil
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+
+    private func sendEach(_ files: [URL], to folder: String, replacing: Bool) async {
+        var sent = 0, failed: [String] = []
+        for (i, file) in files.enumerated() {
+            if Task.isCancelled { break }
+            let name = file.lastPathComponent
+            sending = Sending(title: name, number: i + 1, count: files.count, fraction: 0)
+            let opened = file.startAccessingSecurityScopedResource()
+            defer { if opened { file.stopAccessingSecurityScopedResource() } }
+            guard await Self.isHere(file) else { failed.append(name); continue }
+            do {
+                try await upload(file, to: "/file", name: name, number: i + 1,
+                                 extra: ["at": folder].merging(replacing ? ["replace": "1"] : [:]) { $1 })
+                sent += 1
+            } catch let r as Refused {
+                switch r.status {
+                case 401, 404, 423, 507: message = refusal(r); return
+                default: failed.append(name)
+                }
+            } catch {
+                if !Task.isCancelled { lost(error) }
+                return
+            }
+        }
+        message = "\(sent) \(sent == 1 ? "file" : "files") sent." + (failed.isEmpty ? "" : " Not sent: " + failed.joined(separator: ", "))
+    }
+
+    /// What an answer about the stick means for the person.
+    func refusal(_ r: Refused) -> String {
+        switch r.status {
+        case 401: unpaired(); return "The car doesn't know this iPhone anymore. Enter the code again."
+        case 404: return "That isn't on the car's USB anymore, or Bluetooth+ on the car needs an update."
+        case 403: return "Android doesn't allow that there."
+        case 409: return "That name is already taken."
+        case 423: return "Tap Allow on the car's screen, then try again. The car asks this once for each stick."
+        case 507: return "The car's USB has no room for that."
+        default: return "The car couldn't do that."
+        }
+    }
+
+    /// Copies a file from the car into a temporary folder of this iPhone.
+    func fetchFile(at place: String, name: String) async throws -> URL {
+        guard let r = request("GET", "/file", ["at": place], timeout: 60) else { throw URLError(.badURL) }
+        let (temporary, response) = try await session.download(for: r)
+        try Self.check(response)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("car-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(name)
+        try FileManager.default.moveItem(at: temporary, to: file)
+        return file
+    }
+
     enum VideoSource {
         case photos(PhotosPickerItem)
         case file(URL)
@@ -1163,8 +1232,8 @@ final class CarLink: ObservableObject {
         }
     }
 
-    private func upload(_ file: URL, to path: String, name: String, number: Int) async throws {
-        guard let r = request("PUT", path, ["name": name], timeout: 60) else { throw URLError(.badURL) }
+    private func upload(_ file: URL, to path: String, name: String, number: Int, extra: [String: String] = [:]) async throws {
+        guard let r = request("PUT", path, ["name": name].merging(extra) { $1 }, timeout: 60) else { throw URLError(.badURL) }
         let progress = UploadProgress { [weak self] f in
             Task { @MainActor in
                 guard let self, self.sending?.number == number else { return }
@@ -1177,7 +1246,7 @@ final class CarLink: ObservableObject {
 
     // MARK: Requests
 
-    private func unpaired() {
+    func unpaired() {
         stopLocation()
         token = nil
         sentCovers = []
@@ -1187,7 +1256,7 @@ final class CarLink: ObservableObject {
         message = "The car doesn't know this iPhone anymore. Enter the code again."
     }
 
-    private func lost(_ error: Error) {
+    func lost(_ error: Error) {
         if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
         status = .notFound
         message = "The connection to the car was lost."
@@ -1207,7 +1276,7 @@ final class CarLink: ObservableObject {
         return r
     }
 
-    private func send(_ method: String, _ path: String, _ query: [String: String],
+    func send(_ method: String, _ path: String, _ query: [String: String],
                       body: Data? = nil, timeout: TimeInterval = 20) async throws -> Data {
         guard let r = request(method, path, query, timeout: timeout) else { throw URLError(.badURL) }
         let (data, response) = body == nil ? try await session.data(for: r) : try await session.upload(for: r, from: body!)
@@ -1339,6 +1408,20 @@ struct CarLinkView: View {
                     covers
                     navigation
                     CarVideosCard()
+                    NavigationLink { CarFilesView(bottomInset: bottomInset) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "externaldrive").font(.title2).foregroundStyle(accent).frame(width: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("USB Files").font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                                Text("Open folders, send, copy, rename and delete").font(.footnote).foregroundStyle(tokens.colors.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.forward").foregroundStyle(tokens.colors.textSecondary).accessibilityHidden(true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .menuCardStyle()
+                    }
+                    .buttonStyle(PressableRowStyle())
                     extras
                     songSection
                 } else {
