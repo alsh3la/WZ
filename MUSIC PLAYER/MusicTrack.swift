@@ -570,6 +570,7 @@ final class MusicPlayerEngine: ObservableObject {
             guard !Task.isCancelled, let self, self.current?.id == track.id, let img else { return }
             self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             self.updateNowPlaying()
+            CarLink.shared.playing(track, cover: img)
         }
     }
 
