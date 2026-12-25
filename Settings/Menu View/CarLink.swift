@@ -455,6 +455,7 @@ final class CarLink: ObservableObject {
         while !Task.isCancelled, failures < 5, isCurrent(song) {
             if lastToday.timeIntervalSinceNow < -900 { await sendToday() }
             if lastFaces.timeIntervalSinceNow < -6 * 3600 { sendFaces() }
+            if CarPlaylistStore.shared.isDue { Task { await CarPlaylistStore.shared.sync() } }
             let level = UIDevice.current.batteryLevel, state = UIDevice.current.batteryState
             query["battery"] = level < 0 ? nil : String(Int((level * 100).rounded()))
             query["charging"] = state == .charging || state == .full ? "1" : nil
@@ -604,6 +605,8 @@ final class CarLink: ObservableObject {
             onCar = all
             status = .connected
             await refreshLists()
+            // Edits made away from the car go over now.
+            Task { await CarPlaylistStore.shared.sync() }
         } catch let r as Refused where r.status == 401 {
             unpaired()
         } catch {
@@ -1512,6 +1515,7 @@ struct CarLinkView: View {
 
     @Environment(\.menuTokens) private var tokens
     @ObservedObject private var accentManager = AccentThemeManager.shared
+    @ObservedObject private var playlists = CarPlaylistStore.shared
     @ObservedObject private var link = CarLink.shared
     @ObservedObject private var route = CarRoute.shared
     @ObservedObject private var library = MusicLibrary.shared
@@ -1532,6 +1536,19 @@ struct CarLinkView: View {
 
     private var songs: [MusicTrack] {
         library.tracks.filter { $0.url.isFileURL && CarLink.playable.contains($0.url.pathExtension.lowercased()) }
+    }
+
+    private var playlistsPage: some View {
+        let waiting = playlists.edits.count
+        let about: String
+        if waiting > 0 {
+            about = waiting == 1 ? "1 change waits for the car" : "\(waiting) changes wait for the car"
+        } else if link.status == .connected {
+            about = "Make and edit the lists on the car's USB"
+        } else {
+            about = "Edit them now, and the car gets them next time"
+        }
+        return page("music.note.list", "Playlists", about) { CarPlaylistsView(bottomInset: bottomInset) }
     }
 
     private func page<Page: View>(_ sign: String, _ title: String, _ about: String, @ViewBuilder _ open: @escaping () -> Page) -> some View {
@@ -1568,10 +1585,11 @@ struct CarLinkView: View {
                     CarVideosCard()
                     page("externaldrive", "USB Files", "Open folders, send, copy, rename and delete") { CarFilesView(bottomInset: bottomInset) }
                     page("wand.and.stars", "Fix My Songs", "Find missing names, covers and lyrics") { CarSongsView(bottomInset: bottomInset) }
-                    page("music.note.list", "Playlists", "Make and edit the lists on the car's USB") { CarPlaylistsView(bottomInset: bottomInset) }
+                    playlistsPage
                     extras
                     songSection
                 } else {
+                    if playlists.copy != nil { playlistsPage }
                     steps
                 }
             }
