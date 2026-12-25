@@ -1102,6 +1102,8 @@ final class CarLink: ObservableObject {
         }
     }
 
+    private var voiceTask: Task<Void, Never>?
+
     /// The car keeps this for its next start, because it greets before this iPhone is connected.
     private func sendToday() async {
         lastToday = Date()
@@ -1112,12 +1114,48 @@ final class CarLink: ObservableObject {
         if let sky = await LibraryWeather.shared.forCar(at: place) {
             today = ["temp": sky.temperature, "sky": sky.label, "icon": sky.icon]
         }
-        today["events"] = sharesCalendar ? CalendarImportManager.nextForCar() : []
+        let events = sharesCalendar ? CalendarImportManager.nextForCar() : []
+        today["events"] = events
+        // An older Bluetooth+ can't speak and refuses this.
+        let wishes = (try? await send("GET", "/voice", [:])).flatMap { try? JSONDecoder().decode(CarVoice.Wishes.self, from: $0) }
+        var parts: [CarVoice.Part] = []
+        if let wishes, wishes.on {
+            parts = CarVoice.greetings(wishes)
+            let next = events.first.flatMap { event -> CarVoice.Appointment? in
+                guard let title = event["t"] as? String, let at = event["at"] as? Int64 else { return nil }
+                let start = Date(timeIntervalSince1970: Double(at) / 1000)
+                return start.timeIntervalSinceNow < 12 * 3600 ? CarVoice.Appointment(title: title, start: start) : nil
+            }
+            if let news = CarVoice.news(wishes, temperature: today["temp"] as? String, sky: today["sky"] as? String, next: next) {
+                parts.append(news)
+                today["say"] = news.version     // the car waits for the sound with this version
+                if let next { today["until"] = Int64(next.start.timeIntervalSince1970 * 1000) }
+            }
+        }
         guard let body = try? JSONSerialization.data(withJSONObject: today) else { return }
         do {
             _ = try await send("PUT", "/today", [:], body: body)
         } catch {
             // An older Bluetooth+ has no welcome screen, and a lost link shows with the next request.
+        }
+        // In its own task, because making a voice takes a while and the car's buttons must not wait for it.
+        if let wishes, voiceTask == nil {
+            voiceTask = Task {
+                await sendVoice(parts, wishes)
+                voiceTask = nil
+            }
+        }
+    }
+
+    /// Makes and sends only the parts of the spoken welcome that changed, the news first.
+    private func sendVoice(_ parts: [CarVoice.Part], _ wishes: CarVoice.Wishes) async {
+        for part in parts.reversed() where wishes.have[part.key] != part.version {
+            guard let sound = await CarVoice.sound(part) else { continue }
+            do {
+                _ = try await send("PUT", "/voice", ["part": part.key, "v": part.version], body: sound)
+            } catch {
+                return      // the next round tries again
+            }
         }
     }
 
