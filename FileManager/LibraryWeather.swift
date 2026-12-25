@@ -88,8 +88,31 @@ final class LibraryWeather: NSObject, ObservableObject {
         }
     }
 
-    /// For the welcome screen on the car (CarLink.swift). A place lets it work in the background, where iOS gives none.
-    func forCar(at place: CLLocationCoordinate2D?) async -> (temperature: String, label: String, icon: String)? {
+    /// Where this iPhone last was, about a kilometer exact. iOS gives no place in the background, so it is kept for the car's weather.
+    private nonisolated struct LastPlace: Codable {
+        let latitude, longitude: Double
+        let date: Date
+    }
+
+    private static let lastPlaceKey = "LibraryWeather.lastPlace"
+
+    private func remember(_ latitude: Double, _ longitude: Double) {
+        let place = LastPlace(latitude: (latitude * 100).rounded() / 100, longitude: (longitude * 100).rounded() / 100, date: Date())
+        UserDefaults.standard.set(try? JSONEncoder().encode(place), forKey: Self.lastPlaceKey)
+    }
+
+    private var lastPlace: CLLocationCoordinate2D? {
+        guard let data = UserDefaults.standard.data(forKey: Self.lastPlaceKey),
+              let place = try? JSONDecoder().decode(LastPlace.self, from: data),
+              Date().timeIntervalSince(place.date) < 24 * 3600 else { return nil }
+        return CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude)
+    }
+
+    /// For the welcome screen on the car (CarLink.swift). `phone` is this iPhone's place, if it is known now. The car's own place
+    /// comes last, because a unit without a good GPS, or a simulator, can report a place that is far away.
+    func forCar(phone: CLLocationCoordinate2D?, car: CLLocationCoordinate2D?) async -> (temperature: String, label: String, icon: String)? {
+        if let phone { remember(phone.latitude, phone.longitude) }
+        let place = phone ?? lastPlace ?? car
         if Date().timeIntervalSince(lastFetch) >= maxAge, let place { await fetch(place.latitude, place.longitude) }
         guard let current, Date().timeIntervalSince(lastFetch) < 3600 else { return nil }
         let parts = current.text.split(separator: " ", maxSplits: 1).map(String.init)
@@ -144,7 +167,10 @@ extension LibraryWeather: CLLocationManagerDelegate {
             return
         }
         let lat = loc.coordinate.latitude, lon = loc.coordinate.longitude
-        Task { @MainActor in await self.fetch(lat, lon) }
+        Task { @MainActor in
+            self.remember(lat, lon)
+            await self.fetch(lat, lon)
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}

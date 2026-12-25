@@ -1121,10 +1121,8 @@ final class CarLink: ObservableObject {
     private func sendToday() async {
         lastToday = Date()
         var today: [String: Any] = [:]
-        // The car's own place needs no permission here.
-        let place = phoneLocation.latest?.coordinate
-            ?? parked.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-        if let sky = await LibraryWeather.shared.forCar(at: place) {
+        let car = parked.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        if let sky = await LibraryWeather.shared.forCar(phone: phoneLocation.latest?.coordinate, car: car) {
             today = ["temp": sky.temperature, "sky": sky.label, "icon": sky.icon]
         }
         let events = sharesCalendar ? CalendarImportManager.nextForCar() : []
