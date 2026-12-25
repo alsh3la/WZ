@@ -729,6 +729,16 @@ final class CarLink: ObservableObject {
         return file
     }
 
+    /// Puts a changed file back in its place on the car. The car keeps the old one until the new one has arrived whole.
+    func putFile(_ file: URL, at place: String) async throws {
+        let parts = place.split(separator: "/").map(String.init)
+        guard parts.count > 1, let name = parts.last,
+              let r = request("PUT", "/file", ["at": parts.dropLast().joined(separator: "/"), "name": name, "replace": "1"], timeout: 120)
+        else { throw URLError(.badURL) }
+        let (_, response) = try await session.upload(for: r, fromFile: file)
+        try Self.check(response)
+    }
+
     enum VideoSource {
         case photos(PhotosPickerItem)
         case file(URL)
@@ -1524,6 +1534,23 @@ struct CarLinkView: View {
         library.tracks.filter { $0.url.isFileURL && CarLink.playable.contains($0.url.pathExtension.lowercased()) }
     }
 
+    private func page<Page: View>(_ sign: String, _ title: String, _ about: String, @ViewBuilder _ open: @escaping () -> Page) -> some View {
+        NavigationLink { open() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: sign).font(.title2).foregroundStyle(accent).frame(width: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                    Text(about).font(.footnote).foregroundStyle(tokens.colors.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.forward").foregroundStyle(tokens.colors.textSecondary).accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .menuCardStyle()
+        }
+        .buttonStyle(PressableRowStyle())
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: tokens.spacing.sectionSpacing) {
@@ -1539,20 +1566,9 @@ struct CarLinkView: View {
                     covers
                     navigation
                     CarVideosCard()
-                    NavigationLink { CarFilesView(bottomInset: bottomInset) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "externaldrive").font(.title2).foregroundStyle(accent).frame(width: 36)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("USB Files").font(.headline).foregroundStyle(tokens.colors.textPrimary)
-                                Text("Open folders, send, copy, rename and delete").font(.footnote).foregroundStyle(tokens.colors.textSecondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.forward").foregroundStyle(tokens.colors.textSecondary).accessibilityHidden(true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .menuCardStyle()
-                    }
-                    .buttonStyle(PressableRowStyle())
+                    page("externaldrive", "USB Files", "Open folders, send, copy, rename and delete") { CarFilesView(bottomInset: bottomInset) }
+                    page("wand.and.stars", "Fix My Songs", "Find missing names, covers and lyrics") { CarSongsView(bottomInset: bottomInset) }
+                    page("music.note.list", "Playlists", "Make and edit the lists on the car's USB") { CarPlaylistsView(bottomInset: bottomInset) }
                     extras
                     songSection
                 } else {
