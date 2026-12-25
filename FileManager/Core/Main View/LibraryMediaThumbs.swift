@@ -75,11 +75,7 @@ nonisolated enum LibraryMediaThumb {
     }
 
     private static func audioArt(_ url: URL, _ px: CGFloat) async -> UIImage? {
-        let asset = AVURLAsset(url: url)
-        guard let meta = try? await asset.load(.commonMetadata) else { return nil }
-        let art = AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .commonIdentifierArtwork)
-        guard let item = art.first, let data = try? await item.load(.dataValue) else { return nil }
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        guard let data = await artData(url), let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -87,6 +83,14 @@ nonisolated enum LibraryMediaThumb {
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
         return UIImage(cgImage: cg)
+    }
+
+    private static func artData(_ url: URL) async -> Data? {
+        // iOS doesn't show the pictures of FLAC files, so the tag is read directly.
+        if let data = MusicTagCodec.embeddedArtwork(url) { return data }
+        guard let meta = try? await AVURLAsset(url: url).load(.commonMetadata),
+              let item = AVMetadataItem.metadataItems(from: meta, filteredByIdentifier: .commonIdentifierArtwork).first else { return nil }
+        return try? await item.load(.dataValue)
     }
 
     private static func pdfPage(_ url: URL, _ px: CGFloat) -> UIImage? {

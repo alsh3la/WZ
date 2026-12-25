@@ -117,6 +117,8 @@ nonisolated enum ArtworkDisk {
             let size = v?.fileSize ?? 0
             let mod = Int(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)
             s = "local|\(url.lastPathComponent)|\(size)|\(mod)"
+            // Read again once: older versions missed some FLAC covers and saved that there was none.
+            if url.pathExtension.lowercased() == "flac" { s += "|2" }
         }
         return SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
     }
