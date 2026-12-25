@@ -2,7 +2,7 @@
 //  CarLink.swift
 //  Menu tab: Car.
 //
-//  Sends covers and songs to Bluetooth+ on the car's Android unit, over this iPhone's hotspot or a
+//  Sends covers, lyrics and songs to Bluetooth+ on the car's Android unit, over this iPhone's hotspot or a
 //  shared Wi-Fi network. The sound itself stays on Bluetooth, which can't carry pictures or files.
 //
 //  The car side is CarServer.java in alsh3la/AndroidCar:
@@ -11,6 +11,8 @@
 //    GET  /songs                  -> [{"name":"a.mp3","size":123}]
 //    PUT  /songs?name=…           song file
 //    PUT  /cover?title=…&artist=… JPEG
+//    PUT  /lyrics?title=…&artist=… text, with times if there are any
+//    GET  /orders?title=…&artist=… waits, then {"do":"seek","ms":61000} or {}
 //  Everything after pairing carries "Authorization: Bearer <token>".
 //
 
@@ -51,17 +53,17 @@ final class CarLink: ObservableObject {
     @Published private(set) var sending: Sending?
     @Published private(set) var onCar: [String: Int64] = [:]
     @Published var message: String?
-    @Published var sendsCovers: Bool {
+    @Published var followsMusic: Bool {
         didSet {
-            UserDefaults.standard.set(sendsCovers, forKey: Keys.covers)
-            if sendsCovers { sendCurrentCover() }
+            UserDefaults.standard.set(followsMusic, forKey: Keys.follows)
+            follow()
         }
     }
 
     private enum Keys {
         static let host = "CarLink.host"
         static let token = "CarLink.token"
-        static let covers = "CarLink.covers"
+        static let follows = "CarLink.followsMusic"
     }
 
     private(set) var host: String? {
@@ -76,10 +78,12 @@ final class CarLink: ObservableObject {
     private var browser: NWBrowser?
     private var searchTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
-    private var coverTask: Task<Void, Never>?
-    /// Covers the car already has, so a repeated song isn't sent again.
+    private var followTask: Task<Void, Never>?
+    private var current: Playing?
+    /// What the car already has, so a repeated song isn't sent again.
     private var sentCovers: Set<String> = []
-    private var lastCoverSearch = Date.distantPast
+    private var sentLyrics: Set<String> = []
+    private var lastSearch = Date.distantPast
     private var files: [URL: (name: String, size: Int64)] = [:]
 
     private init() {
@@ -90,7 +94,7 @@ final class CarLink: ObservableObject {
         session = URLSession(configuration: c)
         host = UserDefaults.standard.string(forKey: Keys.host)
         token = UserDefaults.standard.string(forKey: Keys.token)
-        sendsCovers = UserDefaults.standard.object(forKey: Keys.covers) as? Bool ?? true
+        followsMusic = UserDefaults.standard.object(forKey: Keys.follows) as? Bool ?? true
     }
 
     // MARK: Finding the car
@@ -216,7 +220,8 @@ final class CarLink: ObservableObject {
             token = t
             message = nil
             await refreshSongs()
-            sendCurrentCover()
+            if current == nil { current = MusicPlayerEngine.shared.current.map(Playing.track) }
+            follow()
         } catch let r as Refused where r.status == 403 {
             message = "Wrong code. Check the car's Setup page, because the code can change."
         } catch {
@@ -226,48 +231,135 @@ final class CarLink: ObservableObject {
 
     func forget() {
         sendTask?.cancel()
+        followTask?.cancel()
         token = nil
         host = nil
         onCar = [:]
         sentCovers = []
+        sentLyrics = []
         message = nil
         status = .idle
     }
 
-    // MARK: Covers
+    // MARK: The song that plays
 
-    /// Called by the player with the cover of the song that just started.
-    func playing(_ track: MusicTrack, cover: UIImage) {
-        guard sendsCovers, isPaired else { return }
-        let key = track.title + "\n" + track.artist
-        guard !sentCovers.contains(key) else { return }
-        coverTask?.cancel()
-        coverTask = Task { [weak self] in
-            guard let jpeg = await Self.jpeg(cover), let self, !Task.isCancelled else { return }
-            for attempt in 0..<2 {
-                do {
-                    if self.host == nil { throw URLError(.cannotFindHost) }
-                    _ = try await self.send("PUT", "/cover", ["title": track.title, "artist": track.artist], body: jpeg, timeout: 6)
-                    self.sentCovers.insert(key)
-                    return
-                } catch let r as Refused {
-                    if r.status == 401 { self.unpaired() }
-                    return
-                } catch {
-                    // The car may have a new address. Away from the car this must not search at every song.
-                    guard attempt == 0, !Task.isCancelled, self.lastCoverSearch.timeIntervalSinceNow < -60 else { return }
-                    self.lastCoverSearch = Date()
-                    await self.find()
+    /// A song of the Music tab, or one from Sources.
+    enum Playing: Equatable {
+        case track(MusicTrack)
+        case source(EngineTrack)
+
+        var title: String {
+            switch self {
+            case .track(let t): return t.title
+            case .source(let t): return t.title
+            }
+        }
+        var artist: String {
+            switch self {
+            case .track(let t): return t.artist
+            case .source(let t): return t.subtitle ?? ""
+            }
+        }
+        var query: [String: String] { ["title": title, "artist": artist] }
+    }
+
+    /// Called by both players when a song starts.
+    func playing(_ song: Playing) {
+        current = song
+        follow()
+    }
+
+    private func follow() {
+        followTask?.cancel()
+        guard followsMusic, isPaired, let song = current else { return }
+        followTask = Task { [weak self] in await self?.show(song) }
+    }
+
+    /// Gives the car the cover and the lyrics, and then waits for what is done there.
+    private func show(_ song: Playing) async {
+        guard await reachable(), !Task.isCancelled else { return }
+        let key = song.title + "\n" + song.artist
+        do {
+            if !sentCovers.contains(key), let image = await cover(of: song), let jpeg = await Self.jpeg(image) {
+                _ = try await send("PUT", "/cover", song.query, body: jpeg)
+                sentCovers.insert(key)
+            }
+            if !sentLyrics.contains(key), case .track(let t) = song,
+               let lyrics = await MusicLyricsStore.shared.lyrics(for: t.url) {
+                _ = try await send("PUT", "/lyrics", song.query, body: Data(Self.text(lyrics).utf8))
+                sentLyrics.insert(key)
+            }
+        } catch let r as Refused {
+            if r.status == 401 { return unpaired() }
+        } catch {
+            // The timeline below can still work.
+        }
+        await takeOrders(song)
+    }
+
+    private func reachable() async -> Bool {
+        if let host, await answers(host) { return true }
+        // The car may have a new address. Away from the car this must not search at every song.
+        guard !Task.isCancelled, lastSearch.timeIntervalSinceNow < -60 else { return false }
+        lastSearch = Date()
+        await find()
+        return status == .connected
+    }
+
+    /// The car answers when the person moves the song there, or with nothing after a while.
+    private func takeOrders(_ song: Playing) async {
+        var query = song.query
+        // iOS doesn't send the names of Sources songs over Bluetooth, so the car shows this one.
+        if case .source = song { query["told"] = "1" }
+        var failures = 0
+        while !Task.isCancelled, failures < 5, isCurrent(song) {
+            do {
+                let data = try await send("GET", "/orders", query, timeout: 30)
+                failures = 0
+                guard !Task.isCancelled, isCurrent(song) else { return }
+                if let order = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   order["do"] as? String == "seek", let ms = order["ms"] as? NSNumber {
+                    switch song {
+                    case .track: MusicPlayerEngine.shared.seek(to: ms.doubleValue / 1000)
+                    case .source: MediaEnginePlaybackRegistry.shared.seek(to: ms.doubleValue / 1000)
+                    }
                 }
+            } catch let r as Refused {
+                if r.status == 401 { unpaired() }
+                return      // also an older Bluetooth+, which doesn't know this request
+            } catch {
+                failures += 1
+                try? await Task.sleep(for: .seconds(4))
             }
         }
     }
 
-    private func sendCurrentCover() {
-        guard let track = MusicPlayerEngine.shared.current else { return }
-        Task {
-            if let image = await MusicArtworkStore.shared.image(for: track.url) { playing(track, cover: image) }
+    private func isCurrent(_ song: Playing) -> Bool {
+        switch song {
+        case .track(let t): return MusicPlayerEngine.shared.current?.id == t.id
+        // The page needs a moment to load a new song, and the state is empty until then.
+        case .source(let t): return EnginePlayerState.shared.currentTrack.map { $0 == t } ?? (current == song)
         }
+    }
+
+    private func cover(of song: Playing) async -> UIImage? {
+        switch song {
+        case .track(let t):
+            return await MusicArtworkStore.shared.image(for: t.url)
+        case .source(let t):
+            guard let url = (t.highResArtworkUrl ?? t.lowResArtworkUrl).flatMap(URL.init(string:)),
+                  let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            return UIImage(data: data)
+        }
+    }
+
+    /// The text of an .lrc file.
+    private static func text(_ lyrics: TrackLyrics) -> String {
+        lyrics.lines.map { line in
+            guard let t = line.time else { return line.text }
+            let hundredths = Int((t * 100).rounded())
+            return String(format: "[%02d:%02d.%02d]", hundredths / 6000, hundredths / 100 % 60, hundredths % 100) + line.text
+        }.joined(separator: "\n")
     }
 
     private nonisolated static func jpeg(_ image: UIImage) async -> Data? {
@@ -384,6 +476,7 @@ final class CarLink: ObservableObject {
     private func unpaired() {
         token = nil
         sentCovers = []
+        sentLyrics = []
         onCar = [:]
         status = .needsCode
         message = "The car doesn't know this iPhone anymore. Enter the code again."
@@ -593,10 +686,10 @@ struct CarLinkView: View {
     // MARK: Covers
 
     private var covers: some View {
-        Toggle(isOn: $link.sendsCovers) {
+        Toggle(isOn: $link.followsMusic) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Send covers").font(.headline).foregroundStyle(tokens.colors.textPrimary)
-                Text("Shows the cover of the song you play in Grim's Music tab on the car's screen.")
+                Text("Show my music on the car").font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                Text("Sends the cover and lyrics of the song that plays in Grim, and lets you move the song from the car.")
                     .font(.footnote)
                     .foregroundStyle(tokens.colors.textSecondary)
             }

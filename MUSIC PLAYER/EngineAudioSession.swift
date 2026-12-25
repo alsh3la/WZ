@@ -1384,6 +1384,7 @@ final class MediaEnginePlaybackRegistry {
         // a `.play()` fired in that window would hit boppaPlay() before any
         // track was loaded.
         self.engines[source.id]?.load(track: track)
+        CarLink.shared.playing(.source(track))
     }
 
     /// Advances to the next track in the current queue, if there is one.
