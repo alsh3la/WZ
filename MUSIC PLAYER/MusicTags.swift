@@ -136,6 +136,13 @@ nonisolated enum MusicTagCodec {
             for b in file.blocks where b.type == 6 {
                 if let p = flacPicture(b.data) { pics.append(p) }
             }
+            // Some editors keep the picture among the comments instead.
+            if pics.isEmpty, let c = file.blocks.first(where: { $0.type == 4 }) {
+                for (key, value) in MusicFLAC.parseComment(c.data).1 where MusicFLAC.pictureKeys.contains(key.uppercased()) {
+                    guard let d = Data(base64Encoded: value, options: .ignoreUnknownCharacters) else { continue }
+                    if key.uppercased() == "COVERART" { pics.append((0, d)) } else if let p = flacPicture(d) { pics.append(p) }
+                }
+            }
         default:
             return nil
         }
@@ -531,9 +538,21 @@ nonisolated enum MusicFLAC {
         "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "LYRICS", "UNSYNCEDLYRICS"
     ]
 
+    /// Comments that hold a picture as Base64.
+    static let pictureKeys: Set<String> = ["METADATA_BLOCK_PICTURE", "COVERART"]
+
     static func parse(_ url: URL) -> File? {
         guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? h.close() }
+        // An ID3 tag can stand in front of the song.
+        if let start = try? h.read(upToCount: 10), start.count == 10 {
+            let b = [UInt8](start)
+            var skip = 0
+            if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 {
+                skip = 10 + MusicID3.unsynchsafe(Array(b[6..<10])) + (b[5] & 0x10 != 0 ? 10 : 0)
+            }
+            guard (try? h.seek(toOffset: UInt64(skip))) != nil else { return nil }
+        }
         guard let magic = try? h.read(upToCount: 4), [UInt8](magic) == [0x66, 0x4C, 0x61, 0x43] else { return nil }  // "fLaC"
         var blocks: [Block] = []
         while true {
@@ -670,6 +689,7 @@ nonisolated enum MusicFLAC {
 
         var keepPictures = true
         if case .keep = artwork {} else { keepPictures = false }
+        if !keepPictures { entries.removeAll { pictureKeys.contains($0.0.uppercased()) } }
 
         var blocks: [Block] = [streamInfo]
         for b in f.blocks where b.type != 0 && b.type != 1 && b.type != 4 {
