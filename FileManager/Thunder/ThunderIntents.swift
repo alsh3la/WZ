@@ -153,5 +153,15 @@ nonisolated struct ThunderShortcuts: AppShortcutsProvider {
         AppShortcut(intent: PCPowerIntent(),
                     phrases: ["Control my PC with \(.applicationName)"],
                     shortTitle: "PC Power", systemImageName: "power")
+        // Car (CarIntents.swift)
+        AppShortcut(intent: CarGoIntent(),
+                    phrases: ["Take me \(\.$place) with \(.applicationName)", "Take me \(\.$place) in the car with \(.applicationName)"],
+                    shortTitle: "Navigate in the Car", systemImageName: "car.fill")
+        AppShortcut(intent: CarPlayListIntent(),
+                    phrases: ["Play \(\.$list) in the car with \(.applicationName)", "Play my \(\.$list) list in the car with \(.applicationName)"],
+                    shortTitle: "Play in the Car", systemImageName: "music.note.list")
+        AppShortcut(intent: CarParkedIntent(),
+                    phrases: ["Where did I park with \(.applicationName)", "Find my car with \(.applicationName)"],
+                    shortTitle: "Where I Parked", systemImageName: "parkingsign.circle")
     }
 }
