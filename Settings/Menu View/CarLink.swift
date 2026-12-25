@@ -124,6 +124,19 @@ final class CarLink: ObservableObject {
     }
     private var lastToday = Date.distantPast
 
+    /// Pictures of contacts, for the car's screen when they call.
+    @Published private(set) var sharesFaces: Bool {
+        didSet { UserDefaults.standard.set(sharesFaces, forKey: Keys.faces) }
+    }
+    @Published private(set) var facesNote: String?
+    /// Stays true until the car has confirmed that they are gone.
+    private var facesOnCar: Bool {
+        get { UserDefaults.standard.bool(forKey: Keys.facesOnCar) }
+        set { UserDefaults.standard.set(newValue, forKey: Keys.facesOnCar) }
+    }
+    private var facesTask: Task<Void, Never>?
+    private var lastFaces = Date.distantPast
+
     private enum Keys {
         static let host = "CarLink.host"
         static let token = "CarLink.token"
@@ -131,6 +144,8 @@ final class CarLink: ObservableObject {
         static let location = "CarLink.sharesLocation"
         static let parked = "CarLink.parked"
         static let calendar = "CarLink.sharesCalendar"
+        static let faces = "CarLink.sharesFaces"
+        static let facesOnCar = "CarLink.facesOnCar"
         static let lists = "CarLink.lists"
     }
 
@@ -188,6 +203,7 @@ final class CarLink: ObservableObject {
         followsMusic = UserDefaults.standard.object(forKey: Keys.follows) as? Bool ?? true
         sharesLocation = UserDefaults.standard.bool(forKey: Keys.location)
         sharesCalendar = UserDefaults.standard.bool(forKey: Keys.calendar)
+        sharesFaces = UserDefaults.standard.bool(forKey: Keys.faces)
         parked = UserDefaults.standard.data(forKey: Keys.parked).flatMap { try? JSONDecoder().decode(Parked.self, from: $0) }
         UIDevice.current.isBatteryMonitoringEnabled = true
         // iOS suspends Grim in the background while nothing plays, so the link starts again here.
@@ -334,6 +350,9 @@ final class CarLink: ObservableObject {
     func forget() {
         sendTask?.cancel()
         followTask?.cancel()
+        facesTask?.cancel()
+        facesNote = nil
+        lastFaces = .distantPast
         CarRoute.shared.stop()
         stopLocation()
         parked = nil
@@ -435,6 +454,7 @@ final class CarLink: ObservableObject {
         var failures = 0
         while !Task.isCancelled, failures < 5, isCurrent(song) {
             if lastToday.timeIntervalSinceNow < -900 { await sendToday() }
+            if lastFaces.timeIntervalSinceNow < -6 * 3600 { sendFaces() }
             let level = UIDevice.current.batteryLevel, state = UIDevice.current.batteryState
             query["battery"] = level < 0 ? nil : String(Int((level * 100).rounded()))
             query["charging"] = state == .charging || state == .full ? "1" : nil
@@ -1101,6 +1121,79 @@ final class CarLink: ObservableObject {
         }
     }
 
+    // MARK: Pictures of contacts
+
+    func shareFaces(_ on: Bool) {
+        guard on else {
+            sharesFaces = false
+            facesNote = nil
+            sendFaces()     // takes them off the car
+            return
+        }
+        Task {
+            sharesFaces = await CarFaces.requestAccess()
+            if sharesFaces {
+                sendFaces()
+            } else {
+                message = "Allow Contacts for Grim in Settings › Privacy & Security › Contacts."
+            }
+        }
+    }
+
+    /// Sends only what is new, and takes away what is gone from this iPhone.
+    private func sendFaces() {
+        let before = facesTask
+        before?.cancel()
+        guard isPaired, sharesFaces || facesOnCar else { return }
+        lastFaces = Date()
+        facesTask = Task {
+            // A picture still on its way must not arrive after the car was told to forget them all.
+            await before?.value
+            do {
+                guard sharesFaces, CarFaces.isAllowed else {
+                    _ = try await send("DELETE", "/faces", [:])
+                    facesOnCar = false
+                    facesNote = nil
+                    return
+                }
+                let answer = try await send("GET", "/faces", [:])
+                let onCar = try JSONSerialization.jsonObject(with: answer) as? [String: String] ?? [:]
+                let faces = try await CarFaces.all()
+                let wanted = Set(faces.map(\.id))
+                for id in onCar.keys where !wanted.contains(id) {
+                    try Task.checkCancellation()
+                    _ = try await send("DELETE", "/faces", ["id": id])
+                }
+                let new = faces.filter { onCar[$0.id] != $0.version }
+                var unread = 0
+                for (i, face) in new.enumerated() {
+                    try Task.checkCancellation()
+                    facesNote = "Sending picture \(i + 1) of \(new.count)…"
+                    guard let body = await CarFaces.body(face) else {
+                        unread += 1
+                        continue
+                    }
+                    try Task.checkCancellation()
+                    facesOnCar = true
+                    _ = try await send("PUT", "/faces", [:], body: body)
+                }
+                let count = faces.count - unread
+                facesNote = count == 0 ? "None of your contacts has a picture."
+                    : "\(count) picture\(count == 1 ? " is" : "s are") on the car."
+            } catch let r as Refused where r.status == 401 {
+                facesNote = nil
+                unpaired()
+            } catch is Refused {
+                facesNote = "Update Bluetooth+ on the car first."
+            } catch {
+                // Goes on from here the next time the car answers. A newer task has taken over after a cancel.
+                guard !Task.isCancelled else { return }
+                lastFaces = .distantPast
+                facesNote = sharesFaces ? "Goes on when the car is connected." : "They leave the car when it's connected."
+            }
+        }
+    }
+
     // MARK: Parking spot, copied text and wallpaper
 
     func forgetParked() { parked = nil }
@@ -1572,6 +1665,16 @@ struct CarLinkView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Show my appointments on the car").font(.headline).foregroundStyle(tokens.colors.textPrimary)
                     Text("The welcome screen shows the next one. Up to five from the next three days are kept on the car, where others can see them.")
+                        .font(.footnote)
+                        .foregroundStyle(tokens.colors.textSecondary)
+                }
+            }
+            .tint(accent)
+            Divider()
+            Toggle(isOn: Binding(get: { link.sharesFaces }, set: { link.shareFaces($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show who is calling").font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                    Text(link.facesNote ?? "Your contacts' pictures fill the car's screen when they call. The pictures and their numbers are kept on the car.")
                         .font(.footnote)
                         .foregroundStyle(tokens.colors.textSecondary)
                 }
