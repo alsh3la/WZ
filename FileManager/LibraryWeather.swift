@@ -88,6 +88,26 @@ final class LibraryWeather: NSObject, ObservableObject {
         }
     }
 
+    /// For the welcome screen on the car (CarLink.swift). A place lets it work in the background, where iOS gives none.
+    func forCar(at place: CLLocationCoordinate2D?) async -> (temperature: String, label: String, icon: String)? {
+        if Date().timeIntervalSince(lastFetch) >= maxAge, let place { await fetch(place.latitude, place.longitude) }
+        guard let current, Date().timeIntervalSince(lastFetch) < 3600 else { return nil }
+        let parts = current.text.split(separator: " ", maxSplits: 1).map(String.init)
+        let icon: String
+        switch current.symbol {
+        case "sun.max.fill", "sun.min.fill": icon = "sun"
+        case "moon.stars.fill", "moon.fill": icon = "moon"
+        case "cloud.sun.fill": icon = "partly"
+        case "cloud.moon.fill": icon = "partlynight"
+        case "cloud.fog.fill": icon = "fog"
+        case "cloud.bolt.rain.fill": icon = "storm"
+        case "cloud.snow.fill", "cloud.sleet.fill": icon = "snow"
+        case "cloud.rain.fill", "cloud.drizzle.fill", "cloud.heavyrain.fill": icon = "rain"
+        default: icon = "cloud"
+        }
+        return (parts.first ?? "", parts.count > 1 ? parts[1] : "", icon)
+    }
+
     /// WMO weather code -> SF Symbol + short label.
     private static func describe(code: Int, day: Bool) -> (String, String) {
         switch code {
