@@ -11,7 +11,7 @@
 //  Main app target only.
 //
 //  Shown when an ordinary (non-social) link is shared into Grim:
-//  open it in the browser, or stash it in Menu → Bookmarks.
+//  open it in the browser, stash it in Menu → Bookmarks, or send it to the car (CarLink.swift).
 //  Social links keep their own Browser / Downloader sheet (SharedLinkChooserSheet).
 //
 
@@ -30,6 +30,11 @@ struct LinkChoiceSheet: View {
     let onSave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var car = CarLink.shared
+    @State private var sendingToCar = false
+    @State private var carAnswer: (sent: Bool, message: String)?
+
+    private var isPlace: Bool { SharedInbox.isMapLink(link.url) }
 
     private var host: String {
         var host = link.url.host ?? link.url.absoluteString
@@ -46,6 +51,14 @@ struct LinkChoiceSheet: View {
                 linkCard
 
                 VStack(spacing: 10) {
+                    if car.isPaired { carButton }
+                    if let note = carNote {
+                        Text(note)
+                            .font(.footnote)
+                            .foregroundColor(carAnswer?.sent == false ? .orange : Design.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .multilineTextAlignment(.center)
+                    }
                     browserButton
                     saveButton
                 }
@@ -58,7 +71,7 @@ struct LinkChoiceSheet: View {
             .padding(.bottom, 16)
         }
         .preferredColorScheme(.dark)
-        .presentationDetents([.height(360)])
+        .presentationDetents([.height(car.isPaired ? 470 : isPlace ? 400 : 360)])
         .presentationDragIndicator(.visible)
     }
 
@@ -121,6 +134,49 @@ struct LinkChoiceSheet: View {
                 .stroke(Design.cardStroke, lineWidth: 1)
         )
         .padding(.top, 16)
+    }
+
+    private var carNote: String? {
+        if let carAnswer { return carAnswer.message }
+        return isPlace && !car.isPaired ? "To send places to your car, connect it in Menu › Car." : nil
+    }
+
+    private var carButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            Task { await sendToCar() }
+        } label: {
+            HStack(spacing: 8) {
+                if sendingToCar {
+                    ProgressView()
+                } else {
+                    Image(systemName: carAnswer?.sent == true ? "checkmark" : "car.fill")
+                        .font(.system(size: 16, weight: .bold))
+                }
+                Text(isPlace ? "Navigate in the Car" : "Open on the Car")
+                    .font(Design.display(15, weight: .bold))
+            }
+            .foregroundColor(Design.textPrimary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 15)
+            .background(Design.cardFill)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Design.cyan, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(sendingToCar || carAnswer?.sent == true)
+    }
+
+    private func sendToCar() async {
+        sendingToCar = true
+        carAnswer = nil
+        let answer = await car.deliver(link.url)
+        sendingToCar = false
+        carAnswer = answer
+        UINotificationFeedbackGenerator().notificationOccurred(answer.sent ? .success : .error)
+        guard answer.sent else { return }
+        try? await Task.sleep(for: .seconds(1.2))
+        dismiss()
     }
 
     private var browserButton: some View {

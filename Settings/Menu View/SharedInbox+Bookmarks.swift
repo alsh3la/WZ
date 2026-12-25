@@ -26,6 +26,17 @@ extension SharedInbox {
         return urls
     }
 
+    /// A place or a route in Google Maps or Apple Maps.
+    static func isMapLink(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        if ["maps.app.goo.gl", "maps.apple.com", "maps.apple"].contains(host) { return true }
+        let inMaps = url.path == "/maps" || url.path.hasPrefix("/maps/")
+        if host == "goo.gl" { return inMaps }
+        let google = #"^([a-z]+\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$"#
+        guard host.range(of: google, options: .regularExpression) != nil else { return false }
+        return inMaps || host.hasPrefix("maps.")
+    }
+
     /// Extension side: queue links for the app. Several shares before the app opens accumulate.
     static func stageBookmarks(_ urls: [URL]) throws {
         guard let root = inboxRoot else { throw SharedInboxError.noAppGroup }
