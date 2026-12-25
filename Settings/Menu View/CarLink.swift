@@ -17,11 +17,17 @@
 //    PUT  /library                [{"i":"id","t":"title","a":"artist"}]
 //    PUT  /videos?name=….mp4      for the idle screen
 //    POST /open?url=…             opens a web page on the car
+//    POST /navigate?to=…&name=…   shows the way to an address, "latitude,longitude" or a map link;
+//                                 as=home or as=work saves the place there instead
+//    POST /location?lat=…&lon=…&acc=…&speed=…&course=…&alt=…
+//                                 the location for the car's map app, 409 until Android allows it
 //  Everything after pairing carries "Authorization: Bearer <token>".
 //
 
 import AVFoundation
 import Combine
+import CoreLocation
+import MapKit
 import Network
 import PhotosUI
 import SwiftUI
@@ -67,10 +73,20 @@ final class CarLink: ObservableObject {
         }
     }
 
+    /// This iPhone's location for the map app on the car. It goes to the paired car only.
+    @Published var sharesLocation: Bool {
+        didSet {
+            UserDefaults.standard.set(sharesLocation, forKey: Keys.location)
+            shareLocation()
+        }
+    }
+    @Published private(set) var locationNote: String?
+
     private enum Keys {
         static let host = "CarLink.host"
         static let token = "CarLink.token"
         static let follows = "CarLink.followsMusic"
+        static let location = "CarLink.sharesLocation"
     }
 
     private(set) var host: String? {
@@ -86,6 +102,8 @@ final class CarLink: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
     private var followTask: Task<Void, Never>?
+    private var locationTask: Task<Void, Never>?
+    private let phoneLocation = PhoneLocation()
     private var foreground: AnyCancellable?
     private var current: Playing?
     /// What the car already has, so a repeated song isn't sent again.
@@ -103,10 +121,11 @@ final class CarLink: ObservableObject {
         host = UserDefaults.standard.string(forKey: Keys.host)
         token = UserDefaults.standard.string(forKey: Keys.token)
         followsMusic = UserDefaults.standard.object(forKey: Keys.follows) as? Bool ?? true
+        sharesLocation = UserDefaults.standard.bool(forKey: Keys.location)
         UIDevice.current.isBatteryMonitoringEnabled = true
         // iOS suspends Grim in the background while nothing plays, so the link starts again here.
         foreground = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.follow() } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.start() } }
     }
 
     // MARK: Finding the car
@@ -234,6 +253,7 @@ final class CarLink: ObservableObject {
             await refreshSongs()
             if current == nil { current = MusicPlayerEngine.shared.current.map(Playing.track) }
             follow()
+            shareLocation()
         } catch let r as Refused where r.status == 403 {
             message = "Wrong code. Check the car's Setup page, because the code can change."
         } catch {
@@ -244,6 +264,7 @@ final class CarLink: ObservableObject {
     func forget() {
         sendTask?.cancel()
         followTask?.cancel()
+        stopLocation()
         token = nil
         host = nil
         onCar = [:]
@@ -282,7 +303,10 @@ final class CarLink: ObservableObject {
     }
 
     /// Connects to a paired car when Grim opens, so its songs can be chosen there.
-    func start() { follow() }
+    func start() {
+        follow()
+        if locationTask == nil { shareLocation() }
+    }
 
     private func follow() {
         followTask?.cancel()
@@ -582,6 +606,121 @@ final class CarLink: ObservableObject {
         }
     }
 
+    // MARK: Navigation
+
+    struct Place: Identifiable, Equatable {
+        let id = UUID()
+        var name: String
+        var detail = ""
+        /// An address, "latitude,longitude" or a link from a map app.
+        var to: String
+    }
+
+    enum Destination: String { case home, work }
+
+    /// The link in shared text such as "Cafe https://maps.app.goo.gl/…".
+    static func link(in text: String) -> URL? {
+        guard text.contains("://"), let finder = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        let url = finder.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))?.url
+        return ["http", "https"].contains(url?.scheme?.lowercased() ?? "") ? url : nil
+    }
+
+    func places(for text: String) async -> [Place] {
+        let r = MKLocalSearch.Request()
+        r.naturalLanguageQuery = text
+        if let here = phoneLocation.latest?.coordinate {
+            r.region = MKCoordinateRegion(center: here, latitudinalMeters: 50_000, longitudinalMeters: 50_000)
+        }
+        guard let found = try? await MKLocalSearch(request: r).start() else { return [] }
+        return found.mapItems.prefix(5).map { item in
+            let c = item.placemark.coordinate
+            return Place(name: item.name ?? text, detail: item.placemark.title ?? "",
+                         to: String(format: "%.6f,%.6f", locale: Locale(identifier: "en_US_POSIX"), c.latitude, c.longitude))
+        }
+    }
+
+    /// Starts the way there on the car, or saves the place as home or work.
+    func navigate(to place: Place, saveAs: Destination? = nil) async {
+        var query = ["to": place.to, "name": place.name]
+        query["as"] = saveAs?.rawValue
+        do {
+            _ = try await send("POST", "/navigate", query)
+            message = saveAs == nil ? "Sent to the car's map." : "Saved as \(saveAs == .home ? "home" : "work") on the car."
+        } catch let r as Refused {
+            switch r.status {
+            case 401: unpaired()
+            case 404, 411: message = "Update Bluetooth+ on the car first."
+            case 501: message = "The car has no map app."
+            default: message = "The car refused this place."
+            }
+        } catch {
+            lost(error)
+        }
+    }
+
+    private func shareLocation() {
+        stopLocation()
+        guard sharesLocation, isPaired else { return }
+        phoneLocation.start()
+        locationTask = Task { [weak self] in
+            await self?.sendLocations()
+            // Stopped by a change of the switch: the new task owns the location now.
+            guard !Task.isCancelled else { return }
+            self?.phoneLocation.stop()
+            self?.locationTask = nil
+        }
+    }
+
+    private func stopLocation() {
+        locationTask?.cancel()
+        locationTask = nil
+        phoneLocation.stop()
+        locationNote = nil
+    }
+
+    /// Sends each new location, and repeats the last one while the car stands still.
+    private func sendLocations() async {
+        var lastSent = Date.distantPast, lastAnswer = Date(), sentTime: Date?
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            if phoneLocation.isDenied {
+                locationNote = "Allow Location for Grim in Settings › Privacy & Security › Location Services."
+                continue
+            }
+            // An old location would put the car in the wrong place.
+            guard let l = phoneLocation.latest, l.horizontalAccuracy >= 0, l.timestamp.timeIntervalSinceNow > -30 else { continue }
+            guard l.timestamp != sentTime || lastSent.timeIntervalSinceNow < -5 else { continue }
+            func n(_ v: Double) -> String { String(format: "%.7f", locale: Locale(identifier: "en_US_POSIX"), v) }
+            var query = ["lat": n(l.coordinate.latitude), "lon": n(l.coordinate.longitude), "acc": n(l.horizontalAccuracy), "alt": n(l.altitude)]
+            if l.speed >= 0 { query["speed"] = n(l.speed) }
+            if l.course >= 0 { query["course"] = n(l.course) }
+            do {
+                _ = try await send("POST", "/location", query, timeout: 5)
+                if Task.isCancelled { return }
+                lastSent = Date()
+                lastAnswer = lastSent
+                sentTime = l.timestamp
+                locationNote = "The car uses this iPhone's location."
+            } catch let r as Refused {
+                if r.status == 401 { return unpaired() }
+                guard r.status == 409 else {
+                    locationNote = "Update Bluetooth+ on the car first."
+                    return
+                }
+                lastAnswer = Date()
+                locationNote = "On the car, open Developer options, tap “Select mock location app” and pick Bluetooth+."
+                try? await Task.sleep(for: .seconds(5))
+            } catch {
+                if Task.isCancelled { return }
+                locationNote = "The car isn't answering."
+                // Out of the car, the GPS must not drain the battery. It starts again when Grim opens.
+                if lastAnswer.timeIntervalSinceNow < -180 { return }
+                try? await Task.sleep(for: .seconds(4))
+                if await reachable(), !Task.isCancelled { follow() }
+            }
+        }
+    }
+
     private func upload(_ file: URL, to path: String, name: String, number: Int) async throws {
         guard let r = request("PUT", path, ["name": name], timeout: 60) else { throw URLError(.badURL) }
         let progress = UploadProgress { [weak self] f in
@@ -597,6 +736,7 @@ final class CarLink: ObservableObject {
     // MARK: Requests
 
     private func unpaired() {
+        stopLocation()
         token = nil
         sentCovers = []
         sentLyrics = []
@@ -639,6 +779,47 @@ final class CarLink: ObservableObject {
     }
 }
 
+/// The location while the car uses it. It goes on in the background, where iOS shows its blue sign for that.
+@MainActor
+private final class PhoneLocation: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private(set) var latest: CLLocation?
+    var isDenied: Bool { [.denied, .restricted].contains(manager.authorizationStatus) }
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.activityType = .automotiveNavigation
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    func start() {
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        manager.startUpdatingLocation()
+    }
+
+    func stop() {
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        latest = nil
+    }
+
+    // The manager was made on the main thread, so it also calls there.
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        // Set only while the location is in use, so this is the answer to the question from start().
+        if manager.allowsBackgroundLocationUpdates { manager.startUpdatingLocation() }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        MainActor.assumeIsolated { latest = locations.last }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+}
+
 /// A video from the photo library, copied to where it can be converted.
 private struct PickedMovie: Transferable {
     let url: URL
@@ -679,6 +860,9 @@ struct CarLinkView: View {
     @State private var address = ""
     @State private var selected: Set<URL> = []
     @State private var webLink = ""
+    @State private var destination = ""
+    @State private var places: [CarLink.Place] = []
+    @State private var findingPlaces = false
     @State private var video: PhotosPickerItem?
     @State private var confirmForget = false
     @FocusState private var focused: Bool
@@ -701,6 +885,7 @@ struct CarLinkView: View {
                 }
                 if link.status == .connected {
                     covers
+                    navigation
                     extras
                     songSection
                 } else {
@@ -837,6 +1022,75 @@ struct CarLinkView: View {
         }
         .tint(accent)
         .menuCardStyle()
+    }
+
+    // MARK: Navigation
+
+    private var navigation: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            entry("Address, place or map link", text: $destination, button: "Find", keyboard: .default) { await find() }
+                .disabled(findingPlaces)
+            if findingPlaces { ProgressView().frame(maxWidth: .infinity) }
+            ForEach(places) { place in
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await go(place) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(place.name).foregroundStyle(tokens.colors.textPrimary).lineLimit(1)
+                            if !place.detail.isEmpty {
+                                Text(place.detail).font(.footnote).foregroundStyle(tokens.colors.textSecondary).lineLimit(2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(PressableRowStyle())
+                    Menu {
+                        Button("Save as Home on the Car", systemImage: "house") { save(place, .home) }
+                        Button("Save as Work on the Car", systemImage: "briefcase") { save(place, .work) }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+                    }
+                    .tint(accent)
+                    .accessibilityLabel("Save \(place.name)")
+                }
+            }
+            Divider()
+            Toggle(isOn: $link.sharesLocation) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Be the car's GPS").font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                    Text(link.locationNote ?? "The car's map app uses this iPhone's location, also while Grim is in the background. Uses more battery.")
+                        .font(.footnote)
+                        .foregroundStyle(tokens.colors.textSecondary)
+                }
+            }
+            .tint(accent)
+        }
+        .menuCardStyle()
+    }
+
+    private func find() async {
+        let text = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if let url = CarLink.link(in: text) {
+            await go(CarLink.Place(name: "", to: url.absoluteString))
+            return
+        }
+        findingPlaces = true
+        let found = await link.places(for: text)
+        findingPlaces = false
+        // The car's own map may still know what Apple's search doesn't.
+        places = found.isEmpty ? [CarLink.Place(name: text, detail: "Search for this on the car", to: text)] : found
+    }
+
+    private func go(_ place: CarLink.Place) async {
+        await link.navigate(to: place)
+        places = []
+        destination = ""
+    }
+
+    private func save(_ place: CarLink.Place, _ kind: CarLink.Destination) {
+        Task { await link.navigate(to: place, saveAs: kind) }
     }
 
     // MARK: Link and video
