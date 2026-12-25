@@ -342,8 +342,8 @@ final class CarLink: ObservableObject {
                 case "seek":
                     guard let ms = order["ms"] as? NSNumber else { break }
                     switch song {
-                    case .track: MusicPlayerEngine.shared.seek(to: ms.doubleValue / 1000)
-                    case .source: MediaEnginePlaybackRegistry.shared.seek(to: ms.doubleValue / 1000)
+                    case .track?: MusicPlayerEngine.shared.seek(to: ms.doubleValue / 1000)
+                    case .source?: MediaEnginePlaybackRegistry.shared.seek(to: ms.doubleValue / 1000)
                     case nil: break
                     }
                 case "play":
