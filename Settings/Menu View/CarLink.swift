@@ -12,14 +12,21 @@
 //    PUT  /songs?name=…           song file
 //    PUT  /cover?title=…&artist=… JPEG
 //    PUT  /lyrics?title=…&artist=… text, with times if there are any
-//    GET  /orders?title=…&artist=… waits, then {"do":"seek","ms":61000} or {}
+//    GET  /orders?title=…&artist=… waits, then {"do":"seek","ms":61000}, {"do":"play","id":"…"},
+//                                  {"do":"library"} or {}. battery=83 and charging=1 go along.
+//    PUT  /library                [{"i":"id","t":"title","a":"artist"}]
+//    PUT  /videos?name=….mp4      for the idle screen
+//    POST /open?url=…             opens a web page on the car
 //  Everything after pairing carries "Authorization: Bearer <token>".
 //
 
+import AVFoundation
 import Combine
 import Network
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Link
 
@@ -79,6 +86,7 @@ final class CarLink: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
     private var followTask: Task<Void, Never>?
+    private var foreground: AnyCancellable?
     private var current: Playing?
     /// What the car already has, so a repeated song isn't sent again.
     private var sentCovers: Set<String> = []
@@ -95,6 +103,10 @@ final class CarLink: ObservableObject {
         host = UserDefaults.standard.string(forKey: Keys.host)
         token = UserDefaults.standard.string(forKey: Keys.token)
         followsMusic = UserDefaults.standard.object(forKey: Keys.follows) as? Bool ?? true
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        // iOS suspends Grim in the background while nothing plays, so the link starts again here.
+        foreground = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.follow() } }
     }
 
     // MARK: Finding the car
@@ -269,15 +281,20 @@ final class CarLink: ObservableObject {
         follow()
     }
 
+    /// Connects to a paired car when Grim opens, so its songs can be chosen there.
+    func start() { follow() }
+
     private func follow() {
         followTask?.cancel()
-        guard followsMusic, isPaired, let song = current else { return }
+        guard followsMusic, isPaired else { return }
+        let song = current
         followTask = Task { [weak self] in await self?.show(song) }
     }
 
     /// Gives the car the cover and the lyrics, and then waits for what is done there.
-    private func show(_ song: Playing) async {
+    private func show(_ song: Playing?) async {
         guard await reachable(), !Task.isCancelled else { return }
+        guard let song else { return await takeOrders(nil) }
         let key = song.title + "\n" + song.artist
         do {
             if !sentCovers.contains(key), let image = await cover(of: song), let jpeg = await Self.jpeg(image) {
@@ -307,22 +324,33 @@ final class CarLink: ObservableObject {
     }
 
     /// The car answers when the person moves the song there, or with nothing after a while.
-    private func takeOrders(_ song: Playing) async {
-        var query = song.query
+    private func takeOrders(_ song: Playing?) async {
+        var query = song?.query ?? [:]
         // iOS doesn't send the names of Sources songs over Bluetooth, so the car shows this one.
-        if case .source = song { query["told"] = "1" }
+        if case .source? = song { query["told"] = "1" }
         var failures = 0
         while !Task.isCancelled, failures < 5, isCurrent(song) {
+            let level = UIDevice.current.batteryLevel, state = UIDevice.current.batteryState
+            query["battery"] = level < 0 ? nil : String(Int((level * 100).rounded()))
+            query["charging"] = state == .charging || state == .full ? "1" : nil
             do {
                 let data = try await send("GET", "/orders", query, timeout: 30)
                 failures = 0
                 guard !Task.isCancelled, isCurrent(song) else { return }
-                if let order = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   order["do"] as? String == "seek", let ms = order["ms"] as? NSNumber {
+                let order = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                switch order["do"] as? String {
+                case "seek":
+                    guard let ms = order["ms"] as? NSNumber else { break }
                     switch song {
                     case .track: MusicPlayerEngine.shared.seek(to: ms.doubleValue / 1000)
                     case .source: MediaEnginePlaybackRegistry.shared.seek(to: ms.doubleValue / 1000)
+                    case nil: break
                     }
+                case "play":
+                    if let id = order["id"] as? String { play(id) }
+                case "library":
+                    try await sendLibrary()
+                default: break
                 }
             } catch let r as Refused {
                 if r.status == 401 { unpaired() }
@@ -334,11 +362,34 @@ final class CarLink: ObservableObject {
         }
     }
 
-    private func isCurrent(_ song: Playing) -> Bool {
+    // MARK: Grim's songs on the car
+
+    /// The place of a song in Grim's files. The folder of the app itself changes with updates.
+    private static func id(_ url: URL) -> String {
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
+    }
+
+    private func sendLibrary() async throws {
+        if MusicLibrary.shared.tracks.isEmpty { await MusicLibrary.shared.reload() }
+        let list = MusicLibrary.shared.tracks.map { ["i": Self.id($0.url), "t": $0.title, "a": $0.artist] }
+        let body = try JSONSerialization.data(withJSONObject: list)
+        _ = try await send("PUT", "/library", [:], body: body)
+    }
+
+    private func play(_ id: String) {
+        let all = MusicLibrary.shared.tracks
+        guard let track = all.first(where: { Self.id($0.url) == id }) else { return }
+        MusicPlayerEngine.shared.play(track, in: all)
+    }
+
+    private func isCurrent(_ song: Playing?) -> Bool {
         switch song {
-        case .track(let t): return MusicPlayerEngine.shared.current?.id == t.id
+        case nil: return current == nil
+        case .track(let t)?: return MusicPlayerEngine.shared.current?.id == t.id
         // The page needs a moment to load a new song, and the state is empty until then.
-        case .source(let t): return EnginePlayerState.shared.currentTrack.map { $0 == t } ?? (current == song)
+        case .source(let t)?: return EnginePlayerState.shared.currentTrack.map { $0 == t } ?? (current == song)
         }
     }
 
@@ -444,15 +495,7 @@ final class CarLink: ObservableObject {
             sending = Sending(title: track.title, number: i + 1, count: tracks.count, fraction: 0)
             let name = Self.carName(track.url)
             do {
-                guard let r = request("PUT", "/songs", ["name": name], timeout: 60) else { throw URLError(.badURL) }
-                let progress = UploadProgress { [weak self] f in
-                    Task { @MainActor in
-                        guard let self, self.sending?.number == i + 1 else { return }
-                        self.sending?.fraction = f
-                    }
-                }
-                let (_, response) = try await session.upload(for: r, fromFile: track.url, delegate: progress)
-                try Self.check(response)
+                try await upload(track.url, to: "/songs", name: name, number: i + 1)
                 onCar[name] = Self.size(track.url)
                 sent += 1
             } catch let r as Refused {
@@ -469,6 +512,86 @@ final class CarLink: ObservableObject {
         }
         message = "\(sent) \(sent == 1 ? "song" : "songs") sent."
             + (refused > 0 ? " The car refused \(refused)." : "")
+    }
+
+    // MARK: Videos and links
+
+    /// Sends a video for the idle screen, made small enough for the car's processor.
+    func sendVideo(_ item: PhotosPickerItem) {
+        guard sendTask == nil else { return }
+        message = nil
+        sending = Sending(title: "Preparing the video…", number: 1, count: 1, fraction: 0)
+        sendTask = Task { [weak self] in
+            UIApplication.shared.isIdleTimerDisabled = true
+            await self?.convertAndSend(item)
+            self?.sending = nil
+            self?.sendTask = nil
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+
+    private func convertAndSend(_ item: PhotosPickerItem) async {
+        let small = FileManager.default.temporaryDirectory.appendingPathComponent("car-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: small) }
+        guard let movie = try? await item.loadTransferable(type: PickedMovie.self) else {
+            message = "That video couldn't be read."
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: movie.url) }
+        // H.264 at 720p: iPhone videos are often HEVC, which the car's unit may not play.
+        guard let export = AVAssetExportSession(asset: AVURLAsset(url: movie.url), presetName: AVAssetExportPreset1280x720) else {
+            message = "That video couldn't be converted."
+            return
+        }
+        do {
+            try await export.export(to: small, as: .mp4)
+        } catch {
+            if !Task.isCancelled { message = "That video couldn't be converted." }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        let name = Self.carName(movie.url.deletingPathExtension().appendingPathExtension("mp4"))
+        sending = Sending(title: name, number: 1, count: 1, fraction: 0)
+        do {
+            try await upload(small, to: "/videos", name: name, number: 1)
+            message = "The video is on the car. Turn on Idle video in Setup there."
+        } catch let r as Refused {
+            if r.status == 401 { return unpaired() }
+            message = r.status == 507 ? "The car has no room for this video."
+                : r.status == 404 ? "Update Bluetooth+ on the car first." : "The car refused this video."
+        } catch {
+            if !Task.isCancelled { lost(error) }
+        }
+    }
+
+    func open(_ link: String) async {
+        var text = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else {
+            message = "That isn't a web link."
+            return
+        }
+        do {
+            _ = try await send("POST", "/open", ["url": url.absoluteString])
+            message = "Opened on the car."
+        } catch let r as Refused {
+            if r.status == 401 { return unpaired() }
+            message = r.status == 501 ? "The car has no browser." : r.status == 404 ? "Update Bluetooth+ on the car first." : "The car refused this link."
+        } catch {
+            lost(error)
+        }
+    }
+
+    private func upload(_ file: URL, to path: String, name: String, number: Int) async throws {
+        guard let r = request("PUT", path, ["name": name], timeout: 60) else { throw URLError(.badURL) }
+        let progress = UploadProgress { [weak self] f in
+            Task { @MainActor in
+                guard let self, self.sending?.number == number else { return }
+                self.sending?.fraction = f
+            }
+        }
+        let (_, response) = try await session.upload(for: r, fromFile: file, delegate: progress)
+        try Self.check(response)
     }
 
     // MARK: Requests
@@ -516,6 +639,21 @@ final class CarLink: ObservableObject {
     }
 }
 
+/// A video from the photo library, copied to where it can be converted.
+private struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let copy = folder.appendingPathComponent(received.file.lastPathComponent)
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return PickedMovie(url: copy)
+        }
+    }
+}
+
 private final class UploadProgress: NSObject, URLSessionTaskDelegate {
     private let changed: @Sendable (Double) -> Void
     init(_ changed: @escaping @Sendable (Double) -> Void) { self.changed = changed }
@@ -540,6 +678,8 @@ struct CarLinkView: View {
     @State private var code = ""
     @State private var address = ""
     @State private var selected: Set<URL> = []
+    @State private var webLink = ""
+    @State private var video: PhotosPickerItem?
     @State private var confirmForget = false
     @FocusState private var focused: Bool
 
@@ -561,6 +701,7 @@ struct CarLinkView: View {
                 }
                 if link.status == .connected {
                     covers
+                    extras
                     songSection
                 } else {
                     steps
@@ -689,13 +830,39 @@ struct CarLinkView: View {
         Toggle(isOn: $link.followsMusic) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Show my music on the car").font(.headline).foregroundStyle(tokens.colors.textPrimary)
-                Text("Sends the cover and lyrics of the song that plays in Grim, and lets you move the song from the car.")
+                Text("Sends the cover and lyrics of the song that plays in Grim, and lets you pick songs and move them from the car. Also shows this iPhone's battery there.")
                     .font(.footnote)
                     .foregroundStyle(tokens.colors.textSecondary)
             }
         }
         .tint(accent)
         .menuCardStyle()
+    }
+
+    // MARK: Link and video
+
+    private var extras: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            entry("Web link to open on the car", text: $webLink, button: "Open", keyboard: .URL) {
+                await link.open(webLink)
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            Divider()
+            PhotosPicker(selection: $video, matching: .videos) {
+                Label("Send a Video for the Idle Screen", systemImage: "film")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+            }
+            .buttonStyle(.bordered)
+            .tint(accent)
+            .disabled(link.sending != nil)
+        }
+        .menuCardStyle()
+        .onChange(of: video) { _, item in
+            guard let item else { return }
+            link.sendVideo(item)
+            video = nil
+        }
     }
 
     // MARK: Songs
