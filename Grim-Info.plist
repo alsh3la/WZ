@@ -78,6 +78,7 @@
     <key>NSBonjourServices</key>
     <array>
         <string>_grimdrop._tcp</string>
+        <string>_btplus._tcp</string>
     </array>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
@@ -88,7 +89,7 @@
     <key>NSFaceIDUsageDescription</key>
     <string>Face ID is used to unlock your saved passwords in the Password Manager.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Send files between your devices, and receive pages sent from your computer's browser extension, over your local network.</string>
+    <string>Send files between your devices, send songs and covers to your car, and receive pages sent from your computer's browser extension, over your local network.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Grim uses the microphone to send your voice to your PC (iPhone as a microphone for Zoom) and for voice search.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

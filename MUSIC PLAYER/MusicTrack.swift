@@ -564,6 +564,7 @@ final class MusicPlayerEngine: ObservableObject {
 
         nowPlayingArtwork = nil
         updateNowPlaying()
+        CarLink.shared.playing(.track(track))
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
             let img = await MusicArtworkStore.shared.image(for: track.url)

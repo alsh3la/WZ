@@ -40,6 +40,7 @@ enum MenuRoute: String, Hashable {
     case cleaner
     case settings
     case linkInspector
+    case car
     case edgePush
     case apiManager
     case cloudflareWorkers
@@ -199,6 +200,8 @@ struct MenuView: View {
               subtitle: "Back up your library to a ZIP"),
         .init(id: .tineyeSearch, group: .media, icon: "arrow.2.squarepath", title: "Reverse Search",
               subtitle: "Reverse image search with save"),
+        .init(id: .car, group: .media, icon: "car", title: "Car",
+              subtitle: "Send songs & covers to Bluetooth+"),
         // Downloads & Web
         .init(id: .ADM, group: .web, icon: "arrow.down.circle", title: "ADM",
               subtitle: "Advanced download manager"),
@@ -753,6 +756,10 @@ struct MenuView: View {
             // visible and no enableSwipeBack() is needed. bottomInset feeds its dock.
             // Pass `onSendToDownloader:` to hand the final URL to ADM.
             LinkInspectorView(bottomInset: bottomInset)
+
+        case .car:
+            // Covers and songs for Bluetooth+ on the car's unit (CarLink.swift). Native nav bar.
+            CarLinkView(bottomInset: bottomInset)
 
         case .apiManager:
             // Pads itself by streamBottomInset (set on this stack), so no extra inset here.

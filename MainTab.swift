@@ -334,6 +334,8 @@ struct MainAppView: View {
             runShareImport(silentWhenEmpty: true)
             // Lock Screen / Dynamic Island for Drop transfers and downloads (GrimLiveActivityCenter.swift).
             GrimLiveActivityCenter.shared.start(browserEngine: downloadEngine)
+            // Connects to a paired car, if there is one (CarLink.swift).
+            CarLink.shared.start()
         }
         .task {
             // Resolved once, up front, so it's already answered by the
