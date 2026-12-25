@@ -56,6 +56,7 @@ struct CarFilesView: View {
     @State private var choosingFiles = false
     @State private var clashing: [URL] = []
     @State private var fetched: URL?
+    @State private var edit: CarTagEdit?
 
     private var accent: Color { accentManager.current.accent }
 
@@ -124,6 +125,7 @@ struct CarFilesView: View {
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { choose(urls) }
         }
+        .carTagEditor($edit) { putBack($0) }
         .fileMover(isPresented: Binding(get: { fetched != nil }, set: { if !$0 { fetched = nil } }), file: fetched) { _ in }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { !leaving.isEmpty }, set: { if !$0 { leaving = [] } }), titleVisibility: .visible) {
             // The dialog empties the list as it closes.
@@ -228,6 +230,9 @@ struct CarFilesView: View {
     private func actions(_ file: CarFile) -> some View {
         if !file.isFolder {
             Button("Copy to iPhone", systemImage: "square.and.arrow.down") { fetch(file) }
+            if MusicTagCodec.canEdit(URL(fileURLWithPath: file.name)) {
+                Button("Edit Tags and Lyrics", systemImage: "music.note") { openEditor(file) }
+            }
         }
         Button("Rename", systemImage: "pencil") { newName = file.name; renaming = file }
         Button("Delete", systemImage: "trash", role: .destructive) { leaving = [file] }
@@ -303,6 +308,27 @@ struct CarFilesView: View {
         guard let folder else { return }
         problem = nil
         link.sendFiles(urls, to: folder.place, replacing: replacing)
+    }
+
+    private func openEditor(_ file: CarFile) {
+        busy = true
+        Task {
+            do {
+                edit = try await CarTagEdit.open(file.place)
+                problem = nil
+            } catch {
+                tell(error)
+            }
+            busy = false
+        }
+    }
+
+    private func putBack(_ edit: CarTagEdit) {
+        guard edit.wasSaved else { edit.clear(); return }
+        change {
+            defer { edit.clear() }
+            try await edit.putBack()
+        }
     }
 
     private func fetch(_ file: CarFile) {
