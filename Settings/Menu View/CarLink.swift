@@ -17,6 +17,11 @@
 //                                  battery=83 and charging=1 go along. "car":[lat,lon,meters] says where it is.
 //    PUT  /library                [{"i":"id","t":"title","a":"artist"}]
 //    PUT  /videos?name=….mp4      for the idle screen
+//    GET  /movies                 -> {"free":bytes,"videos":[{"id":"…","name":"…","size":1,"mine":true}],"now":{…}}
+//                                 every video on the car's USB stick. "mine" came from an iPhone.
+//    PUT  /movies?name=….mp4      a video to watch, and DELETE /movies?id=… removes one that came from an iPhone
+//    POST /watch?id=…             plays one, once; do=toggle, stop, back or ahead steers it
+//    GET  /watch                  -> {"now":{"id":"…","name":"…","at":ms,"length":ms,"playing":true}} or {}
 //    POST /open?url=…             opens a web page on the car
 //    POST /navigate?to=…&name=…   shows the way to an address, "latitude,longitude" or a map link;
 //                                 as=home or as=work saves the place there instead
@@ -62,6 +67,23 @@ final class CarLink: ObservableObject {
         var fraction: Double
     }
 
+    struct CarVideo: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let size: Int64
+        /// Came from an iPhone, so it can be deleted from here.
+        let mine: Bool
+    }
+
+    /// The video on the car's screen.
+    struct Watching: Equatable {
+        let id: String
+        let name: String
+        let at: Double
+        let length: Double
+        let playing: Bool
+    }
+
     /// An answer from the car that isn't "OK".
     private struct Refused: Error { let status: Int }
 
@@ -73,6 +95,10 @@ final class CarLink: ObservableObject {
     @Published private(set) var status: Status = .idle
     @Published private(set) var sending: Sending?
     @Published private(set) var onCar: [String: Int64] = [:]
+    /// Nil until the car has told.
+    @Published private(set) var videos: [CarVideo]?
+    @Published private(set) var freeOnCar: Int64 = 0
+    @Published private(set) var watching: Watching?
     @Published var message: String?
     @Published var followsMusic: Bool {
         didSet {
@@ -614,50 +640,171 @@ final class CarLink: ObservableObject {
     // MARK: Videos and links
 
     /// Sends a video for the idle screen, made small enough for the car's processor.
-    func sendVideo(_ item: PhotosPickerItem) {
+    enum VideoSource {
+        case photos(PhotosPickerItem)
+        case file(URL)
+    }
+
+    /// Sends a video to the car, either to watch now or for the idle screen.
+    func sendVideo(_ source: VideoSource, toWatch: Bool) {
         guard sendTask == nil else { return }
         message = nil
         sending = Sending(title: "Preparing the video…", number: 1, count: 1, fraction: 0)
         sendTask = Task { [weak self] in
             UIApplication.shared.isIdleTimerDisabled = true
-            await self?.convertAndSend(item)
+            switch source {
+            case .photos(let item):
+                if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
+                    await self?.convertAndSend(movie.url, toWatch: toWatch)
+                    try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent())
+                } else {
+                    self?.message = "That video couldn't be read."
+                }
+            case .file(let url):
+                let opened = url.startAccessingSecurityScopedResource()
+                if await Self.isHere(url) {
+                    await self?.convertAndSend(url, toWatch: toWatch)
+                } else {
+                    self?.message = "That video couldn't be read."
+                }
+                if opened { url.stopAccessingSecurityScopedResource() }
+            }
             self?.sending = nil
             self?.sendTask = nil
             UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 
-    private func convertAndSend(_ item: PhotosPickerItem) async {
+    /// Waits until iCloud has downloaded the file, if it is there.
+    private nonisolated static func isHere(_ url: URL) async -> Bool {
+        await Task.detached {
+            var problem: NSError?
+            var readable = false
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &problem) {
+                readable = FileManager.default.isReadableFile(atPath: $0.path)
+            }
+            return problem == nil && readable
+        }.value
+    }
+
+    private func convertAndSend(_ movie: URL, toWatch: Bool) async {
         let small = FileManager.default.temporaryDirectory.appendingPathComponent("car-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: small) }
-        guard let movie = try? await item.loadTransferable(type: PickedMovie.self) else {
-            message = "That video couldn't be read."
-            return
-        }
-        defer { try? FileManager.default.removeItem(at: movie.url) }
-        // H.264 at 720p: iPhone videos are often HEVC, which the car's unit may not play.
-        guard let export = AVAssetExportSession(asset: AVURLAsset(url: movie.url), presetName: AVAssetExportPreset1280x720) else {
-            message = "That video couldn't be converted."
-            return
-        }
-        do {
-            try await export.export(to: small, as: .mp4)
-        } catch {
-            if !Task.isCancelled { message = "That video couldn't be converted." }
-            return
+        var file = movie
+        let ready = toWatch ? await Self.playsOnCar(movie) : false
+        if !ready {
+            // H.264 at 720p: iPhone videos are often HEVC, which the car's unit may not play.
+            guard let export = AVAssetExportSession(asset: AVURLAsset(url: movie), presetName: AVAssetExportPreset1280x720) else {
+                message = "That video couldn't be converted."
+                return
+            }
+            do {
+                try await export.export(to: small, as: .mp4)
+            } catch {
+                if !Task.isCancelled { message = "That video couldn't be converted." }
+                return
+            }
+            file = small
         }
         guard !Task.isCancelled else { return }
-        let name = Self.carName(movie.url.deletingPathExtension().appendingPathExtension("mp4"))
+        let name = Self.carName(movie.deletingPathExtension().appendingPathExtension("mp4"))
         sending = Sending(title: name, number: 1, count: 1, fraction: 0)
         do {
-            try await upload(small, to: "/videos", name: name, number: 1)
-            message = "The video is on the car. Turn on Idle video in Setup there."
+            try await upload(file, to: toWatch ? "/movies" : "/videos", name: name, number: 1)
+            guard toWatch else {
+                message = "The video is on the car. Turn on Idle video in Setup there."
+                return
+            }
+            await refreshVideos()
+            let title = (name as NSString).deletingPathExtension
+            if let new = videos?.first(where: { $0.mine && $0.name == title }) {
+                await watch(new)
+            } else {
+                message = "The video is on the car."
+            }
         } catch let r as Refused {
             if r.status == 401 { return unpaired() }
             message = r.status == 507 ? "The car has no room for this video."
                 : r.status == 404 ? "Update Bluetooth+ on the car first." : "The car refused this video."
         } catch {
             if !Task.isCancelled { lost(error) }
+        }
+    }
+
+    /// An H.264 file of 1080p or less can go as it is, which saves the time of converting it.
+    private nonisolated static func playsOnCar(_ url: URL) async -> Bool {
+        guard ["mp4", "m4v"].contains(url.pathExtension.lowercased()),
+              let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let (size, formats) = try? await track.load(.naturalSize, .formatDescriptions), !formats.isEmpty else { return false }
+        return max(size.width, size.height) <= 1920 && min(size.width, size.height) <= 1088
+            && formats.allSatisfy { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_H264 }
+    }
+
+    // MARK: Watching on the car
+
+    func refreshVideos() async {
+        await askAboutVideos {
+            // The car reads its whole stick for this.
+            let data = try await self.send("GET", "/movies", [:], timeout: 60)
+            let all = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            self.freeOnCar = (all["free"] as? NSNumber)?.int64Value ?? 0
+            self.videos = (all["videos"] as? [[String: Any]] ?? []).compactMap { v in
+                guard let id = v["id"] as? String, let name = v["name"] as? String else { return nil }
+                return CarVideo(id: id, name: name, size: (v["size"] as? NSNumber)?.int64Value ?? 0, mine: v["mine"] as? Bool ?? false)
+            }
+            self.watching = Self.watching(in: all)
+        }
+    }
+
+    func refreshWatching() async {
+        guard let data = try? await send("GET", "/watch", [:]),
+              let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        watching = Self.watching(in: answer)
+    }
+
+    private static func watching(in answer: [String: Any]) -> Watching? {
+        guard let now = answer["now"] as? [String: Any], let id = now["id"] as? String else { return nil }
+        return Watching(id: id, name: now["name"] as? String ?? "", at: (now["at"] as? NSNumber)?.doubleValue ?? 0,
+                        length: (now["length"] as? NSNumber)?.doubleValue ?? 0, playing: now["playing"] as? Bool ?? false)
+    }
+
+    func watch(_ video: CarVideo) async {
+        await askAboutVideos {
+            _ = try await self.send("POST", "/watch", ["id": video.id], timeout: 60)
+            self.message = "“\(video.name)” is opening on the car."
+            // The car's screen begins it within a second.
+            try? await Task.sleep(for: .seconds(2))
+            await self.refreshWatching()
+        }
+    }
+
+    enum VideoButton: String { case toggle, stop, back, ahead }
+
+    func press(_ button: VideoButton) async {
+        await askAboutVideos {
+            _ = try await self.send("POST", "/watch", ["do": button.rawValue])
+            try? await Task.sleep(for: .milliseconds(400))
+            await self.refreshWatching()
+        }
+    }
+
+    func delete(_ video: CarVideo) async {
+        await askAboutVideos {
+            _ = try await self.send("DELETE", "/movies", ["id": video.id], timeout: 60)
+            self.videos?.removeAll { $0.id == video.id }
+        }
+    }
+
+    private func askAboutVideos(_ action: () async throws -> Void) async {
+        do {
+            try await action()
+        } catch let r as Refused {
+            if r.status == 401 { return unpaired() }
+            // An older Bluetooth+ and a stick that was taken out both answer 404.
+            message = r.status == 404 ? (videos == nil ? "Update Bluetooth+ on the car to watch videos." : "That video isn't on the car anymore.")
+                : "The car refused that."
+        } catch {
+            lost(error)
         }
     }
 
@@ -1191,6 +1338,7 @@ struct CarLinkView: View {
                 if link.status == .connected {
                     covers
                     navigation
+                    CarVideosCard()
                     extras
                     songSection
                 } else {
@@ -1481,7 +1629,7 @@ struct CarLinkView: View {
         .menuCardStyle()
         .onChange(of: video) { _, item in
             guard let item else { return }
-            link.sendVideo(item)
+            link.sendVideo(.photos(item), toWatch: false)
             video = nil
         }
         .onChange(of: picture) { _, item in
@@ -1566,5 +1714,144 @@ struct CarLinkView: View {
         .buttonStyle(PressableRowStyle())
         .disabled(link.sending != nil)
         .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+}
+
+/// The videos on the car's USB stick: send one, play it there and steer it.
+private struct CarVideosCard: View {
+    @Environment(\.menuTokens) private var tokens
+    @ObservedObject private var accentManager = AccentThemeManager.shared
+    @ObservedObject private var link = CarLink.shared
+
+    @State private var picked: PhotosPickerItem?
+    @State private var choosingFile = false
+    @State private var leaving: CarLink.CarVideo?
+    @State private var showsAll = false
+
+    private var accent: Color { accentManager.current.accent }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Videos on the car's USB").menuSectionHeaderStyle()
+            VStack(alignment: .leading, spacing: 14) {
+                if let now = link.watching {
+                    player(now)
+                    Divider()
+                }
+                Text("Send a video and it plays on the car once, with sound. The car hides the picture while you drive.")
+                    .font(.footnote)
+                    .foregroundStyle(tokens.colors.textSecondary)
+                HStack(spacing: 12) {
+                    PhotosPicker(selection: $picked, matching: .videos) {
+                        Label("Photos", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    Button { choosingFile = true } label: {
+                        Label("Files", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .disabled(link.sending != nil)
+                if let s = link.sending {
+                    ProgressView(value: s.fraction) { Text(s.title).font(.subheadline).lineLimit(1) }.tint(accent)
+                    HStack {
+                        Text("Keep Grim open until this is done.").font(.footnote).foregroundStyle(tokens.colors.textSecondary)
+                        Spacer()
+                        Button("Stop") { link.stopSending() }.buttonStyle(.bordered)
+                    }
+                }
+                list
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .menuCardStyle()
+        }
+        .task { await link.refreshVideos() }
+        .task(id: link.watching != nil) {
+            // Follows the place in the video, and notices when it ends.
+            while !Task.isCancelled, link.watching != nil {
+                try? await Task.sleep(for: .seconds(3))
+                if !Task.isCancelled { await link.refreshWatching() }
+            }
+        }
+        .onChange(of: picked) { _, item in
+            guard let item else { return }
+            link.sendVideo(.photos(item), toWatch: true)
+            picked = nil
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.movie]) { result in
+            if case .success(let url) = result { link.sendVideo(.file(url), toWatch: true) }
+        }
+        .confirmationDialog("Delete this video from the car?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+                            titleVisibility: .visible, presenting: leaving) { video in
+            Button("Delete", role: .destructive) { Task { await link.delete(video) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { video in
+            Text(video.name)
+        }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if let videos = link.videos {
+            HStack {
+                Text(videos.isEmpty ? "No videos on the car yet." : "\(videos.count) on the car")
+                Spacer()
+                if link.freeOnCar > 0 { Text("\(link.freeOnCar.formatted(.byteCount(style: .file))) free") }
+                Button { Task { await link.refreshVideos() } } label: { Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44) }
+                    .accessibilityLabel("Read the car's USB again")
+            }
+            .font(.subheadline)
+            .foregroundStyle(tokens.colors.textSecondary)
+            ForEach(showsAll ? videos : Array(videos.prefix(6))) { row($0) }
+            if videos.count > 6 {
+                Button(showsAll ? "Show Fewer" : "Show All \(videos.count)") { showsAll.toggle() }.frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func row(_ video: CarLink.CarVideo) -> some View {
+        HStack(spacing: 12) {
+            Button { Task { await link.watch(video) } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: link.watching?.id == video.id ? "play.circle.fill" : "play.circle").font(.title2).foregroundStyle(accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(video.name).foregroundStyle(tokens.colors.textPrimary).lineLimit(1)
+                        Text(video.size.formatted(.byteCount(style: .file))).font(.footnote).foregroundStyle(tokens.colors.textSecondary)
+                    }
+                    Spacer()
+                }
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(PressableRowStyle())
+            .accessibilityHint("Plays on the car")
+            if video.mine {
+                Button { leaving = video } label: { Image(systemName: "trash").frame(minWidth: 44, minHeight: 44) }
+                    .foregroundStyle(tokens.colors.textSecondary)
+                    .accessibilityLabel("Delete \(video.name) from the car")
+            }
+        }
+    }
+
+    private func player(_ now: CarLink.Watching) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(now.name).font(.headline).foregroundStyle(tokens.colors.textPrimary).lineLimit(1)
+            ProgressView(value: min(now.at, now.length), total: max(now.length, 1)).tint(accent)
+                .accessibilityLabel("Place in the video")
+            HStack {
+                key("gobackward.10", "Back 10 seconds", .back)
+                key(now.playing ? "pause.fill" : "play.fill", now.playing ? "Pause" : "Play", .toggle)
+                key("goforward.10", "Ahead 10 seconds", .ahead)
+                key("stop.fill", "Stop the video", .stop)
+            }
+        }
+    }
+
+    private func key(_ sign: String, _ name: String, _ button: CarLink.VideoButton) -> some View {
+        Button { Task { await link.press(button) } } label: {
+            Image(systemName: sign).font(.title3).frame(maxWidth: .infinity, minHeight: 36)
+        }
+        .buttonStyle(.bordered)
+        .tint(accent)
+        .accessibilityLabel(name)
     }
 }
