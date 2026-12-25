@@ -80,6 +80,8 @@
         <string>_grimdrop._tcp</string>
         <string>_btplus._tcp</string>
     </array>
+    <key>NSContactsUsageDescription</key>
+    <string>Grim sends your contacts' pictures to your car, to show who is calling, if you turn that on.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Grim reads your calendar so you can import upcoming events as countdowns, and shows your next appointments on your car if you turn that on.</string>
     <key>NSCalendarsUsageDescription</key>
