@@ -81,9 +81,9 @@
         <string>_btplus._tcp</string>
     </array>
     <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
+    <string>Grim reads your calendar so you can import upcoming events as countdowns, and shows your next appointments on your car if you turn that on.</string>
     <key>NSCalendarsUsageDescription</key>
-    <string>Grim reads your calendar so you can import upcoming events as countdowns.</string>
+    <string>Grim reads your calendar so you can import upcoming events as countdowns, and shows your next appointments on your car if you turn that on.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Shows local weather in the Library header, and gives your car's map your location if you turn that on.</string>
     <key>NSFaceIDUsageDescription</key>

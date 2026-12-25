@@ -25,6 +25,7 @@
 //    POST /turn?in=…&street=…&arrive=…&angle=…&kind=turn  the next turn (CarRoute.swift); {"stop":true} ends it
 //    GET  /lists                  -> ["playlist"], and POST /play?list=… plays one
 //    GET  /clip, PUT /clip        the copied text
+//    PUT  /today                  the weather and the next appointments, for the welcome screen
 //    PUT  /wallpaper              JPEG, and POST /wallpaper?off=1 removes it
 //    POST /location?lat=…&lon=…&acc=…&speed=…&course=…&alt=…
 //                                 the location for the car's map app, 409 until Android allows it
@@ -89,12 +90,19 @@ final class CarLink: ObservableObject {
     }
     @Published private(set) var locationNote: String?
 
+    /// The next appointments for the welcome screen on the car. The weather goes there anyway.
+    @Published private(set) var sharesCalendar: Bool {
+        didSet { UserDefaults.standard.set(sharesCalendar, forKey: Keys.calendar) }
+    }
+    private var lastToday = Date.distantPast
+
     private enum Keys {
         static let host = "CarLink.host"
         static let token = "CarLink.token"
         static let follows = "CarLink.followsMusic"
         static let location = "CarLink.sharesLocation"
         static let parked = "CarLink.parked"
+        static let calendar = "CarLink.sharesCalendar"
         static let lists = "CarLink.lists"
     }
 
@@ -151,6 +159,7 @@ final class CarLink: ObservableObject {
         token = UserDefaults.standard.string(forKey: Keys.token)
         followsMusic = UserDefaults.standard.object(forKey: Keys.follows) as? Bool ?? true
         sharesLocation = UserDefaults.standard.bool(forKey: Keys.location)
+        sharesCalendar = UserDefaults.standard.bool(forKey: Keys.calendar)
         parked = UserDefaults.standard.data(forKey: Keys.parked).flatMap { try? JSONDecoder().decode(Parked.self, from: $0) }
         UIDevice.current.isBatteryMonitoringEnabled = true
         // iOS suspends Grim in the background while nothing plays, so the link starts again here.
@@ -397,6 +406,7 @@ final class CarLink: ObservableObject {
         if case .source? = song { query["told"] = "1" }
         var failures = 0
         while !Task.isCancelled, failures < 5, isCurrent(song) {
+            if lastToday.timeIntervalSinceNow < -900 { await sendToday() }
             let level = UIDevice.current.batteryLevel, state = UIDevice.current.batteryState
             query["battery"] = level < 0 ? nil : String(Int((level * 100).rounded()))
             query["charging"] = state == .charging || state == .full ? "1" : nil
@@ -429,6 +439,7 @@ final class CarLink: ObservableObject {
                 return      // also an older Bluetooth+, which doesn't know this request
             } catch {
                 failures += 1
+                lastToday = .distantPast     // the car may start again before the next one is due
                 // Without GPS in the car, this iPhone knows where the engine went off.
                 if failures == 1, !Task.isCancelled, (parked?.date.timeIntervalSinceNow ?? -.infinity) < -60,
                    let l = phoneLocation.latest, l.horizontalAccuracy >= 0, l.horizontalAccuracy < 50, l.timestamp.timeIntervalSinceNow > -60 {
@@ -832,6 +843,46 @@ final class CarLink: ObservableObject {
 
     func locate(_ on: Bool) {
         if on { phoneLocation.start(.route) } else { phoneLocation.stop(.route) }
+    }
+
+    // MARK: Welcome screen
+
+    func shareCalendar(_ on: Bool) {
+        guard on else {
+            sharesCalendar = false
+            Task { await sendToday() }     // takes them off the car
+            return
+        }
+        CalendarImportManager.requestAccess { granted in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.sharesCalendar = granted
+                if granted {
+                    await self.sendToday()
+                } else {
+                    self.message = "Allow Full Access for Grim in Settings › Privacy & Security › Calendars."
+                }
+            }
+        }
+    }
+
+    /// The car keeps this for its next start, because it greets before this iPhone is connected.
+    private func sendToday() async {
+        lastToday = Date()
+        var today: [String: Any] = [:]
+        // The car's own place needs no permission here.
+        let place = phoneLocation.latest?.coordinate
+            ?? parked.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        if let sky = await LibraryWeather.shared.forCar(at: place) {
+            today = ["temp": sky.temperature, "sky": sky.label, "icon": sky.icon]
+        }
+        today["events"] = sharesCalendar ? CalendarImportManager.nextForCar() : []
+        guard let body = try? JSONSerialization.data(withJSONObject: today) else { return }
+        do {
+            _ = try await send("PUT", "/today", [:], body: body)
+        } catch {
+            // An older Bluetooth+ has no welcome screen, and a lost link shows with the next request.
+        }
     }
 
     // MARK: Parking spot, copied text and wallpaper
@@ -1283,16 +1334,32 @@ struct CarLinkView: View {
     // MARK: Covers
 
     private var covers: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            followsMusic
+            Divider()
+            Toggle(isOn: Binding(get: { link.sharesCalendar }, set: { link.shareCalendar($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show my appointments on the car").font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                    Text("The welcome screen shows the next one. Up to five from the next three days are kept on the car, where others can see them.")
+                        .font(.footnote)
+                        .foregroundStyle(tokens.colors.textSecondary)
+                }
+            }
+            .tint(accent)
+        }
+        .menuCardStyle()
+    }
+
+    private var followsMusic: some View {
         Toggle(isOn: $link.followsMusic) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Show my music on the car").font(.headline).foregroundStyle(tokens.colors.textPrimary)
-                Text("Sends the cover and lyrics of the song that plays in Grim, and lets you pick songs and move them from the car. Also shows this iPhone's battery there.")
+                Text("Sends the cover and lyrics of the song that plays in Grim, and lets you pick songs and move them from the car. Also sends the battery and the weather.")
                     .font(.footnote)
                     .foregroundStyle(tokens.colors.textSecondary)
             }
         }
         .tint(accent)
-        .menuCardStyle()
     }
 
     // MARK: Navigation

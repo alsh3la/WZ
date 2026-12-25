@@ -420,6 +420,18 @@ enum CalendarImportManager {
             .filter { $0.startDate > start }
             .sorted { $0.startDate < $1.startDate }
     }
+
+    /// The next appointments as Bluetooth+ reads them, for the welcome screen on the car (CarLink.swift).
+    static func nextForCar() -> [[String: Any]] {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return [] }
+        let start = Date()
+        let events = store.events(matching: store.predicateForEvents(withStart: start, end: start.addingTimeInterval(3 * 86400), calendars: nil))
+        return events
+            .filter { !$0.isAllDay && $0.startDate > start && $0.status != .canceled }
+            .sorted { $0.startDate < $1.startDate }
+            .prefix(5)
+            .map { ["t": $0.title ?? "", "p": $0.location ?? "", "at": Int64($0.startDate.timeIntervalSince1970 * 1000)] }
+    }
 }
 
 // MARK: - Hijri calendar
