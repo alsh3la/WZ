@@ -32,13 +32,16 @@ nonisolated enum CarStartSound {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let copy = folder.appendingPathComponent(picked.lastPathComponent)
         do {
-            // Also waits for a file that is still in iCloud.
-            var problem: NSError?
-            var failure: Error?
-            NSFileCoordinator().coordinate(readingItemAt: picked, options: [], error: &problem) { url in
-                do { try FileManager.default.copyItem(at: url, to: copy) } catch { failure = error }
-            }
-            if let failed = problem ?? failure { throw failed }
+            // Off the main thread, because it also waits for a file that is still in iCloud.
+            try await Task.detached {
+                var problem: NSError?
+                var failure: Error?
+                NSFileCoordinator().coordinate(readingItemAt: picked, options: [], error: &problem) { url in
+                    do { try FileManager.default.copyItem(at: url, to: copy) } catch { failure = error }
+                }
+                if let problem { throw problem }
+                if let failure { throw failure }
+            }.value
             let asset = AVURLAsset(url: copy)
             let seconds = try await asset.load(.duration).seconds
             guard seconds.isFinite, seconds > 0, try await !asset.loadTracks(withMediaType: .audio).isEmpty else { throw Unreadable() }
