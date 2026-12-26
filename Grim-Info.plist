@@ -80,6 +80,8 @@
         <string>_grimdrop._tcp</string>
         <string>_btplus._tcp</string>
     </array>
+    <key>NSAppleMusicUsageDescription</key>
+    <string>Grim shows the song from the Music app on your car and lets you move it from there, if you turn that on.</string>
     <key>NSContactsUsageDescription</key>
     <string>Grim sends your contacts' pictures to your car, to show who is calling, if you turn that on.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
