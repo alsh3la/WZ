@@ -33,6 +33,7 @@
 //    GET  /lists                  -> ["playlist"], and POST /play?list=… plays one
 //    GET  /clip, PUT /clip        the copied text
 //    PUT  /today                  the weather and the next appointments, for the welcome screen
+//    GET  /startsound             -> {"name":"…"}, PUT /startsound?name=… and DELETE  (CarStartSound.swift)
 //    PUT  /wallpaper              JPEG, and POST /wallpaper?off=1 removes it
 //    POST /location?lat=…&lon=…&acc=…&speed=…&course=…&alt=…
 //                                 the location for the car's map app, 409 until Android allows it
@@ -1580,6 +1581,7 @@ struct CarLinkView: View {
                 if link.status == .connected {
                     covers
                     navigation
+                    CarStartSoundCard()
                     CarVideosCard()
                     page("externaldrive", "USB Files", "Open folders, send, copy, rename and delete") { CarFilesView(bottomInset: bottomInset) }
                     page("wand.and.stars", "Fix My Songs", "Find missing names, covers and lyrics") { CarSongsView(bottomInset: bottomInset) }
