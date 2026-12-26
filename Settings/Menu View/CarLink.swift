@@ -44,6 +44,7 @@ import AVFoundation
 import Combine
 import CoreLocation
 import MapKit
+import MediaPlayer
 import Network
 import PhotosUI
 import SwiftUI
@@ -125,6 +126,12 @@ final class CarLink: ObservableObject {
     }
     private var lastToday = Date.distantPast
 
+    /// Songs of the Music app, whose cover and timeline then work on the car too.
+    @Published private(set) var followsAppleMusic: Bool {
+        didSet { UserDefaults.standard.set(followsAppleMusic, forKey: Keys.appleMusic) }
+    }
+    private var appleMusicChanges: Set<AnyCancellable> = []
+
     /// Pictures of contacts, for the car's screen when they call.
     @Published private(set) var sharesFaces: Bool {
         didSet { UserDefaults.standard.set(sharesFaces, forKey: Keys.faces) }
@@ -146,6 +153,7 @@ final class CarLink: ObservableObject {
         static let parked = "CarLink.parked"
         static let calendar = "CarLink.sharesCalendar"
         static let faces = "CarLink.sharesFaces"
+        static let appleMusic = "CarLink.followsAppleMusic"
         static let facesOnCar = "CarLink.facesOnCar"
         static let lists = "CarLink.lists"
     }
@@ -205,6 +213,7 @@ final class CarLink: ObservableObject {
         sharesLocation = UserDefaults.standard.bool(forKey: Keys.location)
         sharesCalendar = UserDefaults.standard.bool(forKey: Keys.calendar)
         sharesFaces = UserDefaults.standard.bool(forKey: Keys.faces)
+        followsAppleMusic = UserDefaults.standard.bool(forKey: Keys.appleMusic)
         parked = UserDefaults.standard.data(forKey: Keys.parked).flatMap { try? JSONDecoder().decode(Parked.self, from: $0) }
         UIDevice.current.isBatteryMonitoringEnabled = true
         // iOS suspends Grim in the background while nothing plays, so the link starts again here.
@@ -368,21 +377,24 @@ final class CarLink: ObservableObject {
 
     // MARK: The song that plays
 
-    /// A song of the Music tab, or one from Sources.
+    /// A song of the Music tab, one from Sources, or one of the Music app.
     enum Playing: Equatable {
         case track(MusicTrack)
         case source(EngineTrack)
+        case appleMusic(title: String, artist: String)
 
         var title: String {
             switch self {
             case .track(let t): return t.title
             case .source(let t): return t.title
+            case .appleMusic(let title, _): return title
             }
         }
         var artist: String {
             switch self {
             case .track(let t): return t.artist
             case .source(let t): return t.subtitle ?? ""
+            case .appleMusic(_, let artist): return artist
             }
         }
         var query: [String: String] { ["title": title, "artist": artist] }
@@ -394,9 +406,60 @@ final class CarLink: ObservableObject {
         follow()
     }
 
+    func followAppleMusic(_ on: Bool) {
+        guard on else {
+            followsAppleMusic = false
+            appleMusicChanges = []
+            MPMusicPlayerController.systemMusicPlayer.endGeneratingPlaybackNotifications()
+            if case .appleMusic? = current {
+                current = nil
+                follow()
+            }
+            return
+        }
+        MPMediaLibrary.requestAuthorization { status in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.followsAppleMusic = status == .authorized
+                if status == .authorized {
+                    self.watchAppleMusic()
+                } else {
+                    self.message = "Allow Media & Apple Music for Grim in the Settings app."
+                }
+            }
+        }
+    }
+
+    private func watchAppleMusic() {
+        guard followsAppleMusic, MPMediaLibrary.authorizationStatus() == .authorized else { return }
+        if appleMusicChanges.isEmpty {
+            MPMusicPlayerController.systemMusicPlayer.beginGeneratingPlaybackNotifications()
+            for name in [Notification.Name.MPMusicPlayerControllerNowPlayingItemDidChange, .MPMusicPlayerControllerPlaybackStateDidChange] {
+                NotificationCenter.default.publisher(for: name)
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in MainActor.assumeIsolated { self?.checkAppleMusic() } }
+                    .store(in: &appleMusicChanges)
+            }
+        }
+        checkAppleMusic()
+    }
+
+    private func checkAppleMusic() {
+        let player = MPMusicPlayerController.systemMusicPlayer
+        guard player.playbackState == .playing, let song = Self.appleMusicSong(), song != current else { return }
+        playing(song)
+    }
+
+    private static func appleMusicSong() -> Playing? {
+        guard let item = MPMusicPlayerController.systemMusicPlayer.nowPlayingItem,
+              let title = item.title, !title.isEmpty else { return nil }
+        return .appleMusic(title: title, artist: item.artist ?? "")
+    }
+
     /// Connects to a paired car when Grim opens, so its songs can be chosen there.
     func start() {
         follow()
+        watchAppleMusic()
         if locationTask == nil { shareLocation() }
     }
 
@@ -474,6 +537,11 @@ final class CarLink: ObservableObject {
                     switch song {
                     case .track?: MusicPlayerEngine.shared.seek(to: ms.doubleValue / 1000)
                     case .source?: MediaEnginePlaybackRegistry.shared.seek(to: ms.doubleValue / 1000)
+                    case .appleMusic?:
+                        // The next song may have begun since the car asked.
+                        if Self.appleMusicSong() == song {
+                            MPMusicPlayerController.systemMusicPlayer.currentPlaybackTime = ms.doubleValue / 1000
+                        }
                     case nil: break
                     }
                 case "play":
@@ -528,6 +596,7 @@ final class CarLink: ObservableObject {
         case .track(let t)?: return MusicPlayerEngine.shared.current?.id == t.id
         // The page needs a moment to load a new song, and the state is empty until then.
         case .source(let t)?: return EnginePlayerState.shared.currentTrack.map { $0 == t } ?? (current == song)
+        case .appleMusic?: return current == song
         }
     }
 
@@ -539,6 +608,9 @@ final class CarLink: ObservableObject {
             guard let url = (t.highResArtworkUrl ?? t.lowResArtworkUrl).flatMap(URL.init(string:)),
                   let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
             return UIImage(data: data)
+        case .appleMusic:
+            guard Self.appleMusicSong() == song else { return nil }
+            return MPMusicPlayerController.systemMusicPlayer.nowPlayingItem?.artwork?.image(at: CGSize(width: 800, height: 800))
         }
     }
 
@@ -1732,6 +1804,17 @@ struct CarLinkView: View {
     private var covers: some View {
         VStack(alignment: .leading, spacing: 14) {
             followsMusic
+            Divider()
+            Toggle(isOn: Binding(get: { link.followsAppleMusic }, set: { link.followAppleMusic($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple Music too").font(.headline).foregroundStyle(tokens.colors.textPrimary)
+                    Text("Sends the cover of the song in the Music app and lets you move it from the car. iOS pauses Grim in the background, so turn on the location for the car's map to keep this going.")
+                        .font(.footnote)
+                        .foregroundStyle(tokens.colors.textSecondary)
+                }
+            }
+            .tint(accent)
+            .disabled(!link.followsMusic)
             Divider()
             Toggle(isOn: Binding(get: { link.sharesCalendar }, set: { link.shareCalendar($0) })) {
                 VStack(alignment: .leading, spacing: 2) {
