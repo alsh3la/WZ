@@ -264,7 +264,8 @@ final class CarLink: ObservableObject {
         startBrowsing()
         defer { stopBrowsing() }
         // A hotspot gives its guests 172.20.10.2 to .14, so these are asked directly as well.
-        let hotspot = (2...14).map { "172.20.10.\($0)" }
+        // When the car makes the network itself, it is that network's own address.
+        let hotspot = (2...14).map { "172.20.10.\($0)" } + Self.gateways()
         for _ in 0..<3 {
             let found = await firstAnswering(announced + hotspot)
             if Task.isCancelled { return }
@@ -273,6 +274,34 @@ final class CarLink: ObservableObject {
             if Task.isCancelled { return }
         }
         status = .notFound
+    }
+
+    /// This iPhone's addresses on its Wi-Fi and on its own hotspot.
+    private nonisolated static func nearby() -> [String] {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return [] }
+        defer { freeifaddrs(head) }
+        var all: [String] = []
+        var next = head
+        while let i = next {
+            defer { next = i.pointee.ifa_next }
+            guard let address = i.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: i.pointee.ifa_name)
+            guard name.hasPrefix("en") || name.hasPrefix("bridge") else { continue }
+            var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            all.append(String(cString: text))
+        }
+        return all
+    }
+
+    /// The first address of each network that this iPhone is on.
+    private nonisolated static func gateways() -> [String] {
+        nearby().compactMap { own in
+            let parts = own.split(separator: ".")
+            guard parts.count == 4, own.hasPrefix("192.168.") || own.hasPrefix("10.") else { return nil }
+            return parts.prefix(3).joined(separator: ".") + ".1"
+        }
     }
 
     private func firstAnswering(_ hosts: [String]) async -> String? {
@@ -472,7 +501,7 @@ final class CarLink: ObservableObject {
 
     /// Gives the car the cover and the lyrics, and then waits for what is done there.
     private func show(_ song: Playing?) async {
-        guard await reachable(), !Task.isCancelled else { return }
+        guard await waitForCar() else { return }
         guard let song else { return await takeOrders(nil) }
         let key = song.title + "\n" + song.artist
         do {
@@ -494,17 +523,34 @@ final class CarLink: ObservableObject {
     }
 
     private func reachable() async -> Bool {
-        if let host, await answers(host) { return true }
+        if let host, await answers(host) { return await isBack() }
         // The car may have a new address. Away from the car this must not search at every song.
-        guard !Task.isCancelled, lastSearch.timeIntervalSinceNow < -60 else { return false }
+        guard !Task.isCancelled, !Self.nearby().isEmpty, lastSearch.timeIntervalSinceNow < -60 else { return false }
         lastSearch = Date()
         await find()
         return status == .connected
     }
 
+    /// The car answered at its old address. The page still says that it was lost, if it was.
+    private func isBack() async -> Bool {
+        if isPaired, status == .notFound { await refreshSongs() }
+        return true
+    }
+
+    /// Asks again and again, less often with time, until the car is there or another song plays.
+    private func waitForCar() async -> Bool {
+        var pause = 10.0
+        while !Task.isCancelled {
+            if await reachable() { return !Task.isCancelled }
+            try? await Task.sleep(for: .seconds(pause))
+            pause = min(pause * 1.5, 60)
+        }
+        return false
+    }
+
     /// Like `reachable()`, but for something the person just asked for, so it always searches.
-    private func connect() async -> Bool {
-        if let host, await answers(host) { return true }
+    func connect() async -> Bool {
+        if let host, await answers(host) { return await isBack() }
         lastSearch = Date()
         await find()
         return status == .connected
@@ -516,7 +562,7 @@ final class CarLink: ObservableObject {
         // iOS doesn't send the names of Sources songs over Bluetooth, so the car shows this one.
         if case .source? = song { query["told"] = "1" }
         var failures = 0
-        while !Task.isCancelled, failures < 5, isCurrent(song) {
+        while !Task.isCancelled, isCurrent(song) {
             if lastToday.timeIntervalSinceNow < -900 { await sendToday() }
             if lastFaces.timeIntervalSinceNow < -6 * 3600 { sendFaces() }
             if CarPlaylistStore.shared.isDue { Task { await CarPlaylistStore.shared.sync() } }
@@ -564,6 +610,11 @@ final class CarLink: ObservableObject {
                     parked = Parked(latitude: l.coordinate.latitude, longitude: l.coordinate.longitude, date: Date())
                 }
                 try? await Task.sleep(for: .seconds(4))
+                // It is gone for longer, or it came back with another address.
+                if failures >= 3 {
+                    guard await waitForCar() else { return }
+                    failures = 0
+                }
             }
         }
     }
@@ -1648,6 +1699,10 @@ struct CarLinkView: View {
                         .font(.subheadline)
                         .foregroundStyle(tokens.colors.textSecondary)
                         .padding(.horizontal, 4)
+                }
+                // Stays while the car is out of reach, because it finds the car again by itself.
+                if link.isPaired {
+                    page("playpause.circle", "Remote Control", "Play, skip and choose songs on the car (experimental)") { CarRemoteView(bottomInset: bottomInset) }
                 }
                 if let parked = link.parked { parkedCard(parked) }
                 if link.status == .connected {
