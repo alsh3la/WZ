@@ -1550,6 +1550,21 @@ final class CarLink: ObservableObject {
         return data
     }
 
+    /// The car's log as a file that is named after the unit and its version.
+    func fetchLog() async throws -> URL {
+        guard let r = request("GET", "/log", [:], timeout: 60) else { throw URLError(.badURL) }
+        let (data, response) = try await session.data(for: r)
+        try Self.check(response)
+        let about = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        let given = about.components(separatedBy: "\"").dropFirst().first ?? ""
+        let isSafe = given.range(of: "^[A-Za-z0-9._-]{1,120}\\.txt$", options: .regularExpression) != nil
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(isSafe ? given : "bluetooth-plus-log.txt")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let phone = "\n==== Sent with Grim \(version) on \(UIDevice.current.model), iOS \(UIDevice.current.systemVersion)\n"
+        try (data + Data(phone.utf8)).write(to: file, options: .atomic)
+        return file
+    }
+
     private static func check(_ response: URLResponse) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status != 200 { throw Refused(status: status) }
@@ -1705,6 +1720,7 @@ struct CarLinkView: View {
                     page("playpause.circle", "Remote Control", "Play, skip and choose songs on the car (experimental)") { CarRemoteView(bottomInset: bottomInset) }
                 }
                 if let parked = link.parked { parkedCard(parked) }
+                if link.isPaired { CarLogCard() }
                 if link.status == .connected {
                     covers
                     navigation
