@@ -288,9 +288,16 @@ final class ScreenMeterCamera: NSObject, @unchecked Sendable {
         let m = firstIsDaylight || second.count != 9 ? first : second
         guard m.count == 9 else { return [] }
         let white = [0.95047, 1.0, 1.08883]
-        let out = (0..<3).map { r in (0..<3).reduce(0.0) { $0 + m[r * 3 + $1] * white[$1] } }
+        var out: [Double] = []
+        for r in 0..<3 {
+            let x: Double = m[r * 3] * white[0]
+            let y: Double = m[r * 3 + 1] * white[1]
+            let z: Double = m[r * 3 + 2] * white[2]
+            out.append(x + y + z)
+        }
         guard out.allSatisfy({ $0 > 0.05 }) else { return [] }
-        return out.map { $0 / out[1] }
+        let green = out[1]
+        return out.map { $0 / green }
     }
 }
 
