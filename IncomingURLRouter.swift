@@ -9,6 +9,11 @@
 
 import SwiftUI
 
+struct ScreenMeterRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 final class IncomingURLRouter: ObservableObject {
     static let shared = IncomingURLRouter()
 
@@ -26,6 +31,9 @@ final class IncomingURLRouter: ObservableObject {
 
     /// Text shared to the mini terminal. Put it in the terminal's input (don't auto-run), then clear it.
     @Published var pendingTerminalText: String?
+
+    /// Set by grim://screen-meter?url=… (the page Grim PC Health's code opens); MainTab shows the meter.
+    @Published var screenMeter: ScreenMeterRequest?
 
     /// Must match the scheme in the app's Info.plist URL Types and in ShareViewController.
     static let scheme = "grim"
@@ -52,6 +60,14 @@ final class IncomingURLRouter: ObservableObject {
         // grim://terminal — the share extension staged text for the mini terminal.
         if url.host?.lowercased() == "terminal" {
             pendingTerminalText = SharedInbox.takeTerminalText()
+            return true
+        }
+
+        // grim://screen-meter — from the calibration page on the PC.
+        if url.host?.lowercased() == "screen-meter" {
+            guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "url" })?.value, let target = URL(string: raw) else { return false }
+            screenMeter = ScreenMeterRequest(url: target)
             return true
         }
 

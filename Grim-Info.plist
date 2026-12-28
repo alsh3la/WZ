@@ -99,7 +99,7 @@
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Grim turns your voice into text for voice search in the browser.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Grim uses the camera to take photos for your lists.</string>
+    <string>Grim uses the camera to take photos for your lists and to measure screens.</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>NSPhotoLibraryAddUsageDescription</key>
