@@ -40,6 +40,7 @@ enum MenuRoute: String, Hashable {
     case cleaner
     case settings
     case linkInspector
+    case screenMeter
     case car
     case edgePush
     case apiManager
@@ -223,6 +224,8 @@ struct MenuView: View {
               subtitle: "Local-network chat & file sharing"),
         .init(id: .countdowns, group: .utilities, icon: "timer", title: "Countdowns",
               subtitle: "Live timers & calendar import"),
+        .init(id: .screenMeter, group: .utilities, icon: "camera.metering.center.weighted", title: "Screen Meter",
+              subtitle: "Measure a PC screen for Grim PC Health"),
         .init(id: .cleaner, group: .utilities, icon: "sparkles.rectangle.stack", title: "Cleaner",
               subtitle: "Clear caches & temp files · largest files"),
         // General
@@ -750,6 +753,9 @@ struct MenuView: View {
             AppCleanerView(bottomInset: bottomInset)
                 .toolbar(.hidden, for: .navigationBar)
                 .enableSwipeBack()
+
+        case .screenMeter:
+            ScreenMeterView(bottomInset: bottomInset)
 
         case .linkInspector:
             // Native large-title nav bar + system back/swipe-back, so the bar stays

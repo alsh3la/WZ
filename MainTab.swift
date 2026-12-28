@@ -302,6 +302,12 @@ struct MainAppView: View {
         .onReceive(BrowserOpenRequests.shared.$pendingFile.compactMap { $0 }) { _ in
             showBrowserForExtension()
         }
+        // grim://screen-meter: measure a PC screen with the camera.
+        .fullScreenCover(item: $sharedRouter.screenMeter) { request in
+            NavigationStack {
+                ScreenMeterView(url: request.url) { sharedRouter.screenMeter = nil }
+            }
+        }
         // Files shared into the app from the share sheet (grim://import).
         .onReceive(sharedRouter.$importRequested.filter { $0 }) { _ in
             runShareImport()
