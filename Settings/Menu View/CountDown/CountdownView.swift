@@ -26,6 +26,8 @@ struct CountdownView: View {
     @Environment(\.streamBottomInset) private var bottomInset
 
     @State private var events: [CountdownEvent] = CountdownStore.load()
+    @ObservedObject private var sync = CountdownSync.shared
+    @ObservedObject private var drop = DropSession.shared      // the PC connecting shows the transfer button
     @State private var now = Date()
     @AppStorage("cdFilter") private var filterRaw = CDFilter.upcoming.rawValue
 
@@ -93,6 +95,8 @@ struct CountdownView: View {
             VStack(alignment: .leading, spacing: 22) {
                 topBar
                 header
+
+                if !isSelectMode { CountdownTransferCard() }
 
                 if !isSelectMode {
                     CDCalendarCard(now: now, events: events, selectedDay: $selectedDay)
@@ -198,6 +202,9 @@ struct CountdownView: View {
             Button("Delete All", role: .destructive) { wipeAll() }
             Button("Cancel", role: .cancel) {}
         }
+        .onReceive(NotificationCenter.default.publisher(for: .countdownsMerged)) { _ in
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { events = CountdownStore.load() }
+        }
         .onReceive(refresh) { date in
             now = date
             rollRepeating()
@@ -247,6 +254,11 @@ struct CountdownView: View {
                         }
                         Button { showImportCalendar = true } label: {
                             Label("Import From Calendar", systemImage: "calendar.badge.plus")
+                        }
+                        if let pc = sync.pc {
+                            Button { Task { await sync.transfer() } } label: {
+                                Label(sync.isShared(with: pc) ? "Merge With \(pc) Now" : "Transfer my Countdown list", systemImage: "desktopcomputer")
+                            }
                         }
                         Divider()
                         Button(role: .destructive) { showWipeAllConfirm = true } label: {

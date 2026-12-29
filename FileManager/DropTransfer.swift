@@ -230,7 +230,7 @@ enum DropWire {
     static let version = 2
     /// What this device understands, sent in hello. A PC lists what it serves (power, stats, shot, boost, list, fetch…).
     /// Kinds this side understands. "list"/"fetch": a PC may browse this iPhone's Library (if allowed in Mac Drop).
-    static let capabilities = ["clip", "info", "alert", "list", "fetch", "search"]
+    static let capabilities = ["clip", "info", "alert", "list", "fetch", "search", "countdowns"]
     static let chunk = 256 * 1024
     static let maxHeader = 64 * 1024
     static let maxRecord = chunk + 64 * 1024
@@ -254,6 +254,7 @@ enum DropWire {
         case search = 22            // {id, name: query} → done{id, entries (with p)}: find files in Library by name
         case mic = 23               // phone → PC: {id, name: start|stop, rate} → done / failed{reason}. Only to PCs that list "mic".
         case audio = 24             // phone → PC: [24][48 kHz mono Int16 LE PCM, 20 ms]. No reply (DropMic.swift).
+        case countdowns = 25        // {id, name: push, text: list} → done; to a PC also {id, name: pull, size: part} → done{text, size: parts}
 
         /// The name used in hello `caps` for request kinds (nil for the transfer plumbing).
         var capability: String? {
@@ -270,6 +271,7 @@ enum DropWire {
             case .status: "status"
             case .search: "search"
             case .mic: "mic"
+            case .countdowns: "countdowns"
             default: nil
             }
         }
@@ -485,6 +487,9 @@ final class DropLink: @unchecked Sendable {
     private let lock = NSLock()
     private var cipher: DropCipher?
     private var peerCaps: [String]?
+    private var peerFingerprint: String?
+    /// Identity of the other device, once the handshake is done.
+    var fingerprint: String? { lock.withLock { peerFingerprint } }
 
     /// True when the other device understands `cap`, or didn't say (an older version: still worth trying).
     func supports(_ cap: String) -> Bool { lock.withLock { peerCaps?.contains(cap) ?? true } }
@@ -601,6 +606,7 @@ final class DropLink: @unchecked Sendable {
             cipher = DropCipher(send: keys.send, receive: keys.receive)
             lastReceived = Date()
             peerCaps = theirs.caps
+            peerFingerprint = DropCrypto.fingerprint(s)
         }
         return DropHandshake(peerName: peerName, fingerprint: DropCrypto.fingerprint(s), code: keys.code)
     }
@@ -796,6 +802,10 @@ final class DropSession: ObservableObject {
     var onFileReceived: (@MainActor (URL) -> Void)?
     /// Called on the main actor after clipboard text was received (and put on the clipboard).
     var onClipReceived: (@MainActor (DropClip) -> Void)?
+    /// Called on the main actor when a device connected (its name).
+    var onConnected: (@MainActor (String) -> Void)?
+    /// A countdown list from a paired PC (its text, the PC's name). Returns why it was refused, or nil. (CountdownSync.swift)
+    var onCountdowns: (@MainActor (String, String) -> String?)?
     /// false while a Shortcut runs in the background: unpaired devices are declined instead of asking.
     private var interactive = true
 
@@ -1116,6 +1126,7 @@ final class DropSession: ObservableObject {
         Task.detached { await link.heartbeat() }
         startStatusUpdates()
         Task { await self.pushStatus(to: [link]) }
+        onConnected?(name)
     }
 
     private func detach(_ link: DropLink, from name: String) {
@@ -1145,6 +1156,28 @@ final class DropSession: ObservableObject {
 
     /// Whether a connected device understands a request kind ("power", "stats", "list"…). False when not connected.
     func supports(_ cap: String, on name: String) -> Bool { links[name]?.supports(cap) ?? false }
+
+    // MARK: Countdowns (CountdownSync.swift)
+
+    /// True only when the device said it understands `cap`.
+    func knows(_ cap: String, on name: String) -> Bool { links[name]?.knows(cap) ?? false }
+    /// Identity of a connected device that is paired ("Always Allow"), else nil.
+    func fingerprint(of name: String) -> String? { links[name]?.fingerprint.flatMap { isTrusted($0) ? $0 : nil } }
+
+    func pushCountdowns(_ text: String, to name: String) async throws {
+        try await request(.countdowns, .init(name: "push", text: text), to: name, timeout: 10)
+    }
+
+    func pullCountdowns(part: Int, from name: String) async throws -> (text: String, parts: Int) {
+        let answer = try await request(.countdowns, .init(name: "pull", size: Int64(part)), to: name, timeout: 10)
+        return (answer.text ?? "{\"events\":[]}", Int(answer.size ?? 1))
+    }
+
+    private func receiveCountdowns(_ text: String?, from name: String) -> String? {
+        guard fingerprint(of: name) != nil else { return "Pair this PC with “Always Allow” on \(deviceName) first." }
+        guard let text, let onCountdowns else { return "Countdowns aren't ready on \(deviceName)." }
+        return onCountdowns(text, name)
+    }
 
     // MARK: Phone microphone (DropMic.swift)
 
@@ -1498,6 +1531,11 @@ final class DropSession: ObservableObject {
                         let info = DropWakeInfo(name: header.name ?? peer, macs: macs, broadcast: header.bcast)
                         await MainActor.run { self.saveWakeInfo(info, for: peer) }
                     }
+
+                case .control(.countdowns, let header):
+                    let text = header.name == "push" ? header.text : nil
+                    let refusal = await MainActor.run { self.receiveCountdowns(text, from: peer) }
+                    if let id = header.id { try await link.send(refusal == nil ? .done : .failed, .init(id: id, reason: refusal)) }
 
                 case .control(.search, let header):
                     try await answerSearch(header, over: link)
