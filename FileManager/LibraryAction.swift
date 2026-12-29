@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 // MARK: - Actions
 
 enum LibraryAction: String, CaseIterable, Identifiable {
-    case newFolder, newFile, importFiles, mountFolder, cloud, wifi, drop, terminal, thunder
+    case newFolder, newFile, importFiles, mountFolder, cloud, wifi, drop, terminal, thunder, adm
 
     var id: String { rawValue }
 
@@ -24,6 +24,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .drop:        return "Mac Drop"
         case .terminal:    return "Terminal"
         case .thunder:     return "Thunder"
+        case .adm:         return "ADM"
         }
     }
 
@@ -38,6 +39,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .drop:        return "macbook.and.iphone"
         case .terminal:    return "terminal"
         case .thunder:     return "bolt.fill"
+        case .adm:         return "arrow.down.circle"
         }
     }
 
@@ -52,6 +54,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
         case .drop:        return .pink
         case .terminal:    return .green
         case .thunder:     return .yellow
+        case .adm:         return .indigo
         }
     }
 }
@@ -100,6 +103,21 @@ enum LibraryFileOps {
     }
 }
 
+// MARK: - Shared download engine
+
+private struct DownloadEngineKey: EnvironmentKey {
+    static let defaultValue: MultipartDownloadEngine? = nil
+}
+
+extension EnvironmentValues {
+    /// The app-wide download engine (owned by MainTab), so ADM opened from the
+    /// Library shows the same downloads as the Menu and the Browser.
+    var downloadEngine: MultipartDownloadEngine? {
+        get { self[DownloadEngineKey.self] }
+        set { self[DownloadEngineKey.self] = newValue }
+    }
+}
+
 // MARK: - Modifier
 
 private struct LibraryActionsModifier: ViewModifier {
@@ -112,6 +130,8 @@ private struct LibraryActionsModifier: ViewModifier {
     var cloud = false
     var onCloudImport: () -> Void = {}
 
+    @Environment(\.downloadEngine) private var downloadEngine
+    @State private var showADM = false
     @State private var open = false
     @State private var showImporter = false
     @State private var showMountPicker = false
@@ -128,7 +148,13 @@ private struct LibraryActionsModifier: ViewModifier {
         if cloud { return [.newFolder, .importFiles] }
         let atRoot = directory.standardizedFileURL.path == LibraryStore.documents.standardizedFileURL.path
         let atList = LibraryMounts.isListFolder(directory)
-        return LibraryAction.allCases.filter { atRoot || atList || $0 != .mountFolder }
+        return LibraryAction.allCases.filter {
+            switch $0 {
+            case .mountFolder: return atRoot || atList
+            case .adm:         return downloadEngine != nil
+            default:           return true
+            }
+        }
     }
 
     func body(content: Content) -> some View {
@@ -199,6 +225,15 @@ private struct LibraryActionsModifier: ViewModifier {
                 LibraryDropView()
                     .presentationDetents([.large])
             }
+            // Files land in Documents/Downloads; reload in case that folder is the one on screen.
+            .sheet(isPresented: $showADM, onDismiss: reload) {
+                if let downloadEngine {
+                    DownloadManagerView(engine: downloadEngine)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .preferredColorScheme(.dark)
+                }
+            }
             .sheet(item: $thunderLaunch, onDismiss: reload) { launch in
                 ThunderHomeView(launch: launch)
                     .presentationDetents([.large])
@@ -239,6 +274,11 @@ private struct LibraryActionsModifier: ViewModifier {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(260))
                 thunderLaunch = ThunderLaunch(folder: dir)
+            }
+        case .adm:
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(260))   // same reason as .thunder
+                showADM = true
             }
         }
     }
