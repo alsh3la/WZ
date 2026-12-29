@@ -56,6 +56,8 @@ struct CountdownEvent: Identifiable, Codable, Equatable {
     var milestoneAlerts: Bool? = nil
     /// Milestones already celebrated in the app for the current round (CDMilestone raw values).
     var celebratedMilestones: [String]? = nil
+    /// Last edit, for merging with the PC (CountdownSync.swift). Set by CountdownStore.save.
+    var modifiedAt : Date? = nil
 
     static let themeAccent  = "theme"
     /// Old default (Violet) — events saved with it are migrated to "theme".
@@ -171,6 +173,13 @@ enum CountdownStore {
     static let themeAccentKey = "CountdownThemeAccentHex"
 
     static func save(_ events: [CountdownEvent]) {
+        let (list, edited) = Self.stamped(events)
+        write(list)
+        if edited { NotificationCenter.default.post(name: .countdownsEdited, object: nil) }
+    }
+
+    /// Stores the list as it is, without edit times.
+    static func write(_ events: [CountdownEvent]) {
         guard let data = try? JSONEncoder().encode(events) else { return }
         UserDefaults.standard.set(data, forKey: storageKey)
         shared.set(data, forKey: storageKey)            // the widget reads this copy

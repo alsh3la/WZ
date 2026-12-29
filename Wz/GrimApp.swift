@@ -63,6 +63,7 @@ struct Wz: App {
                     await DriveSyncEngine.shared.autoSyncIfDue()
                     // Drop: listen while Grim is open, so clipboard text and files from the PC/Mac arrive.
                     LibraryDropView.configureDrop()
+                    CountdownSync.shared.start()
                     DropSession.shared.appBecameActive()
                 }
                 .onOpenURL { url in
