@@ -267,9 +267,9 @@ struct LibraryThunderMenu: View {
     @State private var taps = 0
     @State private var closeTask: Task<Void, Never>?
 
-    /// Display order (row 1: Thunder … Wi-Fi, row 2: Cloud … New Text File, row 3: New Folder).
+    /// Display order (row 1: Thunder … Mac Drop, row 2: Wi-Fi … Import Files, row 3: New Text File, New Folder).
     private static let order: [LibraryAction] =
-        [.thunder, .terminal, .drop, .wifi, .cloud, .mountFolder, .importFiles, .newFile, .newFolder]
+        [.thunder, .adm, .terminal, .drop, .wifi, .cloud, .mountFolder, .importFiles, .newFile, .newFolder]
 
     /// Unknown stored values (e.g. a removed style) fall back to Duotone.
     private var style: ThunderStyle { ThunderStyle(rawValue: styleRaw) ?? .defaultStyle }

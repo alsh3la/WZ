@@ -237,6 +237,7 @@ struct MainAppView: View {
                             R2BrowserView(auth: .shared, model: r2Model)
                         } else {
                             LibraryView(path: $folderPath, bottomInset: tabBarHeight)
+                                .environment(\.downloadEngine, downloadEngine)   // Thunder menu › ADM
                         }
 
                     case .browser:
