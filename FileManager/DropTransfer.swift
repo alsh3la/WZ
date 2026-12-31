@@ -255,6 +255,7 @@ enum DropWire {
         case mic = 23               // phone → PC: {id, name: start|stop, rate} → done / failed{reason}. Only to PCs that list "mic".
         case audio = 24             // phone → PC: [24][48 kHz mono Int16 LE PCM, 20 ms]. No reply (DropMic.swift).
         case countdowns = 25        // {id, name: push, text: list} → done; to a PC also {id, name: pull, size: part} → done{text, size: parts}
+        case remote = 26            // phone → PC: {id, name: state|on|off} → done{text: JSON} / failed{reason} (PCRemote.swift). Only to PCs that list "remote".
 
         /// The name used in hello `caps` for request kinds (nil for the transfer plumbing).
         var capability: String? {
@@ -272,6 +273,7 @@ enum DropWire {
             case .search: "search"
             case .mic: "mic"
             case .countdowns: "countdowns"
+            case .remote: "remote"
             default: nil
             }
         }
@@ -1177,6 +1179,13 @@ final class DropSession: ObservableObject {
         guard fingerprint(of: name) != nil else { return "Pair this PC with “Always Allow” on \(deviceName) first." }
         guard let text, let onCountdowns else { return "Countdowns aren't ready on \(deviceName)." }
         return onCountdowns(text, name)
+    }
+
+    // MARK: Remote control (PCRemote.swift)
+
+    /// "state", or turns remote control "on" or "off" on the PC. The answer is its state as JSON.
+    func remote(_ wish: String, on name: String) async throws -> String {
+        try await request(.remote, .init(name: wish), to: name, timeout: 10).text ?? ""
     }
 
     // MARK: Phone microphone (DropMic.swift)

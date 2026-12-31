@@ -309,6 +309,13 @@ struct MainAppView: View {
                 ScreenMeterView(url: request.url) { sharedRouter.screenMeter = nil }
             }
         }
+        // grim://remote and the shortcut "Control my PC".
+        .fullScreenCover(isPresented: $sharedRouter.pcRemote) {
+            NavigationStack {
+                PCRemoteView(openLast: true) { sharedRouter.pcRemote = false }
+            }
+            .preferredColorScheme(.dark)
+        }
         // Files shared into the app from the share sheet (grim://import).
         .onReceive(sharedRouter.$importRequested.filter { $0 }) { _ in
             runShareImport()
