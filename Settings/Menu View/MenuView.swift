@@ -41,6 +41,7 @@ enum MenuRoute: String, Hashable {
     case settings
     case linkInspector
     case screenMeter
+    case pcRemote
     case car
     case edgePush
     case apiManager
@@ -220,6 +221,8 @@ struct MenuView: View {
         .init(id: .cloudflareWorkers, group: .developer, icon: "bolt.horizontal.circle", title: "Cloudflare Workers",
               subtitle: "List, edit & deploy Workers"),
         // Utilities
+        .init(id: .pcRemote, group: .utilities, icon: "desktopcomputer", title: "Remote Control",
+              subtitle: "See and control your PC from here"),
         .init(id: .rsChat, group: .utilities, icon: "bubble.left.and.bubble.right", title: "RS Chat",
               subtitle: "Local-network chat & file sharing"),
         .init(id: .countdowns, group: .utilities, icon: "timer", title: "Countdowns",
@@ -756,6 +759,10 @@ struct MenuView: View {
 
         case .screenMeter:
             ScreenMeterView(bottomInset: bottomInset)
+
+        case .pcRemote:
+            // The PC's screen inside Grim (PCRemote folder). Native nav bar.
+            PCRemoteView(bottomInset: bottomInset)
 
         case .linkInspector:
             // Native large-title nav bar + system back/swipe-back, so the bar stays

@@ -35,6 +35,9 @@ final class IncomingURLRouter: ObservableObject {
     /// Set by grim://screen-meter?url=… (the page Grim PC Health's code opens); MainTab shows the meter.
     @Published var screenMeter: ScreenMeterRequest?
 
+    /// Set by grim://remote and the shortcut "Control my PC"; MainTab shows Remote Control and opens the last PC.
+    @Published var pcRemote = false
+
     /// Must match the scheme in the app's Info.plist URL Types and in ShareViewController.
     static let scheme = "grim"
 
@@ -60,6 +63,12 @@ final class IncomingURLRouter: ObservableObject {
         // grim://terminal — the share extension staged text for the mini terminal.
         if url.host?.lowercased() == "terminal" {
             pendingTerminalText = SharedInbox.takeTerminalText()
+            return true
+        }
+
+        // grim://remote — opens the PC that was used last.
+        if url.host?.lowercased() == "remote" {
+            pcRemote = true
             return true
         }
 
